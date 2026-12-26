@@ -200,6 +200,7 @@ XNU_BOARD_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-board.patch"
 XNU_CPUIC_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-cpuic.patch"
 XNU_LOADER_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-loader.patch"
 PD_NIX_IMAGE_PATCH="$ROOT/patches/puredarwin-bcm2837-nix-image.patch"
+PD_USB_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-usb.patch"
 [ -s "$XNU_BOARD_PATCH" ] || {
     echo "error: missing BCM2837 XNU board patch: $XNU_BOARD_PATCH" >&2
     exit 1
@@ -216,11 +217,16 @@ PD_NIX_IMAGE_PATCH="$ROOT/patches/puredarwin-bcm2837-nix-image.patch"
     echo "error: missing BCM2837-only PureDarwin Nix image patch: $PD_NIX_IMAGE_PATCH" >&2
     exit 1
 }
+[ -s "$PD_USB_PATCH" ] || {
+    echo "error: missing BCM2837 DWC2/IOUSBFamily integration patch: $PD_USB_PATCH" >&2
+    exit 1
+}
 
 XNU_BOARD_PATCH_APPLIED=0
 XNU_CPUIC_PATCH_APPLIED=0
 XNU_LOADER_PATCH_APPLIED=0
 PD_NIX_IMAGE_PATCH_APPLIED=0
+PD_USB_PATCH_APPLIED=0
 BCM2837_IokitCopied=0
 BCM_PLATFORM_DIR="$PD_SRC/src/Kernel/Extensions/Platform/PDArmPlatformExpert"
 BCM2837_IOKIT_SOURCES=(
@@ -239,6 +245,15 @@ BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837SDHCI/BCM2837SDHCIDivider.h
     iokit/BCM2837SDHCI/BCM2837SDIODevice.cpp
     iokit/BCM2837SDHCI/BCM2837SDIODevice.h
+    iokit/BCM2837DWC2/BCM2837DWC2.cpp
+    iokit/BCM2837DWC2/BCM2837DWC2.h
+    iokit/BCM2837DWC2/BCM2837USBEnum.cpp
+    iokit/BCM2837DWC2/BCM2837USBHostController.cpp
+    iokit/BCM2837DWC2/BCM2837USBHostController.h
+    iokit/BCM2837DWC2/SMSC9514USBTransport.cpp
+    iokit/BCM2837DWC2/SMSC9514USBTransport.h
+    iokit/SMSC9514Ethernet/SMSC9514Ethernet.cpp
+    iokit/SMSC9514Ethernet/SMSC9514Ethernet.h
 )
 BCM2837_IOKIT_DESTS=()
 for source in "${BCM2837_IOKIT_SOURCES[@]}"; do
@@ -254,6 +269,12 @@ cleanup_temporary_patches() {
     fi
     if [ "$XNU_CPUIC_PATCH_APPLIED" -eq 1 ]; then
         python3 "$ROOT/tools/apply_puredarwin_cpuic_patch.py" --reverse "$PD_SRC" "$XNU_CPUIC_PATCH" >/dev/null 2>&1 || true
+    fi
+    if [ "$PD_USB_PATCH_APPLIED" -eq 1 ]; then
+        git -C "$PD_SRC" apply --reverse "$PD_USB_PATCH" >/dev/null 2>&1 || true
+        git -C "$PD_SRC" reset --quiet -- \
+            src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt \
+            src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist >/dev/null 2>&1 || true
     fi
     if [ "$XNU_BOARD_PATCH_APPLIED" -eq 1 ]; then
         git -C "$PD_SRC" apply --reverse "$XNU_BOARD_PATCH" >/dev/null 2>&1 || true
@@ -341,6 +362,12 @@ echo "+ XNU board patch preflight passed"
 git -C "$PD_SRC" apply --ignore-space-change "$XNU_BOARD_PATCH"
 echo "+ XNU board patch applied"
 XNU_BOARD_PATCH_APPLIED=1
+git -C "$PD_SRC" apply --check "$PD_USB_PATCH"
+git -C "$PD_SRC" apply "$PD_USB_PATCH"
+PD_USB_PATCH_APPLIED=1
+git -C "$PD_SRC" add -f \
+    src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt \
+    src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
 python3 "$ROOT/tools/apply_puredarwin_cpuic_patch.py" "$PD_SRC" "$XNU_CPUIC_PATCH"
 echo "+ XNU CPUIC patch applied"
 XNU_CPUIC_PATCH_APPLIED=1
@@ -373,7 +400,12 @@ grep -Fq 'BCM2837ArmIO.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error:
 grep -Fq 'BCM2837Mailbox.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837Mailbox.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDHCI.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDHCI.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDIODevice.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDIODevice.cpp" >&2; exit 1; }
+for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBHostController.cpp SMSC9514USBTransport.cpp SMSC9514Ethernet.cpp; do
+    grep -Fq "$usb_source" "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing Raspberry Pi USB/Ethernet source $usb_source" >&2; exit 1; }
+done
 grep -Fq 'IOStorageFamily/include' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing IOStorageFamily headers" >&2; exit 1; }
+grep -Fq 'IOUSBFamily/include' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing IOUSBFamily headers" >&2; exit 1; }
+grep -Fq 'IONetworkingFamily/shim-include' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing IONetworkingFamily header shim" >&2; exit 1; }
 grep -Fq 'BCM2837LocalIntc' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837LocalIntc personality" >&2; exit 1; }
 grep -Fq 'BCM2837InterruptController' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837InterruptController personality" >&2; exit 1; }
 grep -Fq 'BCM2837ArmIO' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837ArmIO personalities" >&2; exit 1; }
@@ -384,6 +416,9 @@ if grep -Fq '<string>soc</string>' "$BCM_PLATFORM_DIR/Info.plist"; then
 fi
 grep -Fq 'BCM2837SDHCI' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837SDHCI personality" >&2; exit 1; }
 grep -Fq 'com.apple.iokit.IOStorageFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IOStorageFamily dependency" >&2; exit 1; }
+grep -Fq 'org.puredarwin.iokit.IOUSBFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IOUSBFamily dependency" >&2; exit 1; }
+grep -Fq 'com.apple.iokit.IONetworkingFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IONetworkingFamily dependency" >&2; exit 1; }
+grep -Fq '<string>BCM2837DWC2</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837 DWC2 personality" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,2-model-b-rev2</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 2 Model B v1.2" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,3-model-b</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 3 Model B" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,3-model-b-plus</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 3 Model B+" >&2; exit 1; }
