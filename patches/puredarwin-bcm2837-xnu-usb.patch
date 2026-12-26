@@ -24,7 +24,7 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b
 diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
 --- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
 +++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
-@@ -113,5 +113,18 @@
+@@ -113,8 +113,25 @@
  			<key>IOProviderClass</key>
  			<string>IOPlatformDevice</string>
  		</dict>
@@ -42,8 +42,6 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src
 +			<string>IOPlatformDevice</string>
 +		</dict>
  	</dict>
- 	<key>OSBundleLibraries</key>
-@@ -117,4 +130,8 @@
  	<key>OSBundleLibraries</key>
  	<dict>
 +		<key>org.puredarwin.iokit.IOUSBFamily</key>
