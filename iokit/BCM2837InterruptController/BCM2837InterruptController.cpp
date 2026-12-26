@@ -168,6 +168,19 @@ BCM2837InterruptController::stop(IOService *provider)
 	provider->disableInterrupt(0);
 	provider->unregisterInterrupt(0);
 
+	// The interrupt-map registry is global to the platform expert. Remove
+	// this controller before releasing its registers, so a later lookup
+	// cannot resolve the phandle to a stopped instance.
+	const OSSymbol *controllerName = IODTInterruptControllerName(provider);
+	if (controllerName != NULL) {
+		IOReturn err = getPlatform()->deregisterInterruptController((OSSymbol *)controllerName);
+		if (err != kIOReturnSuccess) {
+			IOLog("BCM2837InterruptController: deregisterInterruptController failed: %#x\n", err);
+		}
+		controllerName->release();
+	} else {
+		IOLog("BCM2837InterruptController: unable to derive controller name during stop\n");
+	}
 	if (fRegMap != NULL) {
 		fRegMap->release();
 		fRegMap = NULL;

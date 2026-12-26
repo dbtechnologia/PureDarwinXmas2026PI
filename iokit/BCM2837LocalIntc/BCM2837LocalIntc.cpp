@@ -291,6 +291,19 @@ BCM2837LocalIntc::stop(IOService *provider)
 			}
 		}
 	}
+	// Remove the phandle-derived controller name before the MMIO mapping
+	// and service are torn down; otherwise IODT lookups can retain a stale
+	// controller pointer across a stop/restart cycle.
+	const OSSymbol *controllerName = IODTInterruptControllerName(provider);
+	if (controllerName != NULL) {
+		IOReturn err = getPlatform()->deregisterInterruptController((OSSymbol *)controllerName);
+		if (err != kIOReturnSuccess) {
+			IOLog("BCM2837LocalIntc: deregisterInterruptController failed: %#x\n", err);
+		}
+		controllerName->release();
+	} else {
+		IOLog("BCM2837LocalIntc: unable to derive controller name during stop\n");
+	}
 	if (fRegMap != NULL) {
 		fRegMap->release();
 		fRegMap = NULL;
