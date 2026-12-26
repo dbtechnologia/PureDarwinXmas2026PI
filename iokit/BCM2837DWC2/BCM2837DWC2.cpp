@@ -7,7 +7,7 @@
 #include "BCM2837DWC2.h"
 #include "SMSC9514USBTransport.h"
 #include "BCM2837Mailbox.h"
-#include "BCM2837USBHostController.h"
+#include "BCM2837USBController.h"
 
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOInterruptEventSource.h>
@@ -2273,24 +2273,21 @@ BCM2837DWC2::start(IOService *provider)
 	}
 
 	/*
-	 * usb-apple-hub=1 (DAR-353): AppleUSBHub, matched on the family's root
-	 * hub device, owns the bus - it resets the root port and enumerates
-	 * everything downstream itself, through the UIM, with hot-plug. This
-	 * driver then only brings the core up and starts the controller; its
-	 * own one-shot enumeration below would be a second, competing
-	 * enumerator for the same ports. The port stays powered so the root
-	 * hub's first status read reports the connection.
+	 * AppleUSBHub is not part of this PureDarwin product image. The DWC2
+	 * driver therefore remains the sole bus enumerator and recovery owner.
+	 * Keep accepting the historical boot argument for compatibility, but
+	 * never let it disable enumeration in an image without AppleUSBHub.
 	 */
-	// AppleUSBHub is not built by this PureDarwin image. Keep the controller's
-	// own enumeration path enabled unless a future image explicitly ships and
-	// validates AppleUSBHub; opting into an absent hub would leave devices unseen.
 	uint32_t appleHub = 0;
-	PE_parse_boot_argn("usb-apple-hub", &appleHub, sizeof(appleHub));
-	fAppleHub = (appleHub != 0);
-	if (fAppleHub) {
-		IOLog("BCM2837DWC2: usb-apple-hub: AppleUSBHub enumerates the bus "
-		      "(DAR-353); skipping boot-time enumeration\n");
-	} else if (!portWaitForConnect(1000)) {
+	bool appleHubRequested =
+	    PE_parse_boot_argn("usb-apple-hub", &appleHub, sizeof(appleHub)) &&
+	    appleHub != 0;
+	fAppleHub = false;
+	if (appleHubRequested) {
+		IOLog("BCM2837DWC2: ignoring usb-apple-hub=1: AppleUSBHub is not "
+		      "included; DWC2 retains bus enumeration ownership\n");
+	}
+	if (!portWaitForConnect(1000)) {
 		/*
 		 * Nothing plugged in. On a real Pi 3 the LAN9514 is soldered on
 		 * and this should not happen; under QEMU it just means no
@@ -2305,23 +2302,20 @@ BCM2837DWC2::start(IOService *provider)
 		return true;
 	}
 
-	if (!fAppleHub) {
-		if (!portReset()) {
-			IOLog("BCM2837DWC2: root port reset failed\n");
-			registerService();
-			return true;
-		}
-
-		static const char *speedNames[] = { "high", "full", "low", "reserved" };
-		IOLog("BCM2837DWC2: root port enabled, %s-speed device attached (HPRT0=%#x)\n",
-		    speedNames[fRootSpeed & 3], regRead(kDWC2_HPRT0));
-
-		// Walk the bus. A failure here leaves a working but empty controller
-		// rather than failing to start - the difference matters for
-		// diagnosis, since "controller up, enumeration failed" and
-		// "controller dead" have completely different causes.
-		enumerateBus();
+	if (!portReset()) {
+		IOLog("BCM2837DWC2: root port reset failed\n");
+		registerService();
+		return true;
 	}
+
+	static const char *speedNames[] = { "high", "full", "low", "reserved" };
+	IOLog("BCM2837DWC2: root port enabled, %s-speed device attached (HPRT0=%#x)\n",
+	    speedNames[fRootSpeed & 3], regRead(kDWC2_HPRT0));
+
+	// Walk the bus. A failure here leaves a working but empty controller
+	// rather than failing to start - the difference matters for diagnosis,
+	// since "controller up, enumeration failed" and "controller dead" differ.
+	enumerateBus();
 
 	/*
 	 * Resolve (and log) the board's real Ethernet identity from the
@@ -2523,30 +2517,18 @@ BCM2837DWC2::start(IOService *provider)
 }
 
 /*
- * Stand up the real IOUSBFamily controller over this driver and publish an
- * IOUSBDevice nub for every device enumerateBus() already found.
- *
- * Ordering matters in two ways that are easy to get wrong:
- *
- *  - This runs AFTER enumerateBus(), because the UIM reserves the USB
- *    addresses that enumeration already assigned (so the root hub simulation
- *    cannot be handed an address that aliases a real device) and builds its
- *    endpoint state from that device table.
- *
- *  - It runs on the IOKit configuration thread, not the USB workloop.
- *    IOUSBDevice::start() - reached from PublishEnumeratedDevice() via
- *    CreateDevice() - issues SYNCHRONOUS device requests, and IOUSBFamily
- *    explicitly refuses those from the workloop thread
- *    (IOUSBController_Pipes.cpp:363-367, kIOUSBSyncRequestOnWLThread). The
- *    queue engine servicing those requests runs on the workloop, so this
- *    thread genuinely has to be a different one - which it is.
+ * Stand up the IOUSBController adapter after DWC2's own bus enumeration.
+ * The pinned PureDarwin IOUSBController is a synchronous reconstruction:
+ * start() does not create a root hub or call a V2 UIM initializer. Each
+ * already-addressed device is described/configured by the base
+ * CreateAndConfigureDevice() path, then attached and registered for normal
+ * IOKit class-driver matching. DWC2 serializes all hardware transactions.
  */
 void
 BCM2837DWC2::startUSBHostController(void)
 {
-	// With usb-apple-hub (DAR-353) nothing is enumerated here by design:
-	// the controller's root hub is what AppleUSBHub enumerates from.
-	if (fNumDevices == 0 && !fAppleHub) {
+	// AppleUSBHub is not shipped in this image; DWC2 owns bus enumeration.
+	if (fNumDevices == 0) {
 		// Nothing enumerated - a controller with no devices to publish would
 		// still start cleanly, but there is nothing for it to do and saying
 		// so beats a silent no-op.
@@ -2555,31 +2537,13 @@ BCM2837DWC2::startUSBHostController(void)
 	}
 
 	/*
-	 * Give ourselves a registry location before starting the controller.
-	 *
-	 * This is not cosmetic - without it the boot panics. Every USB controller
-	 * IOUSBFamily was written for hangs off an IOPCIDevice, which always has a
-	 * location string ("1f,2" and the like), and
-	 * IOUSBController::CreateRootHubDevice() relies on that unconditionally:
-	 *
-	 *     (*rootHubDevice)->setLocation(provider->getLocation());
-	 *     (*rootHubDevice)->setLocation(provider->getLocation(), gIOUSBPlane);
-	 *
-	 * (IOUSBController.cpp:3743-3744). Neither call is NULL-guarded, unlike
-	 * the ParsePCILocation() call twenty lines above them, so a provider with
-	 * no location - which is what this driver is, being matched by name off
-	 * an IOPlatformDevice rather than by PCI address - reaches
-	 * OSSymbol::withCString(NULL) and takes a kernel data abort inside
-	 * OSSymbolPool::findSymbol(). Confirmed by resolving the real panic PC
-	 * against the unstripped kernel, not deduced from reading alone.
-	 *
-	 * "0" rather than a fake PCI-looking string: ParsePCILocation() parses it
-	 * to device 0, function 0, which yields USB bus number 0 - correct, since
-	 * this board has exactly one USB controller.
+	 * A stable registry location gives the USB bus a deterministic board
+	 * identity. This is a platform device rather than a PCI function, so use
+	 * bus zero instead of fabricating a PCI BDF.
 	 */
 	setLocation("0");
 
-	BCM2837USBHostController *controller = new BCM2837USBHostController;
+	BCM2837USBController *controller = new BCM2837USBController;
 	if (controller == NULL) {
 		IOLog("BCM2837DWC2: IOUSBController allocation failed\n");
 		return;
@@ -2602,14 +2566,9 @@ BCM2837DWC2::startUSBHostController(void)
 	fUSBController = controller;
 
 	/*
-	 * Publish a nub per enumerated device.
-	 *
-	 * Hubs are skipped on purpose. A published IOUSBDevice for a hub would be
-	 * matched by AppleUSBHub - if this kernel had it, which it does not - and
-	 * that driver's whole job is to enumerate downstream ports, which
-	 * BCM2837DWC2::enumerateBus() has already done. Publishing one would
-	 * either do nothing or set up a second, competing enumerator for the same
-	 * ports on a single-channel controller.
+	 * Publish each eligible device already addressed by the DWC2 enumerator.
+	 * Hubs remain owned by the DWC2 bus walker: AppleUSBHub is not included,
+	 * and a second downstream enumerator would race topology/address state.
 	 */
 	uint32_t published = publishEnumeratedDevices();
 
@@ -2726,12 +2685,9 @@ BCM2837DWC2::reinitController(void)
 	// on real hardware, which recovery does not unbind) may run a transfer
 	// against a bus in reset. reenumerateDevice() holds the lock around
 	// portReset() for the same reason.
-	// Under usb-apple-hub (DAR-353) the port is AppleUSBHub's: just power
-	// it, and let the connection change the core reset produces reach the
-	// hub through the root hub's status pipe, so the hub removes the old
-	// devices and resets and re-enumerates the port itself.
-	bool portOK = fAppleHub ? portPowerOn() :
-	    (portPowerOn() && portWaitForConnect(1000) && portReset());
+	// No external root-hub driver is included; restore the physical root
+	// port here and let this driver own the subsequent enumeration.
+	bool portOK = portPowerOn() && portWaitForConnect(1000) && portReset();
 	if (portOK) {
 		fChannelWedged = false;
 	}
@@ -2758,19 +2714,10 @@ BCM2837DWC2::recoverController(void)
 	      "controller and re-enumerating the bus (DAR-352)\n",
 	    fRecoveries, (uint32_t)kMaxRecoveries);
 
-	// 1. Remove the published devices and drain the UIM.
-	// With AppleUSBHub owning the bus (usb-apple-hub, DAR-353) the devices
-	// are its children, not ours: the core reset below drops the root
-	// port, AppleUSBHub sees the connection change and removes and
-	// re-enumerates them itself, the way a Mac recovers a reset port.
+	// 1. Detach all published devices and retire their endpoint state before
+	// the DWC2 core reset. DWC2 remains the only enumerator in this image.
 	if (fUSBController != NULL) {
-		if (fAppleHub) {
-			// The core reset below forgets every parked async channel;
-			// the UIM's endpoints must forget them too.
-			fUSBController->PurgeAllEndpoints();
-		} else {
-			fUSBController->RemoveAllDevices();
-		}
+		fUSBController->RemoveAllDevices();
 	}
 	if (fEthernetDriver != NULL) {
 		IOLog("BCM2837DWC2: recovery: SMSC9514Ethernet cannot be re-bound after "
@@ -2781,7 +2728,7 @@ BCM2837DWC2::recoverController(void)
 	// 2-4.
 	IOLockLock(fEnumLock);
 	bool ok = reinitController();
-	uint32_t found = (ok && !fAppleHub) ? enumerateBus() : 0;
+	uint32_t found = ok ? enumerateBus() : 0;
 	// Bump again now the table is rebuilt: an operation that snapshotted
 	// the generation after the first bump (above) but before the rebuild
 	// still names the old table, and must not act on the new one.
@@ -2789,19 +2736,11 @@ BCM2837DWC2::recoverController(void)
 	IOLockUnlock(fEnumLock);
 
 	uint32_t published = 0;
-	if (ok && fUSBController != NULL && !fAppleHub) {
+	if (ok && fUSBController != NULL) {
 		published = publishEnumeratedDevices();
 	}
-	if (ok && fUSBController != NULL && fAppleHub) {
-		fUSBController->RootPortReconnected();
-	}
-	if (fAppleHub) {
-		IOLog("BCM2837DWC2: recovery %u %s: root port connection change reported; "
-		      "AppleUSBHub re-enumerates\n", fRecoveries, ok ? "done" : "FAILED");
-	} else {
-		IOLog("BCM2837DWC2: recovery %u %s: %u device(s) enumerated, %u republished\n",
-		    fRecoveries, ok ? "done" : "FAILED", found, published);
-	}
+	IOLog("BCM2837DWC2: recovery %u %s: %u device(s) enumerated, %u republished\n",
+	    fRecoveries, ok ? "done" : "FAILED", found, published);
 
 	fRecovering = false;
 
