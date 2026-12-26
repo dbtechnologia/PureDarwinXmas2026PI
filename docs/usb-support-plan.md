@@ -17,9 +17,10 @@ O código ainda tem caminhos especiais de Ethernet: `SMSC9514Ethernet` é inicia
 ## Estado real na branch
 
 - Os fontes DWC2, enumeração, `IOUSBControllerV2`, transporte SMSC, LAN9514, LAN7800 e testes estão no repositório.
-- O novo patch `puredarwin-bcm2837-xnu-usb.patch` amplia o bundle `PDArmPlatformExpert`: adiciona DWC2, enumeração, UIM, transporte LAN9514 e o transporte/class driver LAN7800 ao CMake e à imagem.
-- A personality FDT do DWC2 usa o nó `usb`; o bundle declara dependências explícitas de IOUSBFamily e IONetworkingFamily e inclui os diretórios de headers necessários.
-- LAN9514 continua no caminho de transporte legado que o DWC2 constrói diretamente; não é publicado de novo para evitar dois drivers abrindo os mesmos endpoints.
+- O novo patch `puredarwin-bcm2837-xnu-usb.patch` cria um KEXT próprio, `BCM2837DWC2.kext`, sob `USB/BCM2837DWC2`; ele não adiciona dependências de USB/rede ao `PDArmPlatformExpert`.
+- A opção CMake `PD_ENABLE_BCM2837` é ativada somente pela composição Nix da imagem Pi. O novo KEXT declara dependências explícitas de IOUSBFamily, IONetworkingFamily e PDArmPlatformExpert (provedor do mailbox), além dos diretórios de headers necessários.
+- O KEXT separado é incluído tanto no conjunto instalado quanto na Kernel Collection BCM2837, junto de IOUSBFamily, IONetworkingFamily, IOHIDFamily e drivers USB de classe selecionados.
+- A personality FDT do DWC2 usa o nó `usb`; LAN9514 continua no caminho de transporte legado que o DWC2 constrói diretamente e não é publicado de novo, evitando dois drivers abrirem os mesmos endpoints.
 - LAN7800 é associado por VID/PID USB `0424:7800` a `LAN7800USBDriver`, usando `SMSC9514FamilyTransport` sobre os pipes do IOUSBFamily.
 - `AppleUSBHub` não está no conjunto atual. O padrão agora mantém a enumeração interna do DWC2 ativa; ela percorre os hubs onboard e publica os dispositivos downstream elegíveis, sem entregar os hubs a um segundo enumerador.
 - A nova integração ainda precisa passar pela compilação CI e pelos testes físicos. A presença no CMake/personality não prova que o driver inicia ou que a rede funciona em placa real.
@@ -27,8 +28,8 @@ O código ainda tem caminhos especiais de Ethernet: `SMSC9514Ethernet` é inicia
 
 ## Implementação necessária
 
-1. Validar a integração inicial do DWC2/UIM e dos dois caminhos Ethernet no bundle `PDArmPlatformExpert`, usando os headers e APIs do XNU 12377/IOUSBFamily pinado; separar em bundles próprios somente se a ABI/matching exigir.
-2. Confirmar no artefato compilado as dependências explícitas para IOUSBFamily e IONetworkingFamily e o ownership do host DWC2, UIM e drivers Ethernet.
+1. Validar a integração inicial do KEXT `BCM2837DWC2` separado, usando os headers e APIs do XNU 12377/IOUSBFamily pinado, sem introduzir dependências de alto nível no platform expert.
+2. Confirmar no artefato compilado as dependências explícitas para IOUSBFamily, IONetworkingFamily e PDArmPlatformExpert e o ownership do host DWC2, UIM e drivers Ethernet.
 3. Validar a personality FDT do nó DWC2 e confirmar `reg`, IRQ, clocks, DMA e limites físicos em cada DTB de placa.
 4. Integrar root port, hub interno e enumeração com um único dono de endereços USB. Publicar devices/interfaces via IOKit sem duplicar enumeração.
 5. Fechar control, bulk, interrupt, split transactions, async IN, endpoints, ZLP, NAK/NYET, STALL, timeout, cancelamento, reset e recovery. Isochronous só deve ser anunciado se estiver realmente implementado e testado.
