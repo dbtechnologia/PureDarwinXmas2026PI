@@ -117,7 +117,7 @@ new file mode 100644
 diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h b/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h
 --- a/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h
 +++ b/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h
-@@ -113,4 +113,11 @@
+@@ -113,7 +113,16 @@
      virtual IOReturn UIMDeviceRequest(IOUSBDevRequest *request, USBDeviceAddress address) = 0;
  
      virtual IOReturn UIMReadWrite(IOMemoryDescriptor *buffer, USBDeviceAddress address,
@@ -137,7 +137,7 @@ diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBContro
 diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp
 --- a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp
 +++ b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp
-@@ -136,8 +136,9 @@
+@@ -136,9 +136,10 @@
  IOReturn IOUSBController::Read(IOMemoryDescriptor *buffer, USBDeviceAddress address,
                                  Endpoint *endpoint, IOUSBCompletion *completion)
  {
@@ -150,7 +150,7 @@ diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.c
 +                               (UInt32)actualLength);
      return ret;
  }
-@@ -156,8 +157,9 @@
+@@ -156,9 +157,10 @@
  IOReturn IOUSBController::Write(IOMemoryDescriptor *buffer, USBDeviceAddress address,
                                   Endpoint *endpoint, IOUSBCompletion *completion)
  {
