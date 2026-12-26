@@ -28,6 +28,8 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 - [ ] Testar leitura/escrita, journal, flush e reboot nos três modelos.
 
 ## D. USB e Ethernet
+
+**Estado da branch:** está sendo preparado o KEXT separado `BCM2837DWC2`, com DWC2/UIM, LAN9514 e LAN7800, CMake/Info.plist, dependências e inclusão na Kernel Collection. A integração aguarda CI e validação física; os itens abaixo permanecem abertos até evidência de matching, tráfego e recovery.
 - [ ] Integrar DWC2 e BCM2837USBHostController/IOUSBControllerV2 como bundle(s) IOKit.
 - [ ] Fechar reset, FIFO, DMA, IRQ, hub, enumeração, endpoints, split, async IN, cancelamento, timeout, ZLP/NAK/STALL e recovery.
 - [ ] Integrar IOUSBFamily e class drivers HID/composite/merge com dependências corretas.
