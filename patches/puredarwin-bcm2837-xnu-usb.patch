@@ -1,7 +1,7 @@
 diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
 --- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
 +++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
-@@ -17,6 +17,11 @@ target_sources(PDArmPlatformExpert PRIVATE
+@@ -17,6 +17,14 @@ target_sources(PDArmPlatformExpert PRIVATE
      BCM2837Mailbox.cpp
      BCM2837SDHCI.cpp
      BCM2837SDIODevice.cpp
@@ -10,6 +10,9 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b
 +    BCM2837USBHostController.cpp
 +    SMSC9514USBTransport.cpp
 +    SMSC9514Ethernet.cpp
++    SMSC9514USBDriver.cpp
++    LAN7800USBDriver.cpp
++    LAN7800Ethernet.cpp
      PDSun50iUSB.cpp
      PDSun50iWatchdog.cpp
      PDTegraWatchdog.cpp
@@ -24,7 +27,7 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b
 diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
 --- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
 +++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
-@@ -113,8 +113,25 @@
+@@ -113,8 +113,40 @@
  			<key>IOProviderClass</key>
  			<string>IOPlatformDevice</string>
  		</dict>
@@ -40,6 +43,21 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src
 +			<integer>10000</integer>
 +			<key>IOProviderClass</key>
 +			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 LAN7800 USB Ethernet</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>LAN7800USBDriver</string>
++			<key>IOProviderClass</key>
++			<string>IOUSBDevice</string>
++			<key>IOProbeScore</key>
++			<integer>10000</integer>
++			<key>idVendor</key>
++			<integer>1060</integer>
++			<key>idProduct</key>
++			<integer>30720</integer>
 +		</dict>
  	</dict>
  	<key>OSBundleLibraries</key>
