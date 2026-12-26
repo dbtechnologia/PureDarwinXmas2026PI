@@ -119,7 +119,7 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
    } ''
      mkdir -p "$out"
      cp -a ${libSystemArm64Build}/. "$out/"
-@@ -2357,7 +2326,7 @@
+@@ -2357,7 +2329,7 @@
      chmod -R u+w "$out"
      cp -a ${kernel}/. "$out/"
      chmod -R u+w "$out"
@@ -128,7 +128,7 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
      chmod -R u+w "$out"
    '';
  
-@@ -2396,10 +2365,16 @@
+@@ -2396,10 +2368,16 @@
      chmod -R u+w "$out"
    '';
  
@@ -149,7 +149,7 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
  
    # the x13s boots the kernel in its sc8280xp kc, so the root carries that one, not virt-debug
    splitBaseSystemArm64Sc8280xp = mkSplitBaseSystemArm64Minimal {
-@@ -2901,8 +2876,9 @@
+@@ -2901,8 +2879,9 @@
      launchdArmv6Build
      userlandArm32Bcm2835Build
      kextsArm64Build
