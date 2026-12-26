@@ -62,10 +62,11 @@ A lista exaustiva de componentes, estado real do build, dependências, hardware 
 - Validar clocks/divisores, reset, timeouts, transferências PIO/DMA, interrupções reais e fallback de polling.
 - Gate: leitura/escrita sustentada, reboot e montagem de raiz em cada placa.
 
-### 4 — USB e Ethernet cabeada
-- Integrar DWC2 primeiro: reset, FIFO, DMA, IRQ, root hub, enumeração e teardown.
-- Integrar LAN9514 (Pi 2 v1.2/Pi 3B) e LAN7800 (Pi 3B+) como funções USB distintas, com personalities próprias.
-- Gate: enumeração, link, DHCP, tráfego bidirecional e transferência longa; boot não pode depender de cabo conectado.
+### 4 — USB e Ethernet cabeada (KEXT separado preparado; CI e hardware pendentes)
+- Confirmar o KEXT `BCM2837DWC2` com DWC2/UIM no build e na Kernel Collection, sem dependências de USB/rede no `PDArmPlatformExpert`.
+- Confirmar LAN9514 (Pi 2 v1.2/Pi 3B) no caminho de transporte legado e LAN7800 (Pi 3B+) por matching VID/PID `0424:7800`.
+- Fechar reset, FIFO, DMA, IRQ, root hub, enumeração, endpoints, hub traversal, cancelamento, recovery e teardown.
+- Gate: CI de bundle/KC, depois enumeração, link, DHCP, tráfego bidirecional e transferência longa em hardware; boot não pode depender de cabo conectado.
 
 ### 5 — Rádio, áudio e GPIO opcionais
 - Wi-Fi SDIO e Bluetooth UART apenas quando o FDT/hardware estiver presente; selecionar firmware por chip.
