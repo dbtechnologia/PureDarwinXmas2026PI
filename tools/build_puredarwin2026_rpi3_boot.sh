@@ -352,8 +352,9 @@ for required in (
 ):
     if f'"{required}"' not in install_names:
         raise SystemExit(f"required Pi KEXT install name missing from image composition: {required}")
-if 'extraCmakeFlags = [ "-DPD_ENABLE_BCM2837=ON" ];' not in kexts:
-    raise SystemExit("Pi KEXT build does not enable the BCM2837-only USB target")
+if ('extraCmakeFlags = (kextsOnlyArgs xnuHeadersArm64Build).extraCmakeFlags' not in kexts
+        or '++ [ "-DPD_ENABLE_BCM2837=ON" ];' not in kexts):
+    raise SystemExit("Pi KEXT build does not append the BCM2837 option after common Nix flags")
 if "kernel = kernelArm64Bcm2837Build;" not in arm64:
     raise SystemExit("Pi base system does not carry the BCM2837 RELEASE kernel")
 export_start = arm64.rfind("in" + chr(10) + "{")
