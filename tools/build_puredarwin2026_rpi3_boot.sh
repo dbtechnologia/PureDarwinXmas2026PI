@@ -43,13 +43,41 @@ done
     exit 1
 }
 
-mkdir -p "$(dirname "$PD_SRC")" "$(dirname "$UBOOT_SRC")" "$(dirname "$XNU_LOADER_SRC")" "$ROOT/build" "$OUT_DIR" "$FIRMWARE_DIR"
-# Destructive build cleanup is confined to dedicated directories below
-# $ROOT/build. Resolve symlinks before checking so an OUT_DIR/FIRMWARE_DIR
-# override cannot redirect rm into the repository source tree or a user path.
+mkdir -p "$(dirname "$PD_SRC")" "$(dirname "$UBOOT_SRC")" "$(dirname "$XNU_LOADER_SRC")" "$ROOT/build"
+# Validate output paths before creating them: an unsafe override must not even
+# create directories outside the dedicated build tree. pathlib.resolve follows
+# existing symlinks and normalizes not-yet-created descendants.
 BUILD_ROOT="$(cd "$ROOT/build" && pwd -P)"
-OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
-FIRMWARE_DIR="$(cd "$FIRMWARE_DIR" && pwd -P)"
+OUT_DIR="$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$OUT_DIR")"
+FIRMWARE_DIR="$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$FIRMWARE_DIR")"
+case "$OUT_DIR/" in
+    "$BUILD_ROOT"/*) ;;
+    *)
+        echo "error: OUT_DIR must be a dedicated subdirectory of $BUILD_ROOT (got $OUT_DIR)" >&2
+        exit 1
+        ;;
+esac
+case "$FIRMWARE_DIR/" in
+    "$BUILD_ROOT"/*) ;;
+    *)
+        echo "error: FIRMWARE_DIR must be a dedicated subdirectory of $BUILD_ROOT (got $FIRMWARE_DIR)" >&2
+        exit 1
+        ;;
+esac
+case "$OUT_DIR/" in
+    "$FIRMWARE_DIR/"*)
+        echo "error: OUT_DIR and FIRMWARE_DIR must not overlap" >&2
+        exit 1
+        ;;
+esac
+case "$FIRMWARE_DIR/" in
+    "$OUT_DIR/"*)
+        echo "error: OUT_DIR and FIRMWARE_DIR must not overlap" >&2
+        exit 1
+        ;;
+esac
+mkdir -p "$OUT_DIR" "$FIRMWARE_DIR"
+# Re-resolve after creation so cleanup still uses canonical, verified paths.
 case "$OUT_DIR/" in
     "$BUILD_ROOT"/*) ;;
     *)
