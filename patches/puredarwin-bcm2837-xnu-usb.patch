@@ -113,7 +113,6 @@ new file mode 100644
 +	<string>Root</string>
 +</dict>
 +</plist>
-
 diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h b/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h
 --- a/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h
 +++ b/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h
