@@ -7,8 +7,9 @@
  *
  * This is the low-level DWC2 transport and enumeration engine. It is not
  * itself an IOUSBController subclass. The IOKit USB boundary is provided by
- * BCM2837USBHostController : IOUSBControllerV2, which adapts the DWC2
- * transfers to the pinned PureDarwin IOUSBFamily UIM contract and publishes
+ * BCM2837USBController : IOUSBController, which adapts the DWC2
+ * transfers to the synchronous IOUSBController contract in the pinned
+ * PureDarwin IOUSBFamily and publishes
  * IOUSBDevice nubs for eligible enumerated devices.
  *
  * Ethernet remains a separate integration concern: the LAN9514 path has a
@@ -493,7 +494,7 @@ struct DWC2USBDevice {
 class SMSC9514USBTransport;
 class SMSC9514Ethernet;
 class IONetworkStack;
-class BCM2837USBHostController;
+class BCM2837USBController;
 class IOInterruptEventSource;
 
 class BCM2837DWC2 : public IOService
@@ -599,7 +600,8 @@ private:
 	 * again. Until then every transfer fails fast instead of storming.
 	 */
 	bool                     fChannelWedged;
-	// usb-apple-hub boot-arg (DAR-353): AppleUSBHub enumerates, not us.
+	// Reserved compatibility state. AppleUSBHub is not in this image, so
+	// this remains false and the DWC2 driver owns enumeration/recovery.
 	bool                     fAppleHub;
 	// failLogAllowed()'s window (rate-limits transfer-failure logging).
 	uint64_t                 fFailLogWindowStart;
@@ -723,7 +725,7 @@ private:
 	 * startUSBHostController(). Owned here: this class attach()/start()s the
 	 * controller by hand, so nothing else will ever tear it down.
 	 */
-	BCM2837USBHostController *fUSBController;
+	BCM2837USBController     *fUSBController;
 	IONotifier               *fInterfaceNotifier;
 
 	void startUSBHostController(void);
@@ -872,35 +874,27 @@ public:
 	bool     rootPortConnected(void) const { return fRootConnected; }
 
 	/*
-	 * --- Primitives for an IOUSBFamily UIM (BCM2837USBHostController) ---
+	 * --- Transport primitives consumed by BCM2837USBController ---
 	 *
-	 * transfer()/controlTransfer() above are complete, blocking operations:
-	 * they own the data toggle and the SETUP/DATA/STATUS sequence, and they
-	 * retry NAKs internally for up to a second. That is the right shape for
-	 * this driver's own hand-wired consumers, and the wrong shape entirely
-	 * for a UIM, which must queue asynchronous work, drive control transfers
-	 * one stage at a time (IOUSBController::ControlTransaction issues SETUP,
-	 * DATA and STATUS as three separate UIMCreateControlTransfer calls), and
-	 * never block its workloop waiting out a NAK.
+	 * The pinned PureDarwin IOUSBController reconstruction is synchronous:
+	 * UIMReadWrite() receives an IOMemoryDescriptor and returns the actual byte
+	 * count through the BCM2837-specific overload. Control requests are passed
+	 * as complete SETUP/DATA/STATUS transactions. They are serialized by the
+	 * DWC2 driver's fTransferLock because this controller and the legacy
+	 * LAN9514 consumer share the one synchronous channel and DMA staging area.
 	 *
-	 * transferStage() is that lower-level primitive: one bounded attempt on
-	 * one endpoint with a caller-owned PID. It is a thin public wrapper over
-	 * the existing private doTransferRetrying(), taking the same
-	 * fTransferLock, so there is exactly one path into the shared channel and
-	 * DMA buffer - not a second, parallel transfer engine.
+	 * transferStage() remains the lower-level single-attempt primitive used by
+	 * the parked-IN engine and future asynchronous integration. Its caller owns
+	 * the PID and must preserve partial progress; restarting a partially moved
+	 * packet would desynchronize USB DATA0/DATA1 toggles.
 	 *
-	 * `pid` is in/out and caller-owned on purpose. A control stage drives it
-	 * with that stage's own value (SETUP, then DATA1); a bulk or interrupt
-	 * transfer passes &ep->toggle so the sequence bit persists across
-	 * transfers, which is what USB requires of a data endpoint.
+	 * pid is in/out and caller-owned. Control stages use their protocol PID;
+	 * bulk/interrupt transfers pass &ep->toggle so the endpoint sequence bit
+	 * persists across transfers.
 	 *
-	 * `timeoutMS` bounds the NAK-retry loop. A UIM passes 0 - one attempt,
-	 * then tell me - because it owns retrying itself and a NAK means "not
-	 * yet", not "failed". kIOReturnTimeout with *actualLen advanced means
-	 * partial progress: resume from there rather than restarting, or the
-	 * already-advanced data toggle will make the device silently drop the
-	 * re-sent packets as duplicates (see doTransferRetrying's own comment).
-	 */
+	 * timeoutMS bounds NAK retries. The synchronous IOUSBController adapter
+	 * uses the normal bounded transfer timeout; this does not pretend to be an
+	 * asynchronous IOUSBControllerV2 UIM.
 	IOReturn transferStage(DWC2Endpoint *ep, uint8_t *pid, bool isIn,
 	                       void *buffer, uint32_t len, uint32_t *actualLen,
 	                       uint32_t timeoutMS);
