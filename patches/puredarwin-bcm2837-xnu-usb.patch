@@ -1,3 +1,25 @@
+diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
+--- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
++++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
+@@ -119,6 +119,20 @@
+ 			<key>IOProviderClass</key>
+ 			<string>IOPlatformDevice</string>
+ 		</dict>
++		<key>PureDarwin BCM2837 DWC2 USB host controller</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>BCM2837DWC2</string>
++			<key>IONameMatch</key>
++			<string>usb</string>
++			<key>IOProbeScore</key>
++			<integer>10000</integer>
++			<key>IOProviderClass</key>
++			<string>IOPlatformDevice</string>
++		</dict>
+ 	</dict>
+ 	<key>OSBundleLibraries</key>
 diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
 --- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
 +++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
