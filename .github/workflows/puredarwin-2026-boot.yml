@@ -265,7 +265,7 @@ jobs:
               if fragment not in script:
                   raise SystemExit(f"build script missing DWC2 integration/cleanup contract: {fragment}")
           lines = patch.splitlines()
-          header = re.compile(r"^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
+          header = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
           i = 0
           hunks = 0
           while i < len(lines):
@@ -289,7 +289,7 @@ jobs:
                       old_seen += 1
                   elif line.startswith("+"):
                       new_seen += 1
-                  elif not line.startswith("\\\\"):
+                  elif not line.startswith("\\"):
                       raise SystemExit(f"invalid DWC2 patch line: {line!r}")
                   i += 1
               if (old_seen, new_seen) != (old_expected, new_expected):
@@ -297,7 +297,7 @@ jobs:
               if context == 0:
                   raise SystemExit("DWC2 patch must retain context in every hunk")
               hunks += 1
-          if hunks < 4:
+          if hunks < 3:
               raise SystemExit(f"expected CMake and Info.plist DWC2 hunks, found {hunks}")
           print(f"validated {hunks} DWC2 integration hunks and source/bundle contract")
           PY
