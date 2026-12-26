@@ -632,18 +632,11 @@ IOReturn
 BCM2837USBPortPolicy::SuspendPort(UInt32 portNum, bool suspend)
 {
     (void)portNum;
-    if (!suspend) {
-        return kIOUSBDevicePortWasNotSuspended;
-    }
-    if (fDevice == NULL || fDevice->isInactive()) {
-        return kIOReturnNoDevice;
-    }
-
-    IOReturn status = kIOReturnSuccess;
-    fDevice->retain();
-    fDevice->messageClients(kIOUSBMessagePortHasBeenResumed, &status,
-                            sizeof(IOReturn));
-    fDevice->release();
+    (void)suspend;
+    // The pinned PureDarwin USB.h reconstruction exposes no hub-resume
+    // notification or per-device suspend status contract. Do not synthesize
+    // Apple-private message IDs: this single-port host has no external hub
+    // power-management implementation yet.
     return kIOReturnUnsupported;
 }
 
@@ -671,6 +664,10 @@ IOReturn
 BCM2837USBPortPolicy::ReEnumeratePort(UInt32 portNum, UInt32 options)
 {
     (void)portNum;
+    // The pinned IOUSBHubPolicyMaker API does not define Apple's private
+    // kUSBAddExtraResetTimeMask. Re-enumeration uses the controller's
+    // documented reset timing until that flag is part of the public contract.
+    (void)options;
     IOUSBDevice *oldDevice = fDevice;
     BCM2837USBController *controller = fController;
     if (oldDevice == NULL || controller == NULL ||
@@ -701,7 +698,7 @@ BCM2837USBPortPolicy::ReEnumeratePort(UInt32 portNum, UInt32 options)
     }
 
     ret = controller->ReEnumerateAddress(
-        address, (options & kUSBAddExtraResetTimeMask) != 0, generation);
+        address, false, generation);
     if (ret != kIOReturnSuccess) {
         IOLog("BCM2837USBPortPolicy: re-enumeration of device %u failed (%#x)\n",
               address, ret);
