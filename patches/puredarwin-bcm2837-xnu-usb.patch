@@ -43,7 +43,6 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src
 +		</dict>
  	</dict>
  	<key>OSBundleLibraries</key>
-+	<dict>
 @@ -115,6 +129,10 @@
  	<key>OSBundleLibraries</key>
  	<dict>
