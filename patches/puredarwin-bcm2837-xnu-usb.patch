@@ -12,7 +12,7 @@ diff --git a/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt b/src/Kernel/E
 new file mode 100644
 --- /dev/null
 +++ b/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,21 @@
 +add_kext_bundle(BCM2837DWC2 KERNEL_PRIVATE INFO_PLIST Info.plist
 +    BUNDLE_IDENTIFIER org.puredarwin.kext.BCM2837DWC2 BUNDLE_VERSION 1.0.0)
 +
@@ -26,7 +26,6 @@ new file mode 100644
 +    LAN7800USBDriver.cpp
 +    LAN7800Ethernet.cpp
 +)
-+set_property(TARGET BCM2837DWC2 PROPERTY CXX_STANDARD 11)
 +target_include_directories(BCM2837DWC2 PRIVATE
 +    ${CMAKE_CURRENT_SOURCE_DIR}/../IOUSBFamily/include
 +    ${CMAKE_CURRENT_BINARY_DIR}/../../Network/IONetworkingFamily/shim-include
