@@ -255,6 +255,10 @@ jobs:
               "PureDarwin BCM2837 DWC2 USB host controller",
               "org.puredarwin.iokit.IOUSBFamily",
               "com.apple.iokit.IONetworkingFamily",
+              "add_subdirectory(USB/BCM2837DWC2)",
+              "BUNDLE_IDENTIFIER org.puredarwin.kext.BCM2837DWC2",
+              "add_dependencies(BCM2837DWC2 IOUSBFamily IONetworkingFamily.kext PDArmPlatformExpert)",
+              "org.puredarwin.kext.PDArmPlatformExpert",
           ):
               if fragment not in patch:
                   raise SystemExit(f"DWC2 integration patch missing required bundle contract: {fragment}")
@@ -263,6 +267,9 @@ jobs:
               'git -C "$PD_SRC" apply --check "$PD_USB_PATCH"',
               'git -C "$PD_SRC" apply "$PD_USB_PATCH"',
               'git -C "$PD_SRC" apply --reverse "$PD_USB_PATCH"',
+              "BCM_USB_DIR=",
+              "BCM2837_USB_SOURCES=(",
+              "BCM2837_USB_DESTS",
               "iokit/BCM2837DWC2/BCM2837DWC2.cpp",
               "iokit/BCM2837DWC2/BCM2837USBHostController.cpp",
               "iokit/SMSC9514Ethernet/SMSC9514Ethernet.cpp",
@@ -277,7 +284,16 @@ jobs:
           header = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
           i = 0
           hunks = 0
+          new_file = False
           while i < len(lines):
+              if lines[i].startswith("diff --git "):
+                  new_file = False
+                  i += 1
+                  continue
+              if lines[i] == "--- /dev/null":
+                  new_file = True
+                  i += 1
+                  continue
               if not lines[i].startswith("@@ "):
                   i += 1
                   continue
@@ -303,8 +319,8 @@ jobs:
                   i += 1
               if (old_seen, new_seen) != (old_expected, new_expected):
                   raise SystemExit(f"DWC2 hunk count mismatch: expected {old_expected}/{new_expected}, got {old_seen}/{new_seen}")
-              if context == 0:
-                  raise SystemExit("DWC2 patch must retain context in every hunk")
+              if context == 0 and not new_file:
+                  raise SystemExit("only newly-created bundle files may use zero-context hunks")
               hunks += 1
           if hunks < 3:
               raise SystemExit(f"expected CMake and Info.plist DWC2 hunks, found {hunks}")
