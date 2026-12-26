@@ -310,8 +310,8 @@ trap cleanup_temporary_patches EXIT
 # Restrict the product image to BCM2837: matching RELEASE kernel/KC, only
 # the common Darwin and Raspberry-relevant KEXT set, and no VIRT/PCI/other-SoC
 # drivers. Keep the upstream checkout pinned; apply this local patch temporarily.
-git -C "$PD_SRC" apply --check "$PD_NIX_IMAGE_PATCH"
-git -C "$PD_SRC" apply "$PD_NIX_IMAGE_PATCH"
+git -C "$PD_SRC" apply --ignore-space-change --verbose --check "$PD_NIX_IMAGE_PATCH"
+git -C "$PD_SRC" apply --ignore-space-change "$PD_NIX_IMAGE_PATCH"
 PD_NIX_IMAGE_PATCH_APPLIED=1
 git -C "$PD_SRC" add -f \
     nix/arm64.nix nix/image-contents.nix nix/system/arm64.nix \
