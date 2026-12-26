@@ -363,6 +363,17 @@ if "baseSystem = splitBaseSystemArm64Bcm2837Minimal;" not in image:
     raise SystemExit("Pi image is not using its BCM2837-specific base system")
 if "IOPCIFamily" in kc:
     raise SystemExit("PCI KEXT must not be included in the BCM2837 boot KC")
+for required in (
+    '-kext "$KEXTS/IONetworkingFamily.kext"',
+    '-kext "$KEXTS/IOUSBFamily.kext"',
+    '-kext "$KEXTS/IOHIDFamily.kext"',
+    '-kext "$KEXTS/IOUSBCompositeDriver.kext"',
+    '-kext "$KEXTS/IOUSBHIDDriver.kext"',
+    '-kext "$KEXTS/AppleUSBMergeNub.kext"',
+    '-kext "$KEXTS/BCM2837DWC2.kext"',
+):
+    if required not in kc:
+        raise SystemExit(f"BCM2837 boot KC is missing required USB/network KEXT: {required}")
 print("validated BCM2837 base kernel, KEXT set, and boot KC composition")
 PY
 echo "+ Raspberry Pi-only PureDarwin Nix image composition applied"
