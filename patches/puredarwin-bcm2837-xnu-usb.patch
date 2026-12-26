@@ -1,7 +1,7 @@
 diff --git a/src/Kernel/Extensions/CMakeLists.txt b/src/Kernel/Extensions/CMakeLists.txt
 --- a/src/Kernel/Extensions/CMakeLists.txt
 +++ b/src/Kernel/Extensions/CMakeLists.txt
-@@ -62,2 +62,6 @@
+@@ -64,2 +64,6 @@
  add_subdirectory(Network/IONetworkingFamily)
 +option(PD_ENABLE_BCM2837 "Build Raspberry Pi BCM2837 USB host support" OFF)
 +if(PD_ENABLE_BCM2837 AND PUREDARWIN_ARM64)
