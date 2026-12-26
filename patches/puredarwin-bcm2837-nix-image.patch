@@ -251,11 +251,17 @@ diff --git a/nix/system/images.nix b/nix/system/images.nix
 diff --git a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
 --- a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
 +++ b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
-@@ -32,7 +32,6 @@
+@@ -32,7 +32,13 @@
        -kext "$KEXTS/IOStorageFamily.kext" \
        -kext "$KEXTS/ext4.kext" \
        -kext "$KEXTS/Ext4FileSystemDriver.kext" \
--      -kext "$KEXTS/IOPCIFamily.kext" \
++      -kext "$KEXTS/IONetworkingFamily.kext" \
++      -kext "$KEXTS/IOUSBFamily.kext" \
++      -kext "$KEXTS/IOHIDFamily.kext" \
++      -kext "$KEXTS/IOUSBCompositeDriver.kext" \
++      -kext "$KEXTS/IOUSBHIDDriver.kext" \
++      -kext "$KEXTS/AppleUSBMergeNub.kext" \
++      -kext "$KEXTS/BCM2837DWC2.kext" \
        -kext "$KEXTS/IOGraphicsFamily.kext" \
        -kext "$KEXTS/IOGOPFramebuffer.kext" \
        "''${codeless[@]}" \
