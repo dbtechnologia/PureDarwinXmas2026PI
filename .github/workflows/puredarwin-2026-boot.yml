@@ -238,10 +238,12 @@ jobs:
 
           patch = pathlib.Path("patches/puredarwin-bcm2837-xnu-usb.patch").read_text()
           script = pathlib.Path("tools/build_puredarwin2026_rpi3_boot.sh").read_text()
+          if "BCM2837USBHostController.cpp" in patch:
+              raise SystemExit("legacy IOUSBControllerV2 source must not be in the active DWC2 KEXT")
           for fragment in (
               "BCM2837DWC2.cpp",
               "BCM2837USBEnum.cpp",
-              "BCM2837USBHostController.cpp",
+              "BCM2837USBController.cpp",
               "SMSC9514USBTransport.cpp",
               "SMSC9514Ethernet.cpp",
               "SMSC9514USBDriver.cpp",
@@ -271,7 +273,7 @@ jobs:
               "BCM2837_USB_SOURCES=(",
               "BCM2837_USB_DESTS",
               "iokit/BCM2837DWC2/BCM2837DWC2.cpp",
-              "iokit/BCM2837DWC2/BCM2837USBHostController.cpp",
+              "iokit/BCM2837DWC2/BCM2837USBController.cpp",
               "iokit/SMSC9514Ethernet/SMSC9514Ethernet.cpp",
               "iokit/SMSC9514Ethernet/SMSC9514USBDriver.cpp",
               "iokit/LAN7800Ethernet/LAN7800USBDriver.cpp",
