@@ -377,8 +377,8 @@ git -C "$XNU_LOADER_SRC" apply --unidiff-zero --ignore-whitespace "$XNU_LOADER_P
 echo "+ xnu-loader patch applied"
 XNU_LOADER_PATCH_APPLIED=1
 
-# Reuse the BCM2837 platform bus, QA7/ARMCTRL controllers, mailbox and
-# Arasan SDHCI root-storage path inside the existing PureDarwin platform kext.
+# Stage the BCM2837 platform bus, QA7/ARMCTRL, mailbox, SDHCI, DWC2/UIM
+# and the LAN9514 Ethernet path in the existing PureDarwin platform kext.
 for source in "${BCM2837_IOKIT_SOURCES[@]}"; do
     [ -s "$ROOT/$source" ] || {
         echo "error: missing BCM2837 IOKit source: $source" >&2
@@ -419,6 +419,7 @@ grep -Fq 'com.apple.iokit.IOStorageFamily' "$BCM_PLATFORM_DIR/Info.plist" || { e
 grep -Fq 'org.puredarwin.iokit.IOUSBFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IOUSBFamily dependency" >&2; exit 1; }
 grep -Fq 'com.apple.iokit.IONetworkingFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IONetworkingFamily dependency" >&2; exit 1; }
 grep -Fq '<string>BCM2837DWC2</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837 DWC2 personality" >&2; exit 1; }
+grep -Fq 'uint32_t appleHub = 0;' "$ROOT/iokit/BCM2837DWC2/BCM2837DWC2.cpp" || { echo "error: DWC2 must default to its implemented enumerator until AppleUSBHub is shipped" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,2-model-b-rev2</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 2 Model B v1.2" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,3-model-b</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 3 Model B" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,3-model-b-plus</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 3 Model B+" >&2; exit 1; }
@@ -828,11 +829,12 @@ Raspberry Pi firmware commit: $FIRMWARE_COMMIT
 
 IMPORTANT: this is a boot-chain/bootstrap image, not yet the completed
 repository-integrated Raspberry Pi system. Before the Nix build, this script
-stages the current boot-critical BCM2837 IOKit subset (platform bus,
-QA7/ARMCTRL interrupt controllers, mailbox and Arasan SDHCI) in PureDarwin's
-PDArmPlatformExpert bundle. The remaining local drivers (DWC2/USB, SD/SDIO,
-Ethernet, Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D) are not yet integrated
-into this build or validated. No physical Raspberry Pi boot test is performed.
+stages the BCM2837 platform bus, QA7/ARMCTRL, mailbox, Arasan SDHCI, DWC2
+host/UIM and LAN9514 Ethernet sources in PureDarwin's PDArmPlatformExpert
+bundle, with IOUSBFamily and IONetworkingFamily dependencies. LAN7800, SDIO,
+Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D remain outside this build. USB and
+Ethernet are not claimed as hardware-validated. No physical Raspberry Pi boot
+test is performed.
 
 The product target is Pi 2 Model B v1.2/v1.3, Pi 3 Model B and Pi 3 Model B+. The FAT boot partition contains the Pi 2B, Pi 3B and Pi 3B+ firmware DTBs; start.elf selects the matching board tree and U-Boot passes that firmware FDT to EFI/XNU. Physical boot validation remains pending on every revision.
 EOF
@@ -845,11 +847,11 @@ Nix output with Raspberry Pi firmware and ARM64 U-Boot. The FAT boot partition i
 
 ### Scope and limitations
 This is a boot-chain/bootstrap artifact, not the completed repository-
-integrated system. The build stages the boot-critical BCM2837 platform bus,
-QA7/ARMCTRL interrupt controllers, mailbox and Arasan SDHCI sources in
-PureDarwin's PDArmPlatformExpert bundle. The remaining local drivers
-(DWC2/USB, SD/SDIO, Ethernet, Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D)
-are not yet integrated or validated. CI does not test physical-board boot.
+integrated system. The build stages the BCM2837 platform bus, QA7/ARMCTRL, mailbox, Arasan SDHCI,
+DWC2 host/UIM and LAN9514 Ethernet sources in PureDarwin's PDArmPlatformExpert
+bundle, with IOUSBFamily and IONetworkingFamily dependencies. LAN7800, SDIO,
+Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D remain outside this build. USB and
+Ethernet are not claimed as hardware-validated. CI does not test physical-board boot.
 
 Source revisions:
 - PureDarwin: $PD_SOURCE_REVISION
