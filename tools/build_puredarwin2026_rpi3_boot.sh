@@ -64,6 +64,18 @@ case "$FIRMWARE_DIR/" in
         exit 1
         ;;
 esac
+case "$OUT_DIR/" in
+    "$FIRMWARE_DIR/"*)
+        echo "error: OUT_DIR and FIRMWARE_DIR must not overlap" >&2
+        exit 1
+        ;;
+esac
+case "$FIRMWARE_DIR/" in
+    "$OUT_DIR/"*)
+        echo "error: OUT_DIR and FIRMWARE_DIR must not overlap" >&2
+        exit 1
+        ;;
+esac
 # Absolute paths keep U-Boot and the Python config check pointed at the same
 # build tree, including safe CI OUT_DIR overrides.
 rm -f "$OUT_DIR/puredarwin-rpi3.img" "$OUT_DIR/puredarwin-rpi3.img.xz" \
