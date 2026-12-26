@@ -413,12 +413,6 @@ XNU_LOADER_PATCH_APPLIED=1
 
 # Keep the platform expert limited to the bus, interrupt, mailbox and SDHCI
 # providers; USB/UIM and Ethernet live in their own dependency-ordered KEXT.
-for source in "${BCM2837_IOKIT_SOURCES[@]}"; do
-    [ -s "$ROOT/$source" ] || {
-        echo "error: missing BCM2837 IOKit source: $source" >&2
-        exit 1
-    }
-done
 BCM2837_IokitCopied=1
 for source in "${BCM2837_IOKIT_SOURCES[@]}"; do
     [ -s "$ROOT/$source" ] || { echo "error: missing BCM2837 platform source: $source" >&2; exit 1; }
@@ -442,6 +436,12 @@ grep -Fq 'BCM2837Mailbox.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "erro
 grep -Fq 'BCM2837SDHCI.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDHCI.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDIODevice.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDIODevice.cpp" >&2; exit 1; }
 grep -Fq 'IOStorageFamily/include' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing IOStorageFamily headers" >&2; exit 1; }
+if grep -Eq 'BCM2837DWC2|SMSC9514|LAN7800|IOUSBFamily|IONetworkingFamily' "$BCM_PLATFORM_DIR/CMakeLists.txt" "$BCM_PLATFORM_DIR/Info.plist"; then
+    echo "error: USB/network drivers must not be coupled into the platform expert KEXT" >&2
+    exit 1
+fi
+grep -Fq 'option(PD_ENABLE_BCM2837' "$PD_SRC/src/Kernel/Extensions/CMakeLists.txt" || { echo "error: missing BCM2837-only CMake option" >&2; exit 1; }
+grep -Fq 'if(PD_ENABLE_BCM2837 AND PUREDARWIN_ARM64)' "$PD_SRC/src/Kernel/Extensions/CMakeLists.txt" || { echo "error: DWC2 KEXT must be conditionally built for BCM2837 ARM64 only" >&2; exit 1; }
 for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBHostController.cpp SMSC9514USBTransport.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
     grep -Fq "$usb_source" "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: dedicated BCM2837DWC2 KEXT missing source $usb_source" >&2; exit 1; }
 done
