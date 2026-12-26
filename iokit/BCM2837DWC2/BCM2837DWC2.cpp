@@ -1521,7 +1521,7 @@ BCM2837DWC2::doTransfer(DWC2Endpoint *ep, uint8_t *pid, bool isIn,
 		 * Out of retries, report it the way Apple's EHCI UIM does after its
 		 * own Cerr=3 hardware retries (mungeEHCIStatus(),
 		 * AppleUSBEHCI_UIM.cpp:1216-1225). The pinned PureDarwin IOReturn
-		 * surface does not export Apple's kIOUSBHighSpeedSplitError, so use
+		 * surface does not export Apple's high-speed split-specific status, so use
 		 * the standard kIOReturnDeviceError for both split and non-split
 		 * transaction failures. kIOReturnNotResponding already means STALL
 		 * on this interface; the UIM translates it. Either way
