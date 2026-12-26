@@ -137,6 +137,7 @@ struct DWC2UIMTransfer
 	UInt8                pid;
 	bool                 usePid;       // control stage: drive `pid`, not the endpoint toggle
 	bool                 isIn;
+	bool                 synchronous;  // bounded UIMReadWrite vs. parked async Apple read
 };
 
 /*
@@ -526,7 +527,7 @@ private:
 
 	IOReturn		enqueueTransfer(DWC2UIMEndpoint *ep, IOUSBCompletion completion,
 			    IOMemoryDescriptor *memDesc, const void *inlineData, UInt32 length,
-			    bool isIn, bool usePid, UInt8 pid);
+			    bool isIn, bool usePid, UInt8 pid, bool synchronous = false);
 
 	// Returns true if the head transfer completed (successfully or not) and
 	// its completion has been delivered; false if it is still pending.

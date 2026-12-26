@@ -209,6 +209,8 @@ interruptPeriodUS(short speed, short pollingRate)
 // exactly: 1 s and 5 s on real hardware, 10 s and 50 s under QEMU.
 #define kControlStageTimeoutMS		1000
 #define kDataOutTimeoutMS		5000
+#define kDataInTimeoutMS		1000
+#define kInterruptInTimeoutMS	250
 
 // One attempt's NAK budget inside BCM2837DWC2, in milliseconds. Zero means
 // "one try, then tell me" - the queue engine owns retrying, so the DWC2 layer
@@ -572,7 +574,7 @@ BCM2837USBHostController::enqueueSyncTransferGated(OSObject *owner, void *arg0, 
 	    endpoint->direction, endpoint->transferType, endpoint->maxPacketSize, NULL);
 	if (ep == NULL) return kIOReturnNoMemory;
 	return me->enqueueTransfer(ep, args->completion, args->buffer, NULL,
-	    args->length, args->isIn, false, 0);
+	    args->length, args->isIn, false, 0, true);
 }
 
 IOReturn
@@ -974,7 +976,7 @@ BCM2837USBHostController::reapRetiredEndpoints(void)
 IOReturn
 BCM2837USBHostController::enqueueTransfer(DWC2UIMEndpoint *ep, IOUSBCompletion completion,
     IOMemoryDescriptor *memDesc, const void *inlineData, UInt32 length,
-    bool isIn, bool usePid, UInt8 pid)
+    bool isIn, bool usePid, UInt8 pid, bool synchronous)
 {
 	DWC2UIMTransfer *xfer = (DWC2UIMTransfer *)IOMalloc(sizeof(DWC2UIMTransfer));
 	if (xfer == NULL) {
@@ -988,6 +990,7 @@ BCM2837USBHostController::enqueueTransfer(DWC2UIMEndpoint *ep, IOUSBCompletion c
 	xfer->isIn = isIn;
 	xfer->usePid = usePid;
 	xfer->pid = pid;
+	xfer->synchronous = synchronous;
 
 	if (inlineData != NULL) {
 		if (length > sizeof(xfer->inlineData)) {
@@ -1095,7 +1098,9 @@ BCM2837USBHostController::serviceTransfer(DWC2UIMEndpoint *ep, bool *progressed)
 			xfer->stallStart = now;
 		}
 		UInt32 limitMS = xfer->usePid ? kControlStageTimeoutMS :
-		    (xfer->isIn ? 0 : kDataOutTimeoutMS);
+		    (xfer->isIn ? (xfer->synchronous ?
+		        (ep->transferType == kUSBInterrupt ? kInterruptInTimeoutMS : kDataInTimeoutMS) : 0) :
+		        kDataOutTimeoutMS);
 		if (limitMS != 0) {
 			uint64_t limitAbs;
 			clock_interval_to_absolutetime_interval(
@@ -1224,7 +1229,7 @@ BCM2837USBHostController::startAsync(DWC2UIMEndpoint *ep)
 		return true;
 	}
 	if (fAsyncEvent == NULL || ep->retired || ep->head == NULL ||
-	    ep->transferType != kUSBBulk || ep->direction != kUSBIn) {
+	    ep->head->synchronous || ep->transferType != kUSBBulk || ep->direction != kUSBIn) {
 		return false;
 	}
 
