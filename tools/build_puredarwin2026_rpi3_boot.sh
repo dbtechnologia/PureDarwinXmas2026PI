@@ -252,8 +252,8 @@ BCM2837_USB_SOURCES=(
     iokit/BCM2837DWC2/BCM2837DWC2.cpp
     iokit/BCM2837DWC2/BCM2837DWC2.h
     iokit/BCM2837DWC2/BCM2837USBEnum.cpp
-    iokit/BCM2837DWC2/BCM2837USBHostController.cpp
-    iokit/BCM2837DWC2/BCM2837USBHostController.h
+    iokit/BCM2837DWC2/BCM2837USBController.cpp
+    iokit/BCM2837DWC2/BCM2837USBController.h
     iokit/BCM2837DWC2/SMSC9514USBTransport.cpp
     iokit/BCM2837DWC2/SMSC9514USBTransport.h
     iokit/SMSC9514Ethernet/SMSC9514Ethernet.cpp
@@ -443,9 +443,20 @@ if grep -Eq 'BCM2837DWC2|SMSC9514|LAN7800|IOUSBFamily|IONetworkingFamily' "$BCM_
 fi
 grep -Fq 'option(PD_ENABLE_BCM2837' "$PD_SRC/src/Kernel/Extensions/CMakeLists.txt" || { echo "error: missing BCM2837-only CMake option" >&2; exit 1; }
 grep -Fq 'if(PD_ENABLE_BCM2837 AND PUREDARWIN_ARM64)' "$PD_SRC/src/Kernel/Extensions/CMakeLists.txt" || { echo "error: DWC2 KEXT must be conditionally built for BCM2837 ARM64 only" >&2; exit 1; }
-for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBHostController.cpp SMSC9514USBTransport.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
+for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBController.cpp SMSC9514USBTransport.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
     grep -Fq "$usb_source" "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: dedicated BCM2837DWC2 KEXT missing source $usb_source" >&2; exit 1; }
 done
+# Keep the legacy IOUSBControllerV2 adapter source in the repository, but do
+# not compile it: pinned PureDarwin provides a synchronous IOUSBController ABI.
+grep -Fq 'class BCM2837USBController : public IOUSBController' "$BCM_USB_DIR/BCM2837USBController.h" || { echo "error: DWC2 bridge must implement the pinned synchronous IOUSBController API" >&2; exit 1; }
+for uim_method in UIMOpenPipe UIMClosePipe UIMAbortPipe UIMClearPipeStall UIMDeviceRequest UIMReadWrite; do
+    grep -Fq "BCM2837USBController::$uim_method" "$BCM_USB_DIR/BCM2837USBController.cpp" || { echo "error: synchronous DWC2 UIM method missing: $uim_method" >&2; exit 1; }
+done
+grep -Fq 'CreateAndConfigureDevice(' "$BCM_USB_DIR/BCM2837USBController.cpp" || { echo "error: DWC2 bridge must use the pinned IOUSBController device publication path" >&2; exit 1; }
+if grep -Fq 'BCM2837USBHostController.cpp' "$BCM_USB_DIR/CMakeLists.txt"; then
+    echo "error: legacy IOUSBControllerV2 adapter must not be compiled against the synchronous PureDarwin API" >&2
+    exit 1
+fi
 grep -Fq 'IOUSBFamilyHeaders' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT must consume IOUSBFamily headers" >&2; exit 1; }
 grep -Fq 'IONetworkingFamily/shim-include' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT missing IONetworkingFamily headers" >&2; exit 1; }
 grep -Fq 'add_dependencies(BCM2837DWC2 IOUSBFamily IONetworkingFamily.kext PDArmPlatformExpert)' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT dependency order is incomplete" >&2; exit 1; }
@@ -466,7 +477,8 @@ grep -Fq 'org.puredarwin.kext.PDArmPlatformExpert' "$BCM_USB_DIR/Info.plist" || 
 grep -Fq '<string>BCM2837DWC2</string>' "$BCM_USB_DIR/Info.plist" || { echo "error: DWC2 KEXT personality is missing" >&2; exit 1; }
 grep -Fq '<string>LAN7800USBDriver</string>' "$BCM_USB_DIR/Info.plist" || { echo "error: DWC2 KEXT missing Pi 3B+ LAN7800 personality" >&2; exit 1; }
 grep -Fq '<integer>30720</integer>' "$BCM_USB_DIR/Info.plist" || { echo "error: LAN7800 product match must be USB 0424:7800" >&2; exit 1; }
-grep -Fq 'uint32_t appleHub = 0;' "$ROOT/iokit/BCM2837DWC2/BCM2837DWC2.cpp" || { echo "error: DWC2 must default to its implemented enumerator until AppleUSBHub is shipped" >&2; exit 1; }
+grep -Fq 'uint32_t appleHub = 0;' "$ROOT/iokit/BCM2837DWC2/BCM2837DWC2.cpp" || { echo "error: legacy AppleUSBHub boot argument compatibility check is missing" >&2; exit 1; }
+grep -Fq 'fAppleHub = false;' "$ROOT/iokit/BCM2837DWC2/BCM2837DWC2.cpp" || { echo "error: DWC2 must retain sole bus-enumeration ownership while AppleUSBHub is absent" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,2-model-b-rev2</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 2 Model B v1.2" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,3-model-b</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 3 Model B" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,3-model-b-plus</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 3 Model B+" >&2; exit 1; }
