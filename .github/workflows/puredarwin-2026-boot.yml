@@ -231,6 +231,76 @@ jobs:
           PY
           git apply --stat patches/puredarwin-bcm2837-xnu-board.patch >/dev/null
           git apply --stat patches/puredarwin-bcm2837-xnu-loader.patch >/dev/null
+          git apply --stat patches/puredarwin-bcm2837-xnu-usb.patch >/dev/null
+          python3 - <<'PY'
+          import pathlib
+          import re
+
+          patch = pathlib.Path("patches/puredarwin-bcm2837-xnu-usb.patch").read_text()
+          script = pathlib.Path("tools/build_puredarwin2026_rpi3_boot.sh").read_text()
+          for fragment in (
+              "BCM2837DWC2.cpp",
+              "BCM2837USBEnum.cpp",
+              "BCM2837USBHostController.cpp",
+              "SMSC9514USBTransport.cpp",
+              "SMSC9514Ethernet.cpp",
+              "IOUSBFamily/include",
+              "IONetworkingFamily/shim-include",
+              "PureDarwin BCM2837 DWC2 USB host controller",
+              "org.puredarwin.iokit.IOUSBFamily",
+              "com.apple.iokit.IONetworkingFamily",
+          ):
+              if fragment not in patch:
+                  raise SystemExit(f"DWC2 integration patch missing required bundle contract: {fragment}")
+          for fragment in (
+              'PD_USB_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-usb.patch"',
+              'git -C "$PD_SRC" apply --check "$PD_USB_PATCH"',
+              'git -C "$PD_SRC" apply "$PD_USB_PATCH"',
+              'git -C "$PD_SRC" apply --reverse "$PD_USB_PATCH"',
+              "iokit/BCM2837DWC2/BCM2837DWC2.cpp",
+              "iokit/BCM2837DWC2/BCM2837USBHostController.cpp",
+              "iokit/SMSC9514Ethernet/SMSC9514Ethernet.cpp",
+              "uint32_t appleHub = 0;",
+          ):
+              if fragment not in script:
+                  raise SystemExit(f"build script missing DWC2 integration/cleanup contract: {fragment}")
+          lines = patch.splitlines()
+          header = re.compile(r"^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@")
+          i = 0
+          hunks = 0
+          while i < len(lines):
+              if not lines[i].startswith("@@ "):
+                  i += 1
+                  continue
+              m = header.match(lines[i])
+              if not m:
+                  raise SystemExit(f"invalid DWC2 unified-diff hunk header: {lines[i]}")
+              old_expected = int(m.group(2) or 1)
+              new_expected = int(m.group(4) or 1)
+              old_seen = new_seen = context = 0
+              i += 1
+              while i < len(lines) and not lines[i].startswith(("@@ ", "diff --git ")):
+                  line = lines[i]
+                  if line.startswith(" "):
+                      old_seen += 1
+                      new_seen += 1
+                      context += 1
+                  elif line.startswith("-"):
+                      old_seen += 1
+                  elif line.startswith("+"):
+                      new_seen += 1
+                  elif not line.startswith("\\\\"):
+                      raise SystemExit(f"invalid DWC2 patch line: {line!r}")
+                  i += 1
+              if (old_seen, new_seen) != (old_expected, new_expected):
+                  raise SystemExit(f"DWC2 hunk count mismatch: expected {old_expected}/{new_expected}, got {old_seen}/{new_seen}")
+              if context == 0:
+                  raise SystemExit("DWC2 patch must retain context in every hunk")
+              hunks += 1
+          if hunks < 4:
+              raise SystemExit(f"expected CMake and Info.plist DWC2 hunks, found {hunks}")
+          print(f"validated {hunks} DWC2 integration hunks and source/bundle contract")
+          PY
 
       - name: Validate BCM2837 xnu-loader patch
         run: |
