@@ -456,6 +456,13 @@ grep -Fq 'class BCM2837USBController : public IOUSBController' "$BCM_USB_DIR/BCM
 grep -Fq 'nub->start(this)' "$BCM_USB_DIR/BCM2837USBController.cpp" || {
     echo "error: enumerated IOUSBDevice nub is not started before registration" >&2; exit 1;
 }
+grep -Fq 'IOReturn transferStage(DWC2Endpoint' "$BCM_USB_DIR/BCM2837DWC2.h" || {
+    echo "error: DWC2 single-stage transfer declaration is missing from the active header" >&2; exit 1;
+}
+if grep -Fq 'kIOUSBHighSpeedSplitError' "$BCM_USB_DIR/BCM2837DWC2.cpp"; then
+    echo "error: DWC2 uses an Apple-only USB error code absent from pinned PureDarwin" >&2
+    exit 1
+fi
 grep -Fq 'LAN7800USBDriver' "$BCM_USB_DIR/Info.plist" || {
     echo "error: LAN7800 USB personality is missing" >&2; exit 1;
 }

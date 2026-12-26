@@ -895,6 +895,7 @@ public:
 	 * timeoutMS bounds NAK retries. The synchronous IOUSBController adapter
 	 * uses the normal bounded transfer timeout; this does not pretend to be an
 	 * asynchronous IOUSBControllerV2 UIM.
+	 */
 	IOReturn transferStage(DWC2Endpoint *ep, uint8_t *pid, bool isIn,
 	                       void *buffer, uint32_t len, uint32_t *actualLen,
 	                       uint32_t timeoutMS);

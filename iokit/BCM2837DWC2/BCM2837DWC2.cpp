@@ -1520,17 +1520,18 @@ BCM2837DWC2::doTransfer(DWC2Endpoint *ep, uint8_t *pid, bool isIn,
 		/*
 		 * Out of retries, report it the way Apple's EHCI UIM does after its
 		 * own Cerr=3 hardware retries (mungeEHCIStatus(),
-		 * AppleUSBEHCI_UIM.cpp:1216-1225): kIOUSBHighSpeedSplitError for a
-		 * split transaction, "not responding" otherwise. kIOReturnDeviceError
-		 * stands for the latter because kIOReturnNotResponding already means
-		 * STALL on this interface; the UIM translates it. Either way
+		 * AppleUSBEHCI_UIM.cpp:1216-1225). The pinned PureDarwin IOReturn
+		 * surface does not export Apple's kIOUSBHighSpeedSplitError, so use
+		 * the standard kIOReturnDeviceError for both split and non-split
+		 * transaction failures. kIOReturnNotResponding already means STALL
+		 * on this interface; the UIM translates it. Either way
 		 * IOUSBHIDDriver::InterruptReadHandler() (IOUSBHIDDriver.cpp:1670-
 		 * 1671) then runs its dead-device check instead of re-arming forever,
 		 * which a generic kIOReturnIOError did - an unplugged keyboard
 		 * flooded the console.
 		 */
 		if (ret == kIOReturnIOError && (hcint & kHCINT_XACTERR)) {
-			ret = doSplit ? kIOUSBHighSpeedSplitError : kIOReturnDeviceError;
+			ret = kIOReturnDeviceError;
 		}
 
 		if (ret == kIOReturnSuccess && xferLen > 0 && isIn) {
