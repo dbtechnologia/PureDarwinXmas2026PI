@@ -698,7 +698,7 @@ echo "+ building the PureDarwin BCM2837 bootstrap disk image with Nix"
 NIX_BUILD_LOG="$OUT_DIR/nix-build.log"
 NIX_FAILURE_LOG="$OUT_DIR/nix-build-failure.log"
 rm -f "$NIX_BUILD_LOG" "$NIX_FAILURE_LOG"
-if ! nix build -L --no-link --print-out-paths --override-input xnu-loader "path:$XNU_LOADER_SRC" "$PD_SRC#packages.$SYSTEM.image-arm64-bcm2837" >"$NIX_BUILD_LOG" 2>&1; then
+if ! nix build -L --fallback --no-link --print-out-paths --override-input xnu-loader "path:$XNU_LOADER_SRC" "$PD_SRC#packages.$SYSTEM.image-arm64-bcm2837" >"$NIX_BUILD_LOG" 2>&1; then
     cat "$NIX_BUILD_LOG"
     FAILED_DERIVATION="$(awk -F"'" '/Cannot build/ {print $2; exit}' "$NIX_BUILD_LOG")"
     if [ -n "$FAILED_DERIVATION" ]; then
