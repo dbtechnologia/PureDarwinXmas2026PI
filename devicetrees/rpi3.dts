@@ -23,9 +23,9 @@
  * `vectorNumber = *(IOInterruptVectorNumber *)vectorData->getBytesNoCopy()`
  * - i.e. it blindly takes the FIRST 32-bit cell as the vector number and
  * nothing else, unless the concrete controller subclass overrides
- * registerInterrupt() to do its own multi-cell decode (BCM2837InterruptController
- * does not - see its own header comment, which already flagged this exact
- * gap as unverified). With `#interrupt-cells = <2>` and sdhci's
+ * registerInterrupt() to do its own multi-cell decode (this driver uses
+ * the flattened vector supplied by the BCM2837 xnu-loader FDT normalization).
+ * With `#interrupt-cells = <2>` and sdhci's
  * `interrupts = <2 30>`, this meant BCM2837SDHCI's real registered vector
  * number was **2** (the bare first cell) - landing in BCM2837InterruptController's
  * bank-1 range, nowhere near the real hardware bit (bank 2, bit 30 = flat
