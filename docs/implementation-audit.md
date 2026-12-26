@@ -73,11 +73,11 @@ Legenda:
 
 **Falta:**
 - Confirmar compilação do KEXT dedicado, matching FDT do nó `usb`, inicialização DWC2 e carregamento do UIM `IOUSBControllerV2` no artefato.
-- Integrar o UIM `IOUSBControllerV2` ao IOUSBFamily oficial; manter uma única autoridade de enumeração e ownership dos endereços. A coexistência do enumerador privado `BCM2837DWC2` com o UIM e os drivers `IOUSBDevice` precisa ser consolidada: hoje há caminho manual de transporte LAN9514 e caminho planejado IOUSBFamily, e não se pode permitir dupla enumeração/ownership do mesmo dispositivo.
+- Confirmar no build e em hardware que o enumerador privado DWC2 é a única autoridade de enumeração/atribuição de endereços e que o UIM apenas publica os dispositivos elegíveis ao IOUSBFamily. LAN9514 permanece no transporte legado e deve continuar excluído da publicação UIM; LAN7800 deve fazer matching como `IOUSBDevice` sem segunda enumeração.
 - Fechar reset do core/PHY, FIFO, root port, velocidade, hub interno, TT/split transactions, endpoints, toggles, NAK/NYET/STALL, ZLP, timeouts e recuperação.
 - Fechar canais DMA/transfer engine, async IN, concorrência RX/TX, cancelamento, timeout, hot-plug, unplug e teardown.
 - Publicar devices/interfaces por nubs normais para que personalities oficiais de USB HID e composite possam fazer matching.
-- Verificar inclusão de IOUSBFamily, IOUSBCompositeDriver, IOUSBHIDDriver e AppleUSBMergeNub no conjunto de KEXTs instalado/auxiliar, com versões e dependências coerentes.
+- Confirmar no artefato que IOUSBFamily, IOUSBCompositeDriver, IOUSBHIDDriver, AppleUSBMergeNub, IONetworkingFamily, IOHIDFamily e `BCM2837DWC2.kext` estão instalados e na Kernel Collection, com versões/dependências coerentes.
 - Testar hubs, teclado, mouse, armazenamento USB e dispositivos composite. QEMU generic usb-net não substitui teste LAN9514/LAN7800.
 
 ### 5. Ethernet cabeada
@@ -88,7 +88,7 @@ Legenda:
 - LAN9514 (Pi 2 v1.2/Pi 3B): integrar o transporte e driver, MAC por mailbox/OTP conforme o board, reset, PHY, MDIO, autonegociação, duplex, RX/TX, filtros, estatísticas e recuperação.
 - LAN7515 (Pi 3B+): é o combo hub USB 2.0 + controlador Ethernet da família LAN78xx; a função Ethernet é exposta como USB VID:PID 0424:7800, e o driver LAN78xx/LAN7800 é a base de protocolo apropriada. Integrar matching para esse VID:PID, transporte, OTP/EEPROM/MAC, PHY gigabit, flow control e estados de link. O barramento da placa continua USB 2.0 High-Speed, não SuperSpeed.
 - Corrigir arquitetura de matching para que o driver correto seja selecionado pelo VID/PID/interface: LAN9514 usa 0424:9514 e LAN7515 apresenta Ethernet 0424:7800, sem tentar iniciar um driver no dispositivo errado.
-- Criar CMakeLists, Info.plist/personality, bundle ID, dependências e instalação para os dois drivers Ethernet; hoje os diretórios têm apenas fontes/headers e não são incluídos em qualquer bundle do produto.
+- Confirmar no KEXT dedicado o CMake target, Info.plist/personality, bundle ID, dependências, matching por VID/PID e instalação dos drivers LAN9514/LAN7800; a criação dos metadados pelo patch ainda aguarda compilação e verificação no artefato.
 - Integrar IONetworkingFamily, IONetworkStack, interface BSD, ifconfig, configd, DHCP, DNS e sshd.
 - Testar tráfego bidirecional, MTU, checksum, multicast, carga prolongada, perda de link, recovery e boot sem cabo.
 
