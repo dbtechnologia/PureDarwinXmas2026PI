@@ -254,6 +254,12 @@ BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837DWC2/SMSC9514USBTransport.h
     iokit/SMSC9514Ethernet/SMSC9514Ethernet.cpp
     iokit/SMSC9514Ethernet/SMSC9514Ethernet.h
+    iokit/SMSC9514Ethernet/SMSC9514USBDriver.cpp
+    iokit/SMSC9514Ethernet/SMSC9514USBDriver.h
+    iokit/LAN7800Ethernet/LAN7800USBDriver.cpp
+    iokit/LAN7800Ethernet/LAN7800USBDriver.h
+    iokit/LAN7800Ethernet/LAN7800Ethernet.cpp
+    iokit/LAN7800Ethernet/LAN7800Ethernet.h
 )
 BCM2837_IOKIT_DESTS=()
 for source in "${BCM2837_IOKIT_SOURCES[@]}"; do
@@ -400,7 +406,7 @@ grep -Fq 'BCM2837ArmIO.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error:
 grep -Fq 'BCM2837Mailbox.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837Mailbox.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDHCI.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDHCI.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDIODevice.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDIODevice.cpp" >&2; exit 1; }
-for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBHostController.cpp SMSC9514USBTransport.cpp SMSC9514Ethernet.cpp; do
+for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBHostController.cpp SMSC9514USBTransport.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
     grep -Fq "$usb_source" "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing Raspberry Pi USB/Ethernet source $usb_source" >&2; exit 1; }
 done
 grep -Fq 'IOStorageFamily/include' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing IOStorageFamily headers" >&2; exit 1; }
@@ -419,6 +425,8 @@ grep -Fq 'com.apple.iokit.IOStorageFamily' "$BCM_PLATFORM_DIR/Info.plist" || { e
 grep -Fq 'org.puredarwin.iokit.IOUSBFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IOUSBFamily dependency" >&2; exit 1; }
 grep -Fq 'com.apple.iokit.IONetworkingFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IONetworkingFamily dependency" >&2; exit 1; }
 grep -Fq '<string>BCM2837DWC2</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837 DWC2 personality" >&2; exit 1; }
+grep -Fq '<string>LAN7800USBDriver</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing Pi 3B+ LAN7800 USB personality" >&2; exit 1; }
+grep -Fq '<integer>30720</integer>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist LAN7800 product match must be USB 0424:7800" >&2; exit 1; }
 grep -Fq 'uint32_t appleHub = 0;' "$ROOT/iokit/BCM2837DWC2/BCM2837DWC2.cpp" || { echo "error: DWC2 must default to its implemented enumerator until AppleUSBHub is shipped" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,2-model-b-rev2</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 2 Model B v1.2" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,3-model-b</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 3 Model B" >&2; exit 1; }
@@ -831,7 +839,7 @@ IMPORTANT: this is a boot-chain/bootstrap image, not yet the completed
 repository-integrated Raspberry Pi system. Before the Nix build, this script
 stages the BCM2837 platform bus, QA7/ARMCTRL, mailbox, Arasan SDHCI, DWC2
 host/UIM and LAN9514 Ethernet sources in PureDarwin's PDArmPlatformExpert
-bundle, with IOUSBFamily and IONetworkingFamily dependencies. LAN7800, SDIO,
+bundle, with IOUSBFamily and IONetworkingFamily dependencies. SDIO,
 Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D remain outside this build. USB and
 Ethernet are not claimed as hardware-validated. No physical Raspberry Pi boot
 test is performed.
@@ -848,10 +856,11 @@ Nix output with Raspberry Pi firmware and ARM64 U-Boot. The FAT boot partition i
 ### Scope and limitations
 This is a boot-chain/bootstrap artifact, not the completed repository-
 integrated system. The build stages the BCM2837 platform bus, QA7/ARMCTRL, mailbox, Arasan SDHCI,
-DWC2 host/UIM and LAN9514 Ethernet sources in PureDarwin's PDArmPlatformExpert
-bundle, with IOUSBFamily and IONetworkingFamily dependencies. LAN7800, SDIO,
-Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D remain outside this build. USB and
-Ethernet are not claimed as hardware-validated. CI does not test physical-board boot.
+DWC2 host/UIM, LAN9514 and LAN7800 Ethernet sources in PureDarwin's
+PDArmPlatformExpert bundle, with IOUSBFamily and IONetworkingFamily
+dependencies. SDIO, Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D remain outside
+this build. USB and Ethernet are not claimed as hardware-validated. CI does
+not test physical-board boot.
 
 Source revisions:
 - PureDarwin: $PD_SOURCE_REVISION
