@@ -1,7 +1,7 @@
 diff --git a/nix/arm64.nix b/nix/arm64.nix
 --- a/nix/arm64.nix
 +++ b/nix/arm64.nix
-@@ -2249,65 +2249,34 @@
+@@ -2249,65 +2249,35 @@
    kextsArm64Build = mkPureDarwinBuild ({
      pname = "puredarwin-kexts-arm64";
      src = kextsOnlySource;
@@ -69,7 +69,7 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 +      "ext4.kext" "Ext4FileSystemDriver.kext"
 +      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
 +      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
-+      "PDArmPlatformExpert"
++      "PDArmPlatformExpert" "BCM2837DWC2"
 +      "msdosfs.kext"
 +      "IOUSBFamily" "IOUSBCompositeDriver.kext"
 +      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
@@ -85,7 +85,7 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 +      "ext4.kext" "Ext4FileSystemDriver.kext"
 +      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
 +      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
-+      "PDArmPlatformExpert.kext"
++      "PDArmPlatformExpert.kext" "BCM2837DWC2.kext"
 +      "msdosfs.kext"
 +      "IOUSBFamily.kext" "IOUSBCompositeDriver.kext"
 +      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
@@ -93,6 +93,7 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 +      "IO80211Family.kext" "PDI2CFamily.kext"
 +    ];
      enableIOGraphicsFamily = true;
++    extraCmakeFlags = [ "-DPD_ENABLE_BCM2837=ON" ];
      puredarwinArch = "arm64";
      inherit arm64CrossToolchain;
 @@ -2318,11 +2287,11 @@
