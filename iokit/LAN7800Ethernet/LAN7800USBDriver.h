@@ -2,15 +2,13 @@
  * LAN7800USBDriver - matches the Pi 3B+'s LAN7515 Ethernet function, USB
  * 0424:7800 (Linux bcm283x-rpi-lan7515.dtsi "usb424,7800"; FreeBSD
  * if_muge.c's device table, USB_VENDOR_SMC2 / USB_PRODUCT_SMC2_LAN7800_ETH),
- * as an ordinary IOUSBDevice that AppleUSBHub publishes behind the
- * LAN7515's two USB2514 hubs - the same arrangement SMSC9514USBDriver uses
- * for the 3B's LAN9514 (see that header), and the same transport
- * (SMSC9514FamilyTransport, with LAN7800Ethernet's buffer sizes). It
- * configures the device, finds the bulk pipe pair, gives LAN7800Ethernet a
- * workloop of its own and starts it.
- *
- * Needs AppleUSBHub (usb-apple-hub, on by default): the legacy hand-wired
- * BCM2837DWC2 path knows only the LAN9514.
+ * as an ordinary IOUSBDevice that the BCM2837DWC2 enumerator publishes
+ * after walking the LAN7515's two USB2514 hubs. The host controller publishes
+ * eligible downstream devices directly through IOUSBFamily, so this driver
+ * does not require AppleUSBHub. It uses the same transport
+ * (SMSC9514FamilyTransport, with LAN7800Ethernet's buffer sizes) as the
+ * LAN9514 family driver, configures the device, finds the bulk pipe pair,
+ * gives LAN7800Ethernet a workloop of its own and starts it.
  */
 #ifndef _LAN7800_USB_DRIVER_H
 #define _LAN7800_USB_DRIVER_H
