@@ -44,3 +44,12 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src
  	</dict>
  	<key>OSBundleLibraries</key>
 +	<dict>
+@@ -115,6 +129,10 @@
+ 	<key>OSBundleLibraries</key>
+ 	<dict>
++		<key>org.puredarwin.iokit.IOUSBFamily</key>
++		<string>1.0.0</string>
++		<key>com.apple.iokit.IONetworkingFamily</key>
++		<string>151.40.1</string>
+ 		<key>com.apple.iokit.IOStorageFamily</key>
+ 		<string>2.1</string>
