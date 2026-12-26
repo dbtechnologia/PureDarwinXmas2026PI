@@ -429,6 +429,7 @@ jobs:
           grep -Fq 'FIRMWARE_DIR="$(cd "$FIRMWARE_DIR" && pwd -P)"' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'OUT_DIR must be a dedicated subdirectory of $BUILD_ROOT' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'FIRMWARE_DIR must be a dedicated subdirectory of $BUILD_ROOT' tools/build_puredarwin2026_rpi3_boot.sh
+          grep -Fq 'OUT_DIR and FIRMWARE_DIR must not overlap' tools/build_puredarwin2026_rpi3_boot.sh
 
   bcm2837-bootstrap-build:
     needs: static-contracts
