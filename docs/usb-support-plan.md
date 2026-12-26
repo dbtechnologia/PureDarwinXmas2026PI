@@ -17,16 +17,19 @@ O código ainda tem caminhos especiais de Ethernet: `SMSC9514Ethernet` é inicia
 ## Estado real na branch
 
 - Os fontes DWC2, enumeração, `IOUSBControllerV2`, transporte SMSC, LAN9514, LAN7800 e testes estão no repositório.
-- O script de build atual só copia os fontes de LocalIntc, ARMCTRL, ArmIO, mailbox e SDHCI para `PDArmPlatformExpert`.
-- Os fontes USB/Ethernet não são copiados, compilados, empacotados ou adicionados ao Kernel Collection pela imagem bootstrap atual.
-- IOUSBFamily e alguns drivers USB de classe existem no PureDarwin upstream e são selecionados no conjunto de KEXTs instalados pela composição Nix; isso não integra automaticamente o host DWC2 específico da Pi.
+- O novo patch `puredarwin-bcm2837-xnu-usb.patch` amplia o bundle `PDArmPlatformExpert`: adiciona DWC2, enumeração, UIM, transporte LAN9514 e o transporte/class driver LAN7800 ao CMake e à imagem.
+- A personality FDT do DWC2 usa o nó `usb`; o bundle declara dependências explícitas de IOUSBFamily e IONetworkingFamily e inclui os diretórios de headers necessários.
+- LAN9514 continua no caminho de transporte legado que o DWC2 constrói diretamente; não é publicado de novo para evitar dois drivers abrindo os mesmos endpoints.
+- LAN7800 é associado por VID/PID USB `0424:7800` a `LAN7800USBDriver`, usando `SMSC9514FamilyTransport` sobre os pipes do IOUSBFamily.
+- `AppleUSBHub` não está no conjunto atual. O padrão agora mantém a enumeração interna do DWC2 ativa; ela percorre os hubs onboard e publica os dispositivos downstream elegíveis, sem entregar os hubs a um segundo enumerador.
+- A nova integração ainda precisa passar pela compilação CI e pelos testes físicos. A presença no CMake/personality não prova que o driver inicia ou que a rede funciona em placa real.
 - O teste QEMU com `usb-net` genérico não é teste do LAN9514 nem do LAN7800 físico.
 
 ## Implementação necessária
 
-1. Criar bundle(s) BCM2837 com CMake e Info.plist próprios, usando os headers e APIs do XNU 12377/IOUSBFamily pinado.
-2. Adicionar dependências explícitas para IOUSBFamily, IONetworkingFamily e os serviços realmente usados; manter o host DWC2 e UIM com ownership claro.
-3. Adicionar personality FDT para o nó DWC2 e confirmar `reg`, IRQ, clocks, DMA e limites físicos.
+1. Validar a integração inicial do DWC2/UIM e dos dois caminhos Ethernet no bundle `PDArmPlatformExpert`, usando os headers e APIs do XNU 12377/IOUSBFamily pinado; separar em bundles próprios somente se a ABI/matching exigir.
+2. Confirmar no artefato compilado as dependências explícitas para IOUSBFamily e IONetworkingFamily e o ownership do host DWC2, UIM e drivers Ethernet.
+3. Validar a personality FDT do nó DWC2 e confirmar `reg`, IRQ, clocks, DMA e limites físicos em cada DTB de placa.
 4. Integrar root port, hub interno e enumeração com um único dono de endereços USB. Publicar devices/interfaces via IOKit sem duplicar enumeração.
 5. Fechar control, bulk, interrupt, split transactions, async IN, endpoints, ZLP, NAK/NYET, STALL, timeout, cancelamento, reset e recovery. Isochronous só deve ser anunciado se estiver realmente implementado e testado.
 6. Resolver a limitação de canais compartilhados RX/TX e agendamento periódico de endpoints; não deixar o teclado, mouse ou rede bloquear um ao outro.
