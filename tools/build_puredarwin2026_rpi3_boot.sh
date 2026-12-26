@@ -228,7 +228,9 @@ XNU_LOADER_PATCH_APPLIED=0
 PD_NIX_IMAGE_PATCH_APPLIED=0
 PD_USB_PATCH_APPLIED=0
 BCM2837_IokitCopied=0
+BCM2837_USB_COPIED=0
 BCM_PLATFORM_DIR="$PD_SRC/src/Kernel/Extensions/Platform/PDArmPlatformExpert"
+BCM_USB_DIR="$PD_SRC/src/Kernel/Extensions/USB/BCM2837DWC2"
 BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837LocalIntc/BCM2837LocalIntc.cpp
     iokit/BCM2837LocalIntc/BCM2837LocalIntc.h
@@ -245,6 +247,8 @@ BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837SDHCI/BCM2837SDHCIDivider.h
     iokit/BCM2837SDHCI/BCM2837SDIODevice.cpp
     iokit/BCM2837SDHCI/BCM2837SDIODevice.h
+)
+BCM2837_USB_SOURCES=(
     iokit/BCM2837DWC2/BCM2837DWC2.cpp
     iokit/BCM2837DWC2/BCM2837DWC2.h
     iokit/BCM2837DWC2/BCM2837USBEnum.cpp
@@ -262,10 +266,18 @@ BCM2837_IOKIT_SOURCES=(
     iokit/LAN7800Ethernet/LAN7800Ethernet.h
 )
 BCM2837_IOKIT_DESTS=()
+BCM2837_USB_DESTS=()
 for source in "${BCM2837_IOKIT_SOURCES[@]}"; do
     BCM2837_IOKIT_DESTS+=("$BCM_PLATFORM_DIR/${source##*/}")
 done
+for source in "${BCM2837_USB_SOURCES[@]}"; do
+    BCM2837_USB_DESTS+=("$BCM_USB_DIR/${source##*/}")
+done
 cleanup_temporary_patches() {
+    if [ "$BCM2837_USB_COPIED" -eq 1 ]; then
+        git -C "$PD_SRC" reset --quiet -- "${BCM2837_USB_DESTS[@]}" >/dev/null 2>&1 || true
+        rm -f "${BCM2837_USB_DESTS[@]}"
+    fi
     if [ "$BCM2837_IokitCopied" -eq 1 ]; then
         git -C "$PD_SRC" reset --quiet -- "${BCM2837_IOKIT_DESTS[@]}" >/dev/null 2>&1 || true
         rm -f "${BCM2837_IOKIT_DESTS[@]}"
@@ -279,8 +291,9 @@ cleanup_temporary_patches() {
     if [ "$PD_USB_PATCH_APPLIED" -eq 1 ]; then
         git -C "$PD_SRC" apply --reverse "$PD_USB_PATCH" >/dev/null 2>&1 || true
         git -C "$PD_SRC" reset --quiet -- \
-            src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt \
-            src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist >/dev/null 2>&1 || true
+            src/Kernel/Extensions/CMakeLists.txt \
+            src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt \
+            src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist >/dev/null 2>&1 || true
     fi
     if [ "$XNU_BOARD_PATCH_APPLIED" -eq 1 ]; then
         git -C "$PD_SRC" apply --reverse "$XNU_BOARD_PATCH" >/dev/null 2>&1 || true
@@ -372,8 +385,9 @@ git -C "$PD_SRC" apply --check "$PD_USB_PATCH"
 git -C "$PD_SRC" apply "$PD_USB_PATCH"
 PD_USB_PATCH_APPLIED=1
 git -C "$PD_SRC" add -f \
-    src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt \
-    src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
+    src/Kernel/Extensions/CMakeLists.txt \
+    src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt \
+    src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist
 python3 "$ROOT/tools/apply_puredarwin_cpuic_patch.py" "$PD_SRC" "$XNU_CPUIC_PATCH"
 echo "+ XNU CPUIC patch applied"
 XNU_CPUIC_PATCH_APPLIED=1
@@ -383,8 +397,8 @@ git -C "$XNU_LOADER_SRC" apply --unidiff-zero --ignore-whitespace "$XNU_LOADER_P
 echo "+ xnu-loader patch applied"
 XNU_LOADER_PATCH_APPLIED=1
 
-# Stage the BCM2837 platform bus, QA7/ARMCTRL, mailbox, SDHCI, DWC2/UIM
-# and the LAN9514 Ethernet path in the existing PureDarwin platform kext.
+# Keep the platform expert limited to the bus, interrupt, mailbox and SDHCI
+# providers; USB/UIM and Ethernet live in their own dependency-ordered KEXT.
 for source in "${BCM2837_IOKIT_SOURCES[@]}"; do
     [ -s "$ROOT/$source" ] || {
         echo "error: missing BCM2837 IOKit source: $source" >&2
@@ -393,11 +407,18 @@ for source in "${BCM2837_IOKIT_SOURCES[@]}"; do
 done
 BCM2837_IokitCopied=1
 for source in "${BCM2837_IOKIT_SOURCES[@]}"; do
+    [ -s "$ROOT/$source" ] || { echo "error: missing BCM2837 platform source: $source" >&2; exit 1; }
     cp "$ROOT/$source" "$BCM_PLATFORM_DIR/${source##*/}"
 done
-# Nix's git flake source only includes files known to the index; stage these
-# temporary copied sources so CMake can see them during the build.
-git -C "$PD_SRC" add -f "${BCM2837_IOKIT_DESTS[@]}"
+mkdir -p "$BCM_USB_DIR"
+BCM2837_USB_COPIED=1
+for source in "${BCM2837_USB_SOURCES[@]}"; do
+    [ -s "$ROOT/$source" ] || { echo "error: missing BCM2837 USB/Ethernet source: $source" >&2; exit 1; }
+    cp "$ROOT/$source" "$BCM_USB_DIR/${source##*/}"
+done
+# Nix's git flake source only includes files known to the index; stage all
+# temporary copied platform and USB sources so CMake can see them.
+git -C "$PD_SRC" add -f "${BCM2837_IOKIT_DESTS[@]}" "${BCM2837_USB_DESTS[@]}"
 git -C "$PD_SRC" ls-files --error-unmatch "src/Kernel/xnu/config/MASTER.arm64.bcm2837" >/dev/null
 echo "+ verified upstream BCM2837 kernel profile"
 grep -Fq 'BCM2837LocalIntc.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837LocalIntc.cpp" >&2; exit 1; }
