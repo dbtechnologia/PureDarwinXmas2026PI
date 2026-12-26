@@ -43,13 +43,29 @@ done
     exit 1
 }
 
-mkdir -p "$(dirname "$PD_SRC")" "$(dirname "$UBOOT_SRC")" "$(dirname "$XNU_LOADER_SRC")" "$OUT_DIR" "$FIRMWARE_DIR"
-# Normalize output paths before passing them through make -C. U-Boot resolves
-# a relative O= path from its source directory, while the Python config check
-# below reads from the repository working directory. Absolute paths keep both
-# stages pointed at the same build tree (including CI OUT_DIR overrides).
-OUT_DIR="$(cd "$OUT_DIR" && pwd)"
-FIRMWARE_DIR="$(cd "$FIRMWARE_DIR" && pwd)"
+mkdir -p "$(dirname "$PD_SRC")" "$(dirname "$UBOOT_SRC")" "$(dirname "$XNU_LOADER_SRC")" "$ROOT/build" "$OUT_DIR" "$FIRMWARE_DIR"
+# Destructive build cleanup is confined to dedicated directories below
+# $ROOT/build. Resolve symlinks before checking so an OUT_DIR/FIRMWARE_DIR
+# override cannot redirect rm into the repository source tree or a user path.
+BUILD_ROOT="$(cd "$ROOT/build" && pwd -P)"
+OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+FIRMWARE_DIR="$(cd "$FIRMWARE_DIR" && pwd -P)"
+case "$OUT_DIR/" in
+    "$BUILD_ROOT"/*) ;;
+    *)
+        echo "error: OUT_DIR must be a dedicated subdirectory of $BUILD_ROOT (got $OUT_DIR)" >&2
+        exit 1
+        ;;
+esac
+case "$FIRMWARE_DIR/" in
+    "$BUILD_ROOT"/*) ;;
+    *)
+        echo "error: FIRMWARE_DIR must be a dedicated subdirectory of $BUILD_ROOT (got $FIRMWARE_DIR)" >&2
+        exit 1
+        ;;
+esac
+# Absolute paths keep U-Boot and the Python config check pointed at the same
+# build tree, including safe CI OUT_DIR overrides.
 rm -f "$OUT_DIR/puredarwin-rpi3.img" "$OUT_DIR/puredarwin-rpi3.img.xz" \
     "$OUT_DIR/u-boot.bin" "$OUT_DIR/config.txt" "$OUT_DIR/README.txt" \
     "$OUT_DIR/RELEASE_NOTES.md" "$OUT_DIR/SHA256SUMS" \
