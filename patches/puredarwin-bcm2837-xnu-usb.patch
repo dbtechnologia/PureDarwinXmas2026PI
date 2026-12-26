@@ -1,10 +1,22 @@
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
-@@ -17,6 +17,14 @@ target_sources(PDArmPlatformExpert PRIVATE
-     BCM2837Mailbox.cpp
-     BCM2837SDHCI.cpp
-     BCM2837SDIODevice.cpp
+diff --git a/src/Kernel/Extensions/CMakeLists.txt b/src/Kernel/Extensions/CMakeLists.txt
+--- a/src/Kernel/Extensions/CMakeLists.txt
++++ b/src/Kernel/Extensions/CMakeLists.txt
+@@ -62,2 +62,6 @@
+ add_subdirectory(Network/IONetworkingFamily)
++option(PD_ENABLE_BCM2837 "Build Raspberry Pi BCM2837 USB host support" OFF)
++if(PD_ENABLE_BCM2837 AND PUREDARWIN_ARM64)
++    add_subdirectory(USB/BCM2837DWC2)
++endif()
+ add_subdirectory(Network/PDE1000)
+diff --git a/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt b/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt
+new file mode 100644
+--- /dev/null
++++ b/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt
+@@ -0,0 +1,22 @@
++add_kext_bundle(BCM2837DWC2 KERNEL_PRIVATE INFO_PLIST Info.plist
++    BUNDLE_IDENTIFIER org.puredarwin.kext.BCM2837DWC2 BUNDLE_VERSION 1.0.0)
++
++target_sources(BCM2837DWC2 PRIVATE
 +    BCM2837DWC2.cpp
 +    BCM2837USBEnum.cpp
 +    BCM2837USBHostController.cpp
@@ -13,28 +25,47 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b
 +    SMSC9514USBDriver.cpp
 +    LAN7800USBDriver.cpp
 +    LAN7800Ethernet.cpp
-     PDSun50iUSB.cpp
-     PDSun50iWatchdog.cpp
-     PDTegraWatchdog.cpp
-@@ -25,4 +30,6 @@
- target_include_directories(PDArmPlatformExpert PRIVATE
--    ${CMAKE_CURRENT_SOURCE_DIR}/../../Storage/IOStorageFamily/include)
-+    ${CMAKE_CURRENT_SOURCE_DIR}/../../Storage/IOStorageFamily/include
-+    ${CMAKE_CURRENT_SOURCE_DIR}/../../USB/IOUSBFamily/include
-+    ${CMAKE_CURRENT_BINARY_DIR}/../../Network/IONetworkingFamily/shim-include)
- 
- install(TARGETS PDArmPlatformExpert DESTINATION System/Library/Extensions COMPONENT BaseSystem)
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
-@@ -113,8 +113,40 @@
- 			<key>IOProviderClass</key>
- 			<string>IOPlatformDevice</string>
- 		</dict>
++)
++set_property(TARGET BCM2837DWC2 PROPERTY CXX_STANDARD 11)
++target_include_directories(BCM2837DWC2 PRIVATE
++    ${CMAKE_CURRENT_SOURCE_DIR}/../IOUSBFamily/include
++    ${CMAKE_CURRENT_BINARY_DIR}/../../Network/IONetworkingFamily/shim-include
++    ${CMAKE_CURRENT_SOURCE_DIR}/../../Platform/PDArmPlatformExpert
++)
++target_link_libraries(BCM2837DWC2 PRIVATE IOUSBFamilyHeaders)
++add_dependencies(BCM2837DWC2 IOUSBFamily IONetworkingFamily.kext PDArmPlatformExpert)
++install(TARGETS BCM2837DWC2 DESTINATION System/Library/Extensions COMPONENT BaseSystem)
+diff --git a/src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist b/src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist
+new file mode 100644
+--- /dev/null
++++ b/src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist
+@@ -0,0 +1,74 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++<plist version="1.0">
++<dict>
++	<key>CFBundleDevelopmentRegion</key>
++	<string>en</string>
++	<key>CFBundleExecutable</key>
++	<string>BCM2837DWC2</string>
++	<key>CFBundleIdentifier</key>
++	<string>org.puredarwin.kext.BCM2837DWC2</string>
++	<key>CFBundleInfoDictionaryVersion</key>
++	<string>6.0</string>
++	<key>CFBundleName</key>
++	<string>BCM2837DWC2</string>
++	<key>CFBundlePackageType</key>
++	<string>KEXT</string>
++	<key>CFBundleShortVersionString</key>
++	<string>1.0</string>
++	<key>CFBundleVersion</key>
++	<string>1.0.0</string>
++	<key>IOKitPersonalities</key>
++	<dict>
 +		<key>PureDarwin BCM2837 DWC2 USB host controller</key>
 +		<dict>
 +			<key>CFBundleIdentifier</key>
-+			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<string>org.puredarwin.kext.BCM2837DWC2</string>
 +			<key>IOClass</key>
 +			<string>BCM2837DWC2</string>
 +			<key>IONameMatch</key>
@@ -47,7 +78,7 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src
 +		<key>PureDarwin BCM2837 LAN7800 USB Ethernet</key>
 +		<dict>
 +			<key>CFBundleIdentifier</key>
-+			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<string>org.puredarwin.kext.BCM2837DWC2</string>
 +			<key>IOClass</key>
 +			<string>LAN7800USBDriver</string>
 +			<key>IOProviderClass</key>
@@ -59,12 +90,27 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src
 +			<key>idProduct</key>
 +			<integer>30720</integer>
 +		</dict>
- 	</dict>
- 	<key>OSBundleLibraries</key>
- 	<dict>
++	</dict>
++	<key>OSBundleLibraries</key>
++	<dict>
 +		<key>org.puredarwin.iokit.IOUSBFamily</key>
 +		<string>1.0.0</string>
 +		<key>com.apple.iokit.IONetworkingFamily</key>
 +		<string>151.40.1</string>
- 		<key>com.apple.iokit.IOStorageFamily</key>
- 		<string>2.1</string>
++		<key>org.puredarwin.kext.PDArmPlatformExpert</key>
++		<string>1.0.0</string>
++		<key>com.apple.kpi.mach</key>
++		<string>8.0.0</string>
++		<key>com.apple.kpi.iokit</key>
++		<string>7.0</string>
++		<key>com.apple.kpi.libkern</key>
++		<string>8.0.0d0</string>
++		<key>com.apple.kpi.private</key>
++		<string>8.0.0b1</string>
++		<key>com.apple.kpi.unsupported</key>
++		<string>8.0.0b1</string>
++	</dict>
++	<key>OSBundleRequired</key>
++	<string>Root</string>
++</dict>
++</plist>
