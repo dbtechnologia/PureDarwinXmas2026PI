@@ -1,0 +1,90 @@
+# Rota de implementação — PureDarwin 2026 / BCM2837
+
+## Escopo imutável
+
+Produto único: PureDarwin 2026.12.1 / Darwin 25.5.0 / XNU 12377.121.6, ARM64, para:
+- Raspberry Pi 2 Model B v1.2 (BCM2837)
+- Raspberry Pi 3 Model B (BCM2837)
+- Raspberry Pi 3 Model B+ (BCM2837B0)
+
+Pi 2 v1.0/v1.1 (BCM2836/ARMv7), outras placas e outros SoCs não fazem parte deste caminho. O FDT real de cada placa seleciona diferenças; não criar três cópias de drivers comuns.
+
+## Manuais e contratos consultados antes da implementação
+
+- Documentação do produto e compatibilidade: `README.md`, `architecture.md`, `docs/device-support.md`, `docs/puredarwin-2026-bcm2837.md`, `docs/puredarwin-2026-migration.md`.
+- Planejamento e serviços: `docs/roadmap.md`, `docs/backlog.md`, `docs/daemon-roadmap.md`, `docs/smp-bringup.md`, `docs/memory-pressure.md`, `docs/framebuffer-mapping.md`.
+- Periféricos: `docs/ethernet-usb.md`, `docs/audio-bringup.md`, `docs/wifi-plan.md`, `docs/bluetooth-plan.md`, `docs/bluetooth-stack-plan.md`, `docs/gpu-opengl-plan.md`, `docs/v3d-bringup.md`, `docs/video-decode.md`.
+- Proveniência e entradas externas: `docs/apple-oss-catalog.md`, `docs/repos-to-clone.md`.
+- PureDarwin upstream: release/build handbook e framework compatibility; fonte fixada em `bc192982c6630fb340769a385f0df447b0c4cb60`.
+- U-Boot v2026.10: contrato de `bootefi` e passagem explícita do FDT.
+- XNU fixado: implementação de `IOInterruptController`, `IODeviceTreeSupport`, `IOPlatformExpert` e `PDArmCPU`; conferir comportamento real em código e headers, não extrapolar de exemplos de versões diferentes.
+
+## Regras de execução
+
+1. Resolver primeiro contratos entre camadas: FDT, MMIO, IRQ, DMA/cache, provider IOKit, personalities, CMake target, bundle e consumidor.
+2. Implementar por dependência; não ativar um consumidor antes de o provider estar integrado.
+3. Um build integral por conjunto coerente de alterações. Corrigir falhas estáticas sem repetir builds que não as exercitam.
+4. Preservar upstream pinado e aplicar patches locais de forma reversível; não deixar checkout upstream sujo.
+5. Manter a imagem de produção limitada ao conjunto BCM2837 necessário. Código opcional só entra quando tiver target, personality, dependências e teste definidos.
+6. Separar evidências: validação estática, compilação, imagem, bootloader/EFI, emulador e boot/periférico físico.
+7. Não declarar suporte a placa ou periférico sem evidência específica; não declarar AppKit pronto apenas porque o source/stub existe.
+
+## Fases e gates
+
+### 0 — Fonte, documentação e contratos (concluída como auditoria documental)
+- Conferir versões, commits, origem dos componentes e os três modelos.
+- Ler a documentação local e os manuais oficiais correspondentes.
+- Mapear contratos do XNU/IOKit e diferenças por placa.
+- Saída: este roteiro e uma lista de pendências rastreável.
+
+### 1 — Build reprodutível e boot chain (build de imagem aprovado; hardware pendente)
+- Fixar firmware, U-Boot e xnu-loader por commit.
+- Validar U-Boot EFI `bootefi`, FDT real, mapa EFI, reserva da página 0/spin table e janela RAM do XNU.
+- Construir kernel/KC RELEASE, loader e imagem sem reutilizar artefatos antigos.
+- Gate: CI estático + compilação + imagem + manifest/checksums. Depois, confirmar em cada placa.
+
+### 2 — CPU, SMP, interrupções e MMIO (fase ativa)
+- Validar MPIDR/FDT, quatro CPUs, spin table, PSCI, cache/barreiras e timer/FIQ.
+- Fechar QA7 local-intc, mailbox/IPI, ARMCTRL cascata e ciclo completo de IRQ: registro, habilitação, dispatch, sincronização, desregistro e rollback.
+- Validar nomes de controller derivados de phandle e remoção do registro global no stop.
+- Conferir tradução bus-to-physical e limites dos mapas MMIO.
+- Gate: build XNU/IOKit; teste de interrupção e SMP em Pi 2 v1.2, Pi 3B e Pi 3B+.
+
+### 3 — SD, filesystem e raiz
+- Provider `arm-io` → SDHCI → `IOBlockStorageDevice` → `IOStorageFamily` → partição → filesystem → montagem da raiz.
+- Validar clocks/divisores, reset, timeouts, transferências PIO/DMA, interrupções reais e fallback de polling.
+- Gate: leitura/escrita sustentada, reboot e montagem de raiz em cada placa.
+
+### 4 — USB e Ethernet cabeada
+- Integrar DWC2 primeiro: reset, FIFO, DMA, IRQ, root hub, enumeração e teardown.
+- Integrar LAN9514 (Pi 2 v1.2/Pi 3B) e LAN7800 (Pi 3B+) como funções USB distintas, com personalities próprias.
+- Gate: enumeração, link, DHCP, tráfego bidirecional e transferência longa; boot não pode depender de cabo conectado.
+
+### 5 — Rádio, áudio e GPIO opcionais
+- Wi-Fi SDIO e Bluetooth UART apenas quando o FDT/hardware estiver presente; selecionar firmware por chip.
+- PWM/DMA/áudio com roteamento por revisão: Pi 2 v1.2 PWM1/GPIO45; Pi 3B/3B+ PWM1/GPIO41.
+- Gate: teste funcional por placa, ausência de rádio sem bloqueio de boot e teardown seguro.
+
+### 6 — Framebuffer, VCHIQ e V3D
+- Preservar regiões reservadas e metadados do framebuffer; validar stride, formato e atributos de cache.
+- Integrar VCHIQ/mailbox/DMA e V3D somente depois de MMIO, IRQ e memória estarem corretos.
+- Validar user clients, limites DMA, sincronização e segurança de command submission.
+- Gate: teste físico em cada placa. Emulação ou renderização por software não prova aceleração de hardware.
+
+### 7 — Userland Darwin 25 e AppKit
+- Validar ABI Mach/syscall, dyld, libSystem, Objective-C runtime, Foundation e launchd na mesma imagem/kernel.
+- Integrar AppKit a partir do upstream oficial, sem reutilizar derivação ARM64 acoplada a MSM; confirmar dependências CoreGraphics/CoreText/QuartzCore, WindowServer e backend GOP/V3D.
+- Gate: aplicações de teste iniciam e desenham na saída gráfica real; stubs ABI isolados não contam como framework funcional.
+
+### 8 — Aceitação e release
+- Build limpo, manifest, checksums e artefatos rastreáveis.
+- Boot completo independente em Pi 2 v1.2, Pi 3B e Pi 3B+.
+- Testar SD, USB, Ethernet, Wi-Fi/Bluetooth presentes, áudio, framebuffer e GPU conforme cada placa.
+- Só então fechar suporte e preparar release. Não fazer merge em `master` sem autorização.
+
+## Evidências atuais
+
+- Os runs push `51989113215` e `51990047178` passaram em static-contracts e no job de build da imagem bootstrap.
+- Isso prova que o caminho atual compila e gera a imagem experimental na CI; não prova boot físico, montagem de raiz nem periféricos.
+- A branch de trabalho permanece `gpt/puredarwin-2026-migration`; `master` permanece preservada.
+- A correção mais recente desta rota adiciona deregistro explícito dos controladores QA7/ARMCTRL no `stop()`, evitando manter no registro global do IOPlatformExpert um controller que já liberou seu MMIO.

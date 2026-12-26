@@ -14,3 +14,5 @@ Ordem de execução:
 8. **Aceitação:** build limpo e boot físico individual em cada um dos três modelos.
 
 Cada etapa deve fechar as correlações entre fonte, header, configuração, build manifest, símbolos, FDT, provider IOKit e consumidor antes de avançar. Não repetir builds integrais para falhas estáticas já conhecidas.
+
+A sequência com dependências, gates de aceitação e ordem de validação está detalhada em [rota de implementação](implementation-route.md).
