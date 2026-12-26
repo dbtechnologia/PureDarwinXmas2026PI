@@ -78,6 +78,8 @@ case "$FIRMWARE_DIR/" in
 esac
 mkdir -p "$OUT_DIR" "$FIRMWARE_DIR"
 # Re-resolve after creation so cleanup still uses canonical, verified paths.
+OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+FIRMWARE_DIR="$(cd "$FIRMWARE_DIR" && pwd -P)"
 case "$OUT_DIR/" in
     "$BUILD_ROOT"/*) ;;
     *)
