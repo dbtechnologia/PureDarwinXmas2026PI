@@ -1,7 +1,7 @@
 diff --git a/nix/arm64.nix b/nix/arm64.nix
 --- a/nix/arm64.nix
 +++ b/nix/arm64.nix
-@@ -2249,65 +2249,35 @@
+@@ -2249,65 +2249,34 @@
    kextsArm64Build = mkPureDarwinBuild ({
      pname = "puredarwin-kexts-arm64";
      src = kextsOnlySource;
@@ -93,10 +93,15 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 +      "IO80211Family.kext" "PDI2CFamily.kext"
 +    ];
      enableIOGraphicsFamily = true;
-+    extraCmakeFlags = [ "-DPD_ENABLE_BCM2837=ON" ];
      puredarwinArch = "arm64";
      inherit arm64CrossToolchain;
-@@ -2318,11 +2287,11 @@
+@@ -2314,1 +2283,4 @@
+-  } // kextsOnlyArgs xnuHeadersArm64Build);
++  } // (kextsOnlyArgs xnuHeadersArm64Build) // {
++    extraCmakeFlags = (kextsOnlyArgs xnuHeadersArm64Build).extraCmakeFlags
++      ++ [ "-DPD_ENABLE_BCM2837=ON" ];
++  });
+@@ -2318,11 +2290,11 @@
    # composition cannot accidentally pull the x86 kernel into the ARM
    # image.
    # the minimal base system around one kernel, each board shipping the kernel its kc carries
