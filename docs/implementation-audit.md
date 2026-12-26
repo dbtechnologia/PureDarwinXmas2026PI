@@ -2,7 +2,7 @@
 
 ## Resultado executivo
 
-O repositório já contém um caminho experimental de boot e um conjunto grande de fontes de drivers. Isso não equivale a um sistema completo: a imagem produzida pelo script atual é uma **imagem bootstrap mínima**. O script integra ao bundle `PDArmPlatformExpert` somente o bus BCM2837, QA7 LocalIntc, ARMCTRL, mailbox e SDHCI/SD. Os outros drivers existentes na árvore não são copiados por esse pipeline, compilados como bundles próprios, incluídos na imagem ou comprovados por testes de hardware.
+O repositório já contém um caminho experimental de boot e um conjunto grande de fontes de drivers. Isso não equivale a um sistema completo: a imagem produzida pelo script atual continua sendo uma **imagem bootstrap mínima**. O `PDArmPlatformExpert` permanece limitado ao bus BCM2837, QA7 LocalIntc, ARMCTRL, mailbox e SDHCI/SD. A revisão atual prepara um KEXT separado `BCM2837DWC2` para DWC2/UIM, LAN9514 e LAN7800, com CMake, Info.plist, dependências e inclusão explícita na composição Nix e na Kernel Collection. Essa integração ainda aguarda CI; não será considerada integrada até compilar e ser conferida no artefato. Nenhum desses passos comprova funcionamento físico.
 
 A ordem correta é integrar os providers de hardware primeiro, depois seus consumidores, frameworks e serviços. Ativar todos os fontes de uma vez sem resolver CMake, personalities, dependências de bundle, ABI, DMA e teardown pode produzir um Kernel Collection que compila, mas falha ao iniciar ou deixa dispositivos sem provider.
 
@@ -69,10 +69,10 @@ Legenda:
 
 ### 4. USB host e dispositivos HID
 
-**Fonte local, fora do produto:** `BCM2837DWC2`, enumeração USB, `BCM2837USBHostController : IOUSBControllerV2`, transporte SMSC, controladores e testes existem. O build atual não copia esses arquivos ao checkout PureDarwin nem cria um bundle BCM2837 para eles.
+**Integração preparada, CI pendente:** o patch de build cria `BCM2837DWC2.kext` separado, copia os fontes DWC2/UIM e os dois caminhos Ethernet, adiciona personality FDT/USB, declara IOUSBFamily/IONetworkingFamily/PDArmPlatformExpert e inclui o target no conjunto instalado e na Kernel Collection BCM2837. O `PDArmPlatformExpert` não recebe dependências de USB/rede. A compilação do novo bundle e o artefato ainda precisam ser confirmados pelo CI.
 
 **Falta:**
-- Integrar DWC2 como driver IOKit com personality FDT, MMIO, IRQ, DMA, dependências e bundle identificável. As pastas atuais `iokit/BCM2837DWC2`, `iokit/SMSC9514Ethernet` e `iokit/LAN7800Ethernet` ainda não têm `CMakeLists.txt` nem `Info.plist`; portanto os fontes não constituem bundles instaláveis nem têm personalities IOKit que permitam matching automático.
+- Confirmar compilação do KEXT dedicado, matching FDT do nó `usb`, inicialização DWC2 e carregamento do UIM `IOUSBControllerV2` no artefato.
 - Integrar o UIM `IOUSBControllerV2` ao IOUSBFamily oficial; manter uma única autoridade de enumeração e ownership dos endereços. A coexistência do enumerador privado `BCM2837DWC2` com o UIM e os drivers `IOUSBDevice` precisa ser consolidada: hoje há caminho manual de transporte LAN9514 e caminho planejado IOUSBFamily, e não se pode permitir dupla enumeração/ownership do mesmo dispositivo.
 - Fechar reset do core/PHY, FIFO, root port, velocidade, hub interno, TT/split transactions, endpoints, toggles, NAK/NYET/STALL, ZLP, timeouts e recuperação.
 - Fechar canais DMA/transfer engine, async IN, concorrência RX/TX, cancelamento, timeout, hot-plug, unplug e teardown.
@@ -82,7 +82,7 @@ Legenda:
 
 ### 5. Ethernet cabeada
 
-**Fonte local, fora do produto:** `SMSC9514Ethernet`, `SMSC9514USBTransport`, `LAN7800Ethernet` e `LAN7800USBDriver` existem, mas não estão no script de build da imagem.
+**Integração preparada, CI pendente:** LAN9514 é mantido no caminho de transporte legado do DWC2 para Pi 2 v1.2/v1.3 e Pi 3B; LAN7800 é adicionado ao KEXT separado com matching USB `0424:7800` para Pi 3B+. Ainda não há prova de link, tráfego ou recuperação em hardware.
 
 **Falta:**
 - LAN9514 (Pi 2 v1.2/Pi 3B): integrar o transporte e driver, MAC por mailbox/OTP conforme o board, reset, PHY, MDIO, autonegociação, duplex, RX/TX, filtros, estatísticas e recuperação.
