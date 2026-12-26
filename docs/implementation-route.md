@@ -14,6 +14,8 @@ A trilha ARM64 atual cobre Pi 2 v1.2 (BCM2837), Pi 2 v1.3 (BCM2837B0), Pi 3B com
 - Proveniência e entradas externas: `docs/apple-oss-catalog.md`, `docs/repos-to-clone.md`.
 - PureDarwin upstream: release/build handbook e framework compatibility; fonte fixada em `bc192982c6630fb340769a385f0df447b0c4cb60`.
 - U-Boot v2026.10: contrato de `bootefi` e passagem explícita do FDT.
+- Manuais de hardware: BCM2836 QA7 (20 páginas), BCM2835 ARM peripherals com errata, LAN9514 DS00002306A (54 páginas), LAN7800 DS00001992H (284 páginas), CYW43455, Product Brief Pi 3B+ e CM3+ para SD/SDIO. A auditoria lista URLs e a cobertura de cada um.
+- Limitação documental: o databook completo do Synopsys DWC2 e documentação completa de VideoCore/VCHIQ não foram localizados em fonte pública; esses contratos permanecem abertos e exigem correlação com upstream/firmware e testes.
 - XNU fixado: implementação de `IOInterruptController`, `IODeviceTreeSupport`, `IOPlatformExpert` e `PDArmCPU`; conferir comportamento real em código e headers, não extrapolar de exemplos de versões diferentes.
 
 ## Auditoria e matriz completa
