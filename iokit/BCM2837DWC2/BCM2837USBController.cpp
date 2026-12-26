@@ -465,6 +465,15 @@ BCM2837USBController::PublishEnumeratedDevice(const DWC2USBDevice *dev)
               dev->address);
     }
 
+    // CreateAndConfigureDevice() fetches descriptors but does not start the
+    // nub. Complete the normal IOKit lifecycle before matching class drivers.
+    if (!nub->start(this)) {
+        IOLog("BCM2837USBController: start failed for device %u\n", dev->address);
+        nub->detach(this);
+        nub->release();
+        return kIOReturnError;
+    }
+
     IOLog("BCM2837USBController: publishing IOUSBDevice %04x:%04x at address %u "
           "(class %u)\n", dev->idVendor, dev->idProduct, dev->address,
           dev->deviceClass);

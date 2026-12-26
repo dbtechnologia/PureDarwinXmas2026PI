@@ -293,7 +293,9 @@ cleanup_temporary_patches() {
         git -C "$PD_SRC" reset --quiet -- \
             src/Kernel/Extensions/CMakeLists.txt \
             src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt \
-            src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist >/dev/null 2>&1 || true
+            src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist \
+            src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h \
+            src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp >/dev/null 2>&1 || true
     fi
     if [ "$XNU_BOARD_PATCH_APPLIED" -eq 1 ]; then
         git -C "$PD_SRC" apply --reverse "$XNU_BOARD_PATCH" >/dev/null 2>&1 || true
@@ -402,7 +404,9 @@ PD_USB_PATCH_APPLIED=1
 git -C "$PD_SRC" add -f \
     src/Kernel/Extensions/CMakeLists.txt \
     src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt \
-    src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist
+    src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist \
+    src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h \
+    src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp
 python3 "$ROOT/tools/apply_puredarwin_cpuic_patch.py" "$PD_SRC" "$XNU_CPUIC_PATCH"
 echo "+ XNU CPUIC patch applied"
 XNU_CPUIC_PATCH_APPLIED=1
