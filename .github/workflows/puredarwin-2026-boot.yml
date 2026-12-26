@@ -433,7 +433,6 @@ jobs:
 
   bcm2837-bootstrap-build:
     needs: static-contracts
-    if: github.event_name != 'pull_request'
     name: Build PureDarwin 2026 Raspberry Pi 2/3/3B+ BCM2837 bootstrap image
     runs-on: ubuntu-latest
     timeout-minutes: 360
