@@ -2,12 +2,9 @@
 
 ## Escopo imutável
 
-Produto único: PureDarwin 2026.12.1 / Darwin 25.5.0 / XNU 12377.121.6, ARM64, para:
-- Raspberry Pi 2 Model B v1.2 (BCM2837)
-- Raspberry Pi 3 Model B (BCM2837)
-- Raspberry Pi 3 Model B+ (BCM2837B0)
+Produto: PureDarwin 2026.12.1 / Darwin 25.5.0 / XNU 12377.121.6, somente Raspberry Pi 2 Model B, Pi 3 Model B e Pi 3 Model B+.
 
-Pi 2 v1.0/v1.1 (BCM2836/ARMv7), outras placas e outros SoCs não fazem parte deste caminho. O FDT real de cada placa seleciona diferenças; não criar três cópias de drivers comuns.
+A trilha ARM64 atual cobre Pi 2 v1.2 (BCM2837), Pi 2 v1.3 (BCM2837B0), Pi 3B com BCM2837 ou BCM2837B0 e Pi 3B+ (BCM2837B0). Para Pi 2 v1.1 (BCM2836/Cortex-A7/ARMv7), é obrigatória uma segunda configuração de kernel/build ARMv7; não é correto declarar suporte dessa revisão usando a imagem ARM64. Nenhuma outra placa/SoC entra no produto. O FDT real de cada placa seleciona diferenças; não criar cópias desnecessárias de drivers comuns.
 
 ## Manuais e contratos consultados antes da implementação
 
@@ -42,8 +39,10 @@ A lista exaustiva de componentes, estado real do build, dependências, hardware 
 - Não confundir fontes presentes com fontes compiladas, KEXTs instalados, KEXTs na KC, dispositivos matched ou hardware validado.
 - Saída: este roteiro e uma lista de pendências rastreável.
 
-### 1 — Build reprodutível e boot chain (build de imagem aprovado; hardware pendente)
+### 1 — Build reprodutível e boot chain (imagem ARM64 bootstrap aprovada em CI; hardware pendente; trilha Pi 2 v1.1/ARMv7 ainda não implementada)
 - Fixar firmware, U-Boot e xnu-loader por commit.
+- Adicionar alvo FDT/matching para Pi 2 v1.3 e validar Pi 3B BCM2837B0.
+- Criar uma trilha ARMv7 independente para Pi 2 v1.1, incluindo kernel XNU, toolchain, loader, Nix e userland; manter a imagem ARM64 separada.
 - Validar U-Boot EFI `bootefi`, FDT real, mapa EFI, reserva da página 0/spin table e janela RAM do XNU.
 - Construir kernel/KC RELEASE, loader e imagem sem reutilizar artefatos antigos.
 - Gate: CI estático + compilação + imagem + manifest/checksums. Depois, confirmar em cada placa.
@@ -84,9 +83,14 @@ A lista exaustiva de componentes, estado real do build, dependências, hardware 
 - Onyx2D usa CPU por padrão; manter V3D/OpenGL como aceleração opcional posterior, não como pré-requisito para a primeira janela AppKit.
 - Gate: `appkit-ff`, `cg-ff`, `frameworks-ff`, depois NSApplication/NSWindow/NSView, teclado/mouse e desenho real na saída GOP em cada placa; stubs ABI isolados não contam como framework funcional.
 
-### 8 — Aceitação e release
+### 8 — Compatibilidade ARMv7 para Pi 2 v1.1
+- Criar perfil XNU ARMv7/Cortex-A7 e toolchain/boot chain de 32 bits sem contaminar o build ARM64.
+- Portar somente os providers e frameworks compatíveis com a revisão; não presumir que a pilha ARM64 de CPUIC/EFI serve sem adaptação.
+- Gate: boot, SMP, SD/root e periféricos essenciais físicos em Pi 2 v1.1.
+
+### 9 — Aceitação e release
 - Build limpo, manifest, checksums e artefatos rastreáveis.
-- Boot completo independente em Pi 2 v1.2, Pi 3B e Pi 3B+.
+- Boot completo independente em Pi 2 v1.1/1.2/1.3, Pi 3B (BCM2837 e BCM2837B0) e Pi 3B+.
 - Testar SD, USB, Ethernet, Wi-Fi/Bluetooth presentes, áudio, framebuffer e GPU conforme cada placa.
 - Só então fechar suporte e preparar release. Não fazer merge em `master` sem autorização.
 

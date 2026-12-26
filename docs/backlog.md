@@ -3,6 +3,9 @@
 Este backlog substitui a lista resumida. A ordem é por dependência: boot e providers fundamentais primeiro; consumidores e serviços depois; interface gráfica e aceitação por último. Não marcar item como concluído apenas por existir fonte na árvore.
 
 ## A. Boot, firmware e identidade
+- [ ] Tratar Pi 2 Model B v1.1 (BCM2836/Cortex-A7/ARMv7) como alvo separado: kernel, loader, toolchain, Nix e userland de 32 bits.
+- [ ] Adicionar e validar Pi 2 Model B v1.3 (BCM2837B0); confirmar compatible strings e revisão via FDT.
+- [ ] Validar Pi 3 Model B com BCM2837 e BCM2837B0; não assumir um único SoC para todos os lotes.
 - [ ] Testar FDT real, U-Boot EFI e xnu-loader em Pi 2 v1.2, Pi 3B e Pi 3B+.
 - [ ] Confirmar mapa EFI, página zero/spin table, `physBase/memSize`, reserved-memory, framebuffer e memória VideoCore.
 - [ ] Confirmar endereços bus-to-physical, janelas DMA e endereços MMIO por FDT.

@@ -6,15 +6,20 @@ O repositório já contém um caminho experimental de boot e um conjunto grande 
 
 A ordem correta é integrar os providers de hardware primeiro, depois seus consumidores, frameworks e serviços. Ativar todos os fontes de uma vez sem resolver CMake, personalities, dependências de bundle, ABI, DMA e teardown pode produzir um Kernel Collection que compila, mas falha ao iniciar ou deixa dispositivos sem provider.
 
-## Escopo fixo e matriz de hardware
+## Escopo de produto e matriz de revisões
 
-| Modelo | SoC | USB/Ethernet cabeada | Rádio onboard | Áudio analógico |
+O pedido de suporte a “Raspberry Pi 2” precisa ser interpretado por revisão de placa, não como um único alvo de CPU. A documentação oficial da Raspberry Pi confirma três gerações de SoC no Model B: BCM2836/Cortex-A7 ARMv7 nas primeiras placas, BCM2837/Cortex-A53 ARM64 na revisão 1.2 e BCM2837B0/Cortex-A53 ARM64 na revisão 1.3. O Pi 3B também existe em lotes BCM2837 e BCM2837B0; o Pi 3B+ usa BCM2837B0.
+
+| Modelo/revisão | SoC/CPU | USB/Ethernet cabeada | Rádio onboard | Estado deste branch |
 |---|---|---|---|---|
-| Pi 2 Model B v1.2 | BCM2837 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | Não existe | PWM0/1; PWM1 no GPIO45 |
-| Pi 3 Model B | BCM2837 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | CYW43438 / BCM43430A1 | PWM0/1; PWM1 no GPIO41 |
-| Pi 3 Model B+ | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN7515/LAN7800 | CYW43455 / BCM4345C0 | PWM0/1; PWM1 no GPIO41 |
+| Pi 2 Model B v1.1 | BCM2836 / Cortex-A7 / ARMv7 | DWC2 + LAN9514 | Não | Fora do kernel ARM64 atual; requer kernel/build ARMv7 dedicado |
+| Pi 2 Model B v1.2 | BCM2837 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | Não | Alvo ARM64 declarado; hardware não validado |
+| Pi 2 Model B v1.3 | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | Não | Revisão ainda precisa de matching FDT explícito e teste |
+| Pi 3 Model B (lotes iniciais) | BCM2837 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | CYW43438 / BCM43430A1 | Alvo ARM64; hardware não validado |
+| Pi 3 Model B (lotes posteriores) | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | CYW43438 / BCM43430A1 | Validar FDT, clock e matching por revisão |
+| Pi 3 Model B+ | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN7515/LAN7800 | CYW43455 / BCM4345C0 | Alvo ARM64; hardware não validado |
 
-O FDT real é a fonte de identificação. Não inferir rádio, revisão, clock ou GPIO só pelo nome do SoC. Pi 2 v1.0/v1.1 (BCM2836/ARMv7) permanece fora deste produto ARM64.
+Para entregar “Pi 2” sem qualificador de revisão, o produto final também precisa da trilha ARMv7 para v1.1. Não se deve tentar inicializar BCM2836 com o kernel ARM64 atual. O caminho ARM64 permanece compartilhado entre BCM2837 e BCM2837B0; o FDT e os identificadores de placa/revisão escolhem as diferenças. Não inferir rádio, clock, GPIO ou LAN somente pelo nome do SoC.
 
 ## Estado por camada
 

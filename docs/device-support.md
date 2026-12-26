@@ -2,12 +2,14 @@
 
 ## Escopo oficial
 
-O produto é um PureDarwin ARM64 para somente estas placas BCM2837:
+O produto cobre somente Raspberry Pi 2 Model B, Pi 3 Model B e Pi 3 Model B+. Há duas arquiteturas de CPU no histórico do Pi 2 Model B; o produto precisa manter imagens separadas quando necessário:
 
 | Placa | SoC | Estado do alvo |
 |---|---|---|
-| Raspberry Pi 2 Model B v1.2 | BCM2837 / Cortex-A53 | Alvo obrigatório; boot e periféricos ainda precisam de validação específica |
-| Raspberry Pi 3 Model B | BCM2837 / Cortex-A53 | Alvo obrigatório; diferenças de rádio e GPIO devem ser detectadas |
+| Raspberry Pi 2 Model B v1.1 | BCM2836 / Cortex-A7 / ARMv7 | Exige kernel/toolchain/loader 32-bit dedicado; não coberto pelo ARM64 atual |
+| Raspberry Pi 2 Model B v1.2 | BCM2837 / Cortex-A53 / ARM64 | Alvo obrigatório; boot e periféricos ainda precisam de validação específica |
+| Raspberry Pi 2 Model B v1.3 | BCM2837B0 / Cortex-A53 / ARM64 | Alvo ARM64; matching FDT e teste de hardware pendentes |
+| Raspberry Pi 3 Model B | BCM2837 ou BCM2837B0 / Cortex-A53 | Alvo obrigatório; diferenças de lote, rádio e GPIO devem ser detectadas |
 | Raspberry Pi 3 Model B+ | BCM2837B0 / Cortex-A53 | Alvo obrigatório; imagem experimental atual usa esta configuração |
 
 **Não presumir compatibilidade entre placas apenas porque compartilham o SoC.** O kernel e os drivers podem ser compartilhados quando o hardware e o contrato forem iguais; diferenças reais devem vir do FDT e da revisão da placa.
@@ -30,7 +32,7 @@ O produto é um PureDarwin ARM64 para somente estas placas BCM2837:
 7. Áudio usa GPIO/PWM correto para a revisão da placa.
 8. O boot completo e os periféricos principais são testados fisicamente em cada uma das três placas.
 
-Até que cada etapa seja comprovada, o status daquela placa ou periférico permanece **não validado**.
+Até que cada etapa seja comprovada, o status daquela placa ou periférico permanece **não validado**. O suporte a Pi 2 v1.1 exige build ARMv7 separado; não é fornecido pelo kernel ARM64.
 
 ## Estado de integração (não confundir alvo com suporte validado)
 

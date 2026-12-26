@@ -24,6 +24,8 @@ O build atual prepara o boot-chain e a imagem-base do PureDarwin. O patch integr
 
 Um kernel BCM2837 comum pode atender aos três modelos, mas diferenças de placa precisam ser resolvidas pelo FDT e pelos drivers: rádio ausente no Pi 2 v1.2, LAN9514 versus LAN7515/LAN7800, rádios diferentes no Pi 3B+, e roteamento PWM/GPIO de áudio. Não duplicar código por placa quando o SoC e o contrato do dispositivo forem iguais; usar dados de FDT para as diferenças reais.
 
+**Nota de arquitetura:** Pi 2 Model B v1.1 usa BCM2836/Cortex-A7/ARMv7 e requer uma trilha 32-bit separada; a imagem bootstrap ARM64 atual não o suporta. Pi 2 v1.2/v1.3 e Pi 3/3B+ usam a trilha ARM64, com matching por FDT/revisão.
+
 ## Auditoria e rota
 
 A matriz completa do que já está integrado, do que existe apenas como fonte, das dependências em aberto e dos testes necessários está em [auditoria integral](docs/implementation-audit.md). O caminho de USB e Ethernet está detalhado em [plano USB](docs/usb-support-plan.md), e as fases estão em [rota de implementação](docs/implementation-route.md).
