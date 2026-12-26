@@ -19,7 +19,7 @@ new file mode 100644
 +target_sources(BCM2837DWC2 PRIVATE
 +    BCM2837DWC2.cpp
 +    BCM2837USBEnum.cpp
-+    BCM2837USBHostController.cpp
++    BCM2837USBController.cpp
 +    SMSC9514USBTransport.cpp
 +    SMSC9514Ethernet.cpp
 +    SMSC9514USBDriver.cpp
