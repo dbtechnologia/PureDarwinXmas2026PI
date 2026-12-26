@@ -59,10 +59,11 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 ## H. Userland e AppKit
 - [ ] Validar dyld/libSystem/objc4/Foundation/launchd/XPC/configd na imagem final Darwin 25.
 - [ ] Integrar serviços de rede, storage, time, audio e Bluetooth respeitando hardware opcional.
-- [ ] Criar build AppKit ARM64 independente da derivação MSM e instalar dependências reais.
-- [ ] Integrar CoreGraphics/Onyx2D/CoreText/QuartzCore/IOSurface/WindowServer.
-- [ ] Escolher backend de display para GOP: Argon/Wayland ou backend framebuffer Darwin; fechar input e surface lifecycle.
-- [ ] Testar NSApplication/NSWindow/NSView, texto/fontes/eventos/menus/pasteboard e fechamento.
+- [ ] Usar e expor as derivações genéricas `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld`; não usar `appkitMsmArm64Build` no BCM2837.
+- [ ] Instalar a closure CoreFoundation/Foundation/objc4/libSystem/Onyx2D/CoreGraphics/CoreText/QuartzCore/ApplicationServices/CoreServices/Carbon/fonts/Wayland/WindowServer/compositor.
+- [ ] Configurar `neuswc` com backend Darwin framebuffer/input e validar `IOGOPFramebuffer` como `IOFramebuffer`, mais IOHIDManager.
+- [ ] Rodar `appkit-ff`, `cg-ff` e `frameworks-ff` na imagem Pi e corrigir símbolos/ABI ausentes.
+- [ ] Testar NSApplication/NSWindow/NSView, texto/fontes/eventos/menus/pasteboard, teclado/mouse e fechamento no GOP real.
 - [ ] Validar memória/pressão em 1 GB e processos de longa duração.
 
 ## I. Aceitação e release

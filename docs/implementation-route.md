@@ -78,8 +78,11 @@ A lista exaustiva de componentes, estado real do build, dependências, hardware 
 
 ### 7 — Userland Darwin 25 e AppKit
 - Validar ABI Mach/syscall, dyld, libSystem, Objective-C runtime, Foundation e launchd na mesma imagem/kernel.
-- Integrar AppKit a partir do upstream oficial, sem reutilizar derivação ARM64 acoplada a MSM; confirmar dependências CoreGraphics/CoreText/QuartzCore, WindowServer e backend GOP/V3D.
-- Gate: aplicações de teste iniciam e desenham na saída gráfica real; stubs ABI isolados não contam como framework funcional.
+- Usar as derivações genéricas já existentes no package scope upstream: `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld`. Não usar `appkitMsmArm64Build` no BCM2837.
+- Compor WindowServer (cliente Wayland) → `neuswc` (compositor Darwin framebuffer/input) → `IOGOPFramebuffer`/`IOFramebuffer` e `IOHIDManager`; confirmar o caminho com o FDT/GOP real antes de ativar a sessão.
+- Instalar a closure CoreFoundation/Foundation/objc4/libSystem/Onyx2D/CoreGraphics/CoreText/QuartzCore/ApplicationServices/CoreServices/Carbon/fonts/Wayland/WindowServer/compositor.
+- Onyx2D usa CPU por padrão; manter V3D/OpenGL como aceleração opcional posterior, não como pré-requisito para a primeira janela AppKit.
+- Gate: `appkit-ff`, `cg-ff`, `frameworks-ff`, depois NSApplication/NSWindow/NSView, teclado/mouse e desenho real na saída GOP em cada placa; stubs ABI isolados não contam como framework funcional.
 
 ### 8 — Aceitação e release
 - Build limpo, manifest, checksums e artefatos rastreáveis.

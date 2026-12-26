@@ -145,15 +145,19 @@ Legenda:
 
 ### 11. AppKit e interface gráfica
 
-**Dependência aberta:** PureDarwin upstream tem AppKit, Foundation, CoreGraphics/Onyx2D, CoreText, QuartzCore, WindowServer e Argon, mas AppKit e várias dessas camadas são declaradas parciais no handbook. O WindowServer encaminha AppKit por RPC para backends Wayland, X11 ou Web; não desenha diretamente no framebuffer GOP.
+**Base upstream disponível, mas fora da imagem Pi:** o commit PureDarwin pinado contém derivação ARM64 genérica `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld`. `appkitMsmArm64Build` é a variante específica da pilha MSM e não deve ser usada no BCM2837. Esta auditoria corrige a hipótese anterior de que só havia uma derivação AppKit ARM64 MSM: a derivação genérica já existe no package scope upstream.
+
+**Backend de display identificado:** o recipe genérico `neuswc` usa `-Dvideo=fb -Dfb=darwin -Dinput=darwin` quando `libdrm=null`; o README do fonte confirma que Darwin usa `IOFramebuffer` e `IOHIDManager`. Portanto, o caminho planejado é WindowServer (cliente Wayland) → compositor `neuswc` (backend Darwin framebuffer) → `IOGOPFramebuffer`, com entrada via IOHID. Não é necessário inventar outro backend GOP antes de testar esse caminho existente.
+
+**Estado do framework:** o handbook registra que CoreGraphics/Onyx2D usa CPU por padrão, com caminho GLES opcional, e que AppKit encaminha janelas ao WindowServer. Também lista `appkit-ff`, `cg-ff` e `frameworks-ff`; Firefox stock é registrado como executando sem modificações no upstream, mas isso não prova o desktop na Pi nem todos os símbolos/comportamentos de AppKit.
 
 **Falta:**
-- Construir e instalar AppKit ARM64 usando as derivações upstream compatíveis; não reutilizar a derivação MSM como se fosse genérica.
-- Fechar dependências reais: CoreFoundation, Foundation, objc4/libSystem, CoreGraphics, Onyx2D, CoreText, QuartzCore, CoreServices/Carbon, ApplicationServices, IOSurface e recursos/fonts.
-- Escolher e implementar o backend gráfico suportado na Pi: compositor Wayland/Argon no GOP com renderização CPU inicialmente, ou backend Darwin framebuffer nativo; documentar a escolha e não misturar APIs incompatíveis.
-- Integrar WindowServer, input, teclado/mouse, surface lifecycle, focus, resize, clipboard, fonts e event loop.
-- Só habilitar V3D/OpenGL quando houver integração real com o backend e testes físicos.
-- Testar NSApplication, NSWindow, NSView, controles, texto, fontes, eventos, menus, pasteboard e encerramento; linkar sem símbolos faltantes não é aceitação funcional.
+- Expor os derivations genéricos `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld` ao conjunto de imagem BCM2837; não reutilizar `appkitMsmArm64Build`.
+- Incluir a closure runtime real: CoreFoundation, Foundation, objc4/libSystem, Onyx2D, CoreGraphics, CoreText, QuartzCore, ApplicationServices, CoreServices/Carbon, WindowServer, Wayland, compositor, fonts e recursos.
+- Integrar e configurar `neuswc` no modo Darwin framebuffer/input; confirmar que `IOGOPFramebuffer` publica um `IOFramebuffer` funcional com os formatos/stride aceitos e que IOHID entrega teclado/mouse.
+- Integrar sessão, login, startup, focus, resize, clipboard, fonts e event loop; assegurar que o WindowServer alcança o compositor pelo socket Wayland.
+- Rodar `appkit-ff`, `cg-ff` e `frameworks-ff` na imagem e corrigir incompatibilidades reais de ABI/símbolos.
+- Só habilitar aceleração V3D/OpenGL depois de um backend Darwin real e testes físicos; o renderizador CPU do Onyx2D pode ser o primeiro caminho funcional.
 
 ### 12. Release, segurança e aceitação
 
