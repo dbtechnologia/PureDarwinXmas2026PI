@@ -432,6 +432,7 @@ jobs:
           grep -Fq '+    splitBaseSystemArm64Bcm2837Minimal' patches/puredarwin-bcm2837-nix-image.patch
           grep -Fq 'kernel = kernelArm64Bcm2837Build;' patches/puredarwin-bcm2837-nix-image.patch
           grep -Fq 'baseSystem = splitBaseSystemArm64Bcm2837Minimal;' patches/puredarwin-bcm2837-nix-image.patch
+          grep -Fq 'nix build -L --fallback' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq '"BCM2837DWC2"' patches/puredarwin-bcm2837-nix-image.patch
           grep -Fq '"BCM2837DWC2.kext"' patches/puredarwin-bcm2837-nix-image.patch
           grep -Fq 'extraCmakeFlags = (kextsOnlyArgs xnuHeadersArm64Build).extraCmakeFlags' patches/puredarwin-bcm2837-nix-image.patch
