@@ -95,12 +95,14 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
      enableIOGraphicsFamily = true;
      puredarwinArch = "arm64";
      inherit arm64CrossToolchain;
-@@ -2314,1 +2283,4 @@
+@@ -2313,3 +2282,6 @@
+     inherit arm64CrossToolchain;
 -  } // kextsOnlyArgs xnuHeadersArm64Build);
 +  } // (kextsOnlyArgs xnuHeadersArm64Build) // {
 +    extraCmakeFlags = (kextsOnlyArgs xnuHeadersArm64Build).extraCmakeFlags
 +      ++ [ "-DPD_ENABLE_BCM2837=ON" ];
 +  });
+   # ARM64 minimal mirrors the x86 minimal split: native libSystem,
 @@ -2318,11 +2290,11 @@
    # composition cannot accidentally pull the x86 kernel into the ARM
    # image.
