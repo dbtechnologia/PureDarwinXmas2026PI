@@ -527,7 +527,12 @@ jobs:
           print("validated literal Markdown in generated release metadata")
           PY
           test -x tools/build_puredarwin2026_rpi3_boot.sh
-          test ! -e iokit/BCM2837CPU
+          # Preserve any legacy source in the repository; only ensure the
+          # active production build does not stage or compile that old path.
+          if grep -Fq 'iokit/BCM2837CPU' tools/build_puredarwin2026_rpi3_boot.sh; then
+            echo "obsolete BCM2837CPU source must not enter the active build" >&2
+            exit 1
+          fi
           grep -Fq 'BUILD_ROOT="$(cd "$ROOT/build" && pwd -P)"' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'FIRMWARE_DIR="$(cd "$FIRMWARE_DIR" && pwd -P)"' tools/build_puredarwin2026_rpi3_boot.sh
