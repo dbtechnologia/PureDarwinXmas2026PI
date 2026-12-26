@@ -2,7 +2,8 @@
 
 Este repositório tem um único produto: **PureDarwin 2026.12.1 / Darwin 25.5.0 / XNU 12377.121.6 para a família Raspberry Pi BCM2837**, limitado a estes modelos:
 
-- Raspberry Pi 2 Model B **v1.2** (BCM2837, ARM64).
+- Raspberry Pi 2 Model B **v1.2** (BCM2837A1, ARM64).
+- Raspberry Pi 2 Model B **v1.3** (BCM2837B0, ARM64).
 - Raspberry Pi 3 Model B (BCM2837, ARM64).
 - Raspberry Pi 3 Model B+ (BCM2837B0, ARM64).
 
@@ -16,13 +17,13 @@ A origem do sistema é o upstream oficial `PureDarwin/PureDarwin`, fixado por co
 tools/build_puredarwin2026_rpi3_boot.sh
 ```
 
-Ele produz um artefato experimental usando `rpi_arm64_defconfig` e o control-DTB `bcm2837-rpi-3-b` compartilhado. O U-Boot entrega ao EFI loader o FDT real fornecido pelo firmware; esse FDT, e não o control-DTB, identifica a placa. Isso não substitui a validação física de cada modelo. A validação física em Pi 2 v1.2, Pi 3B e Pi 3B+ continua obrigatória; não deve ser presumida.
+Ele produz um artefato experimental usando `rpi_arm64_defconfig` e o control-DTB `bcm2837-rpi-3-b` compartilhado. O U-Boot entrega ao EFI loader o FDT real fornecido pelo firmware; esse FDT, e não o control-DTB, identifica a placa. Isso não substitui a validação física de cada modelo. A validação física em Pi 2 v1.2/v1.3, Pi 3B e Pi 3B+ continua obrigatória; não deve ser presumida.
 
 O build atual prepara o boot-chain e a imagem-base do PureDarwin. O patch integra o platform expert upstream aos modelos suportados e inclui no bundle IOKit o bus `arm-io`, os controladores de interrupção e o driver SDHCI; a presença efetiva no Kernel Collection e a montagem da raiz ainda dependem do build e da validação. Os demais drivers locais de `iokit/` ainda não estão todos integrados. Portanto, o artefato ainda não é o sistema completo solicitado.
 
 ## Regra de integração
 
-Um kernel BCM2837 comum pode atender aos três modelos, mas diferenças de placa precisam ser resolvidas pelo FDT e pelos drivers: rádio ausente no Pi 2 v1.2, LAN9514 versus LAN7515/LAN7800, rádios diferentes no Pi 3B+, e roteamento PWM/GPIO de áudio. Não duplicar código por placa quando o SoC e o contrato do dispositivo forem iguais; usar dados de FDT para as diferenças reais.
+Um kernel BCM2837 comum pode atender aos três modelos, mas diferenças de placa precisam ser resolvidas pelo FDT e pelos drivers: rádio ausente no Pi 2 v1.2/v1.3, LAN9514 versus LAN7515/LAN7800, rádios diferentes no Pi 3B+, e roteamento PWM/GPIO de áudio. Não duplicar código por placa quando o SoC e o contrato do dispositivo forem iguais; usar dados de FDT para as diferenças reais.
 
 **Nota de arquitetura:** Pi 2 Model B v1.1 usa BCM2836/Cortex-A7/ARMv7 e requer uma trilha 32-bit separada; a imagem bootstrap ARM64 atual não o suporta. Pi 2 v1.2/v1.3 e Pi 3/3B+ usam a trilha ARM64, com matching por FDT/revisão.
 

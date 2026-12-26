@@ -4,7 +4,7 @@
 
 Produto: PureDarwin 2026.12.1 / Darwin 25.5.0 / XNU 12377.121.6, somente Raspberry Pi 2 Model B, Pi 3 Model B e Pi 3 Model B+.
 
-A trilha ARM64 atual cobre Pi 2 v1.2 (BCM2837), Pi 2 v1.3 (BCM2837B0), Pi 3B com BCM2837 ou BCM2837B0 e Pi 3B+ (BCM2837B0). Para Pi 2 v1.1 (BCM2836/Cortex-A7/ARMv7), é obrigatória uma segunda configuração de kernel/build ARMv7; não é correto declarar suporte dessa revisão usando a imagem ARM64. Nenhuma outra placa/SoC entra no produto. O FDT real de cada placa seleciona diferenças; não criar cópias desnecessárias de drivers comuns.
+A trilha ARM64 atual cobre Pi 2 v1.2 (BCM2837A1), Pi 2 v1.3 (BCM2837B0), Pi 3B com BCM2837 ou BCM2837B0 e Pi 3B+ (BCM2837B0). Para Pi 2 v1.1 (BCM2836/Cortex-A7/ARMv7), é obrigatória uma segunda configuração de kernel/build ARMv7; não é correto declarar suporte dessa revisão usando a imagem ARM64. Nenhuma outra placa/SoC entra no produto. O FDT real de cada placa seleciona diferenças; não criar cópias desnecessárias de drivers comuns.
 
 ## Manuais e contratos consultados antes da implementação
 
@@ -43,6 +43,7 @@ A lista exaustiva de componentes, estado real do build, dependências, hardware 
 
 ### 1 — Build reprodutível e boot chain (imagem ARM64 bootstrap aprovada em CI; hardware pendente; trilha Pi 2 v1.1/ARMv7 ainda não implementada)
 - Fixar firmware, U-Boot e xnu-loader por commit.
+- Empacotar os DTBs oficiais `bcm2710-rpi-2-b.dtb`, `bcm2710-rpi-3-b.dtb` e `bcm2710-rpi-3-b-plus.dtb`; confirmar seleção automática por `start.elf` e round-trip FAT.
 - Adicionar alvo FDT/matching para Pi 2 v1.3 e validar Pi 3B BCM2837B0.
 - Criar uma trilha ARMv7 independente para Pi 2 v1.1, incluindo kernel XNU, toolchain, loader, Nix e userland; manter a imagem ARM64 separada.
 - Validar U-Boot EFI `bootefi`, FDT real, mapa EFI, reserva da página 0/spin table e janela RAM do XNU.

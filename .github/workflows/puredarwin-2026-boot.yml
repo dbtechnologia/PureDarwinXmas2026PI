@@ -350,8 +350,17 @@ jobs:
           grep -Fq 'https://cdn.jsdelivr.net/gh/raspberrypi/firmware@$FIRMWARE_COMMIT/boot/$asset' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq -- '--retry 2 --retry-all-errors --retry-delay 3 --retry-max-time 60' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'firmware_tmp="$FIRMWARE_DIR/.$asset.download"' tools/build_puredarwin2026_rpi3_boot.sh
+          grep -Fq 'FIRMWARE_DTBS=(' tools/build_puredarwin2026_rpi3_boot.sh
+          for dtb in bcm2710-rpi-2-b.dtb bcm2710-rpi-3-b.dtb bcm2710-rpi-3-b-plus.dtb; do
+            grep -Fq "$dtb" tools/build_puredarwin2026_rpi3_boot.sh
+          done
+          grep -Fq 'file -b "$FIRMWARE_DIR/$dtb"' tools/build_puredarwin2026_rpi3_boot.sh
+          grep -Fq 'for asset in "${FIRMWARE_ASSETS[@]}"; do' tools/build_puredarwin2026_rpi3_boot.sh
+          grep -Fq 'mcopy -o -i "$ESP_SPEC" "$FIRMWARE_DIR/$asset" "::/$asset"' tools/build_puredarwin2026_rpi3_boot.sh
+          grep -Fq 'for required in u-boot.bin "${FIRMWARE_ASSETS[@]}" config.txt; do' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'mcopy -o -i "$ESP_SPEC" "::/$required" "$verify"' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'cmp -s "$expected" "$verify"' tools/build_puredarwin2026_rpi3_boot.sh
+          grep -Fq 'start.elf selects the matching board tree' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'mcopy -o -i "$ESP_SPEC" "::/EFI/BOOT/$required" "$verify"' tools/build_puredarwin2026_rpi3_boot.sh
           if grep -Fq 'grep -Fqi "$required" "$OUT_DIR/efi-partition.txt"' tools/build_puredarwin2026_rpi3_boot.sh; then
             echo "FAT file verification must not depend on mdir's 8.3 display names" >&2
@@ -372,7 +381,13 @@ jobs:
               raise SystemExit("EFI must receive the firmware FDT via fdt_addr, never U-Boot's control FDT")
           if "test -n \"${fdt_addr}\"" not in command:
               raise SystemExit("EFI boot must fail closed when the firmware FDT is missing")
-          print("validated firmware-provided FDT handoff")
+          dtbs = ("bcm2710-rpi-2-b.dtb", "bcm2710-rpi-3-b.dtb", "bcm2710-rpi-3-b-plus.dtb")
+          for dtb in dtbs:
+              if dtb not in script:
+                  raise SystemExit(f"boot image must package the firmware-selected board DTB: {dtb}")
+          if 'device_tree=' in script:
+              raise SystemExit("config.txt must not disable automatic model-specific firmware DTB selection")
+          print("validated model-specific firmware DTBs and firmware-provided FDT handoff")
           PY
 
       - name: Verify BCM2837 mini-UART clock and device-tree handoff

@@ -4,9 +4,10 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 
 ## A. Boot, firmware e identidade
 - [ ] Tratar Pi 2 Model B v1.1 (BCM2836/Cortex-A7/ARMv7) como alvo separado: kernel, loader, toolchain, Nix e userland de 32 bits.
-- [ ] Adicionar e validar Pi 2 Model B v1.3 (BCM2837B0); confirmar compatible strings e revisão via FDT.
+- [ ] Validar Pi 2 Model B v1.3 (BCM2837B0) usando o DTB Pi 2B e confirmar clock/thermal via FDT/firmware.
 - [ ] Validar Pi 3 Model B com BCM2837 e BCM2837B0; não assumir um único SoC para todos os lotes.
-- [ ] Testar FDT real, U-Boot EFI e xnu-loader em Pi 2 v1.2, Pi 3B e Pi 3B+.
+- [ ] Confirmar que a imagem contém `bcm2710-rpi-2-b.dtb`, `bcm2710-rpi-3-b.dtb` e `bcm2710-rpi-3-b-plus.dtb`, com leitura de volta da partição FAT.
+- [ ] Testar FDT real, U-Boot EFI e xnu-loader em Pi 2 v1.2/v1.3, Pi 3B e Pi 3B+.
 - [ ] Confirmar mapa EFI, página zero/spin table, `physBase/memSize`, reserved-memory, framebuffer e memória VideoCore.
 - [ ] Confirmar endereços bus-to-physical, janelas DMA e endereços MMIO por FDT.
 - [ ] Gerar manifest/hash de todos os artefatos pinados e produzidos.
@@ -17,7 +18,7 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 - [ ] Fechar QA7, ARMCTRL cascata, timer/FIQ, IPI, afinidade, MPIDR e SMP de quatro CPUs.
 - [ ] Validar registro/enable/dispatch/disable/synchronize/unregister/rollback dos CPUICs.
 - [ ] Auditar lifecycle e matching de cada provider/personality e todos os recursos MMIO.
-- [ ] Testar SMP/IRQ concorrente e teardown físico nos três modelos.
+- [ ] Testar SMP/IRQ concorrente e teardown físico nas quatro revisões/placas.
 
 ## C. SD, SDIO e raiz
 - [ ] Confirmar um único host SD provider por nó FDT; separar SD boot de SDIO Wi-Fi.
@@ -30,7 +31,7 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 - [ ] Integrar DWC2 e BCM2837USBHostController/IOUSBControllerV2 como bundle(s) IOKit.
 - [ ] Fechar reset, FIFO, DMA, IRQ, hub, enumeração, endpoints, split, async IN, cancelamento, timeout, ZLP/NAK/STALL e recovery.
 - [ ] Integrar IOUSBFamily e class drivers HID/composite/merge com dependências corretas.
-- [ ] Integrar LAN9514 + SMSC9514USBTransport para Pi 2 v1.2/Pi 3B.
+- [ ] Integrar LAN9514 + SMSC9514USBTransport para Pi 2 v1.2/v1.3/Pi 3B.
 - [ ] Integrar LAN7800USBDriver + LAN7800Ethernet para Pi 3B+.
 - [ ] Fechar IONetworkStack/BSD/configd/DHCP/DNS/sshd.
 - [ ] Testar HID, hub, armazenamento, rede e stress USB em hardware.

@@ -2,13 +2,13 @@
 
 ## Escopo oficial
 
-O produto cobre somente Raspberry Pi 2 Model B, Pi 3 Model B e Pi 3 Model B+. Há duas arquiteturas de CPU no histórico do Pi 2 Model B; o produto precisa manter imagens separadas quando necessário:
+O produto cobre somente Raspberry Pi 2 Model B ARM64 (v1.2/v1.3), Pi 3 Model B e Pi 3 Model B+. Há duas arquiteturas de CPU no histórico do Pi 2 Model B; o produto precisa manter imagens separadas quando necessário:
 
 | Placa | SoC | Estado do alvo |
 |---|---|---|
 | Raspberry Pi 2 Model B v1.1 | BCM2836 / Cortex-A7 / ARMv7 | Exige kernel/toolchain/loader 32-bit dedicado; não coberto pelo ARM64 atual |
-| Raspberry Pi 2 Model B v1.2 | BCM2837 / Cortex-A53 / ARM64 | Alvo obrigatório; boot e periféricos ainda precisam de validação específica |
-| Raspberry Pi 2 Model B v1.3 | BCM2837B0 / Cortex-A53 / ARM64 | Alvo ARM64; matching FDT e teste de hardware pendentes |
+| Raspberry Pi 2 Model B v1.2 | BCM2837A1 / Cortex-A53 / ARM64 | Alvo obrigatório; boot e periféricos ainda precisam de validação específica |
+| Raspberry Pi 2 Model B v1.3 | BCM2837B0 / Cortex-A53 / ARM64 | Alvo obrigatório; compartilha o DTB Pi 2B e exige teste específico de clock/thermal |
 | Raspberry Pi 3 Model B | BCM2837 ou BCM2837B0 / Cortex-A53 | Alvo obrigatório; diferenças de lote, rádio e GPIO devem ser detectadas |
 | Raspberry Pi 3 Model B+ | BCM2837B0 / Cortex-A53 | Alvo obrigatório; imagem experimental atual usa esta configuração |
 
@@ -16,14 +16,14 @@ O produto cobre somente Raspberry Pi 2 Model B, Pi 3 Model B e Pi 3 Model B+. H�
 
 ## Diferenças que precisam ser tratadas
 
-- **Pi 2 v1.2:** não possui Wi-Fi/Bluetooth onboard; usa LAN9514; o canal PWM1 do conector de áudio usa GPIO45, ao contrário do GPIO41 usado nas Pi 3.
+- **Pi 2 v1.2/v1.3:** não possui Wi-Fi/Bluetooth onboard; usa LAN9514; o canal PWM1 do conector de áudio usa GPIO45, ao contrário do GPIO41 usado nas Pi 3.
 - **Pi 3 Model B:** LAN9514 e rádio CYW43438/BCM43430.
 - **Pi 3 Model B+:** LAN7515/LAN7800 e rádio CYW43455/BCM4345C0; requer seleção correta de firmware e tratamento das diferenças de clock/GPIO.
 - **Todas:** BCM2837/BCM2837B0, quatro Cortex-A53, controladores locais QA7 e ARMCTRL; validar FDT, interrupções, timer, SMP, DMA, SD e USB por placa.
 
 ## Critérios de aceitação por placa
 
-1. Firmware inicia o U-Boot correto e entrega o FDT da própria placa.
+1. Firmware carrega o DTB correspondente (Pi 2B, Pi 3B ou Pi 3B+) e entrega o FDT da própria placa.
 2. EFI loader preserva FDT e mapa de memória.
 3. XNU inicia UART, timer, interrupções e os quatro núcleos.
 4. SD monta a raiz sem depender de um periférico opcional.
@@ -37,3 +37,7 @@ Até que cada etapa seja comprovada, o status daquela placa ou periférico perma
 ## Estado de integração (não confundir alvo com suporte validado)
 
 O script atual integra a base de boot, platform expert BCM2837, controllers QA7/ARMCTRL, mailbox e SDHCI. Os drivers DWC2/USB, LAN9514/LAN7800, Wi-Fi, Bluetooth, PWM/áudio, VCHIQ e V3D ainda precisam entrar no pipeline de produção e passar pelos gates físicos. AppKit e o backend de display também não estão na imagem bootstrap. Consulte [auditoria integral](implementation-audit.md) para a matriz por camada.
+
+## Device Trees de firmware
+
+A imagem deve conter os três DTBs oficiais pinados no mesmo commit de firmware: `bcm2710-rpi-2-b.dtb`, `bcm2710-rpi-3-b.dtb` e `bcm2710-rpi-3-b-plus.dtb`. O `start.elf` seleciona a árvore de acordo com a revisão/board ID; o U-Boot deve passar esse FDT por `fdt_addr`, não substituir pelo control-DTB compilado.
