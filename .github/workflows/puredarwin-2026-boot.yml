@@ -244,6 +244,12 @@ jobs:
               "BCM2837USBHostController.cpp",
               "SMSC9514USBTransport.cpp",
               "SMSC9514Ethernet.cpp",
+              "SMSC9514USBDriver.cpp",
+              "LAN7800USBDriver.cpp",
+              "LAN7800Ethernet.cpp",
+              "idVendor",
+              "idProduct",
+              "<integer>30720</integer>",
               "IOUSBFamily/include",
               "IONetworkingFamily/shim-include",
               "PureDarwin BCM2837 DWC2 USB host controller",
@@ -260,6 +266,9 @@ jobs:
               "iokit/BCM2837DWC2/BCM2837DWC2.cpp",
               "iokit/BCM2837DWC2/BCM2837USBHostController.cpp",
               "iokit/SMSC9514Ethernet/SMSC9514Ethernet.cpp",
+              "iokit/SMSC9514Ethernet/SMSC9514USBDriver.cpp",
+              "iokit/LAN7800Ethernet/LAN7800USBDriver.cpp",
+              "iokit/LAN7800Ethernet/LAN7800Ethernet.cpp",
               "uint32_t appleHub = 0;",
           ):
               if fragment not in script:
