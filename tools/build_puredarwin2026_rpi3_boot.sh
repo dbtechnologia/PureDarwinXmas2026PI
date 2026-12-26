@@ -432,6 +432,45 @@ done
 # Nix's git flake source only includes files known to the index; stage all
 # temporary copied platform and USB sources so CMake can see them.
 git -C "$PD_SRC" add -f "${BCM2837_IOKIT_DESTS[@]}" "${BCM2837_USB_DESTS[@]}"
+
+# The pinned IOUSBController is synchronous. Ensure its short-packet API patch
+# is staged in the Nix git input, and that the active controller uses the
+# matching base-class contract and completes the IOKit nub lifecycle.
+USB_CONTROLLER_HEADER="src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h"
+USB_CONTROLLER_CPP="src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp"
+for api_path in "$USB_CONTROLLER_HEADER" "$USB_CONTROLLER_CPP"; do
+    git -C "$PD_SRC" diff --cached --name-only -- "$api_path" | grep -Fxq "$api_path" || {
+        echo "error: USB UIM API patch is not staged for the Nix input: $api_path" >&2
+        exit 1
+    }
+done
+grep -Fq 'IOByteCount *actualLength' "$PD_SRC/$USB_CONTROLLER_HEADER" || {
+    echo "error: IOUSBController actual-length UIM overload is missing" >&2; exit 1;
+}
+grep -Fq 'false, &actualLength' "$PD_SRC/$USB_CONTROLLER_CPP" || {
+    echo "error: IOUSBController::Read does not propagate actual USB IN length" >&2; exit 1;
+}
+grep -Fq 'class BCM2837USBController : public IOUSBController' "$BCM_USB_DIR/BCM2837USBController.h" || {
+    echo "error: active BCM2837 controller does not match PureDarwin's IOUSBController ABI" >&2; exit 1;
+}
+grep -Fq 'nub->start(this)' "$BCM_USB_DIR/BCM2837USBController.cpp" || {
+    echo "error: enumerated IOUSBDevice nub is not started before registration" >&2; exit 1;
+}
+grep -Fq 'LAN7800USBDriver' "$BCM_USB_DIR/Info.plist" || {
+    echo "error: LAN7800 USB personality is missing" >&2; exit 1;
+}
+if grep -Fq '<string>SMSC9514USBDriver</string>' "$BCM_USB_DIR/Info.plist"; then
+    echo "error: SMSC9514 must remain on the direct DWC2 transport path to avoid duplicate USB ownership" >&2
+    exit 1
+fi
+grep -Fq 'BCM2837USBController.cpp' "$BCM_USB_DIR/CMakeLists.txt" || {
+    echo "error: BCM2837 synchronous USB controller is not in the KEXT target" >&2; exit 1;
+}
+if grep -Fq 'BCM2837USBHostController.cpp' "$BCM_USB_DIR/CMakeLists.txt"; then
+    echo "error: legacy IOUSBControllerV2 host controller must not be built in this PureDarwin ABI" >&2
+    exit 1
+fi
+
 git -C "$PD_SRC" ls-files --error-unmatch "src/Kernel/xnu/config/MASTER.arm64.bcm2837" >/dev/null
 echo "+ verified upstream BCM2837 kernel profile"
 grep -Fq 'BCM2837LocalIntc.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837LocalIntc.cpp" >&2; exit 1; }
