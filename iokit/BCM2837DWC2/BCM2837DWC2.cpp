@@ -15,7 +15,7 @@
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/network/IONetworkStack.h>
 #include <pexpert/pexpert.h>
-#include <kern/cpu_number.h>
+extern "C" int cpu_number(void);
 
 // iokit/bsddev/IOKitBSDInit.cpp (real Apple source, kernel-private). Used
 // to be `static` and only reachable from within that file for the
