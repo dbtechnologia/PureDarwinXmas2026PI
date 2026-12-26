@@ -71,9 +71,12 @@ class IONetworkMedium;
 class IOTimerEventSource;
 
 /*
- * Abstract USB transport SMSC9514Ethernet talks to. UNIMPLEMENTED - see
- * header comment above. A real subclass needs a working DWC2 host
- * controller driver plus USB device/endpoint enumeration underneath it.
+ * Abstract USB transport contract used by SMSC9514Ethernet. The concrete
+ * SMSC9514USBTransport implementation lives beside BCM2837DWC2 and adapts
+ * vendor control requests and bulk endpoints to the DWC2 engine. This
+ * interface is therefore not an unimplemented placeholder; production
+ * integration still requires the DWC2/UIM/Ethernet sources, bundle
+ * dependencies and image composition to be built and tested together.
  */
 class SMSCUSBTransport
 {

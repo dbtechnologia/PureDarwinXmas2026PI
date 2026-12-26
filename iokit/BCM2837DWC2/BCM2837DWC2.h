@@ -5,21 +5,18 @@
  *
  * ============================== WHY / SCOPE ==============================
  *
- * This is the gate on all of Phase 6 networking: the Pi 3's Ethernet is an
- * SMSC LAN9514, a USB device hanging off this controller, so not one packet
- * can move until this driver enumerates it (docs/usb-support-plan.md).
+ * This is the low-level DWC2 transport and enumeration engine. It is not
+ * itself an IOUSBController subclass. The IOKit USB boundary is provided by
+ * BCM2837USBHostController : IOUSBControllerV2, which adapts the DWC2
+ * transfers to the pinned PureDarwin IOUSBFamily UIM contract and publishes
+ * IOUSBDevice nubs for eligible enumerated devices.
  *
- * Deliberately NOT an IOUSBFamily IOUSBController subclass. That option was
- * weighed in docs/usb-support-plan.md and rejected: Apple's own host
- * controller drivers in apple-oss-distributions/IOUSBFamily run 3300-6400
- * lines apiece, most of it satisfying IOUSBController's abstract surface
- * (isochronous scheduling, the full power-management state machine) that a
- * single soldered-on Ethernet chip will never exercise. There is also no
- * DWC2 driver in that family to start from - Apple never open-sourced their
- * equivalent for this IP block - so subclassing would buy compatibility
- * with hub/HID drivers that this tree does not have either. Instead this is
- * a purpose-built stack exposing exactly the primitives above it need, the
- * same call this project already made for SMSCUSBTransport.
+ * Ethernet remains a separate integration concern: the LAN9514 path has a
+ * dedicated SMSC9514USBTransport and SMSC9514Ethernet consumer, while the
+ * Pi 3B+'s LAN7800 path has its own USB driver. These source files are not
+ * automatically part of the production image merely because they exist.
+ * The exact source/bundle/dependency and hardware-test status is tracked in
+ * docs/usb-support-plan.md and docs/implementation-audit.md.
  *
  * ============================= REFERENCES ===============================
  *

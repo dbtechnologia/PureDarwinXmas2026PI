@@ -24,6 +24,10 @@ O build atual prepara o boot-chain e a imagem-base do PureDarwin. O patch integr
 
 Um kernel BCM2837 comum pode atender aos três modelos, mas diferenças de placa precisam ser resolvidas pelo FDT e pelos drivers: rádio ausente no Pi 2 v1.2, LAN9514 versus LAN7515/LAN7800, rádios diferentes no Pi 3B+, e roteamento PWM/GPIO de áudio. Não duplicar código por placa quando o SoC e o contrato do dispositivo forem iguais; usar dados de FDT para as diferenças reais.
 
+## Auditoria e rota
+
+A matriz completa do que já está integrado, do que existe apenas como fonte, das dependências em aberto e dos testes necessários está em [auditoria integral](docs/implementation-audit.md). O caminho de USB e Ethernet está detalhado em [plano USB](docs/usb-support-plan.md), e as fases estão em [rota de implementação](docs/implementation-route.md).
+
 ## Estado
 
 Consulte [compatibilidade dos modelos](docs/device-support.md), [arquitetura](architecture.md) e [gates de migração](docs/puredarwin-2026-migration.md). CI estático, compilação, geração da imagem e boot físico são resultados distintos. Nenhum deles deve ser declarado concluído sem evidência específica.

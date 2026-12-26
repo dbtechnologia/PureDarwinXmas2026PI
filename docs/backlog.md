@@ -1,21 +1,80 @@
-# Pendências ativas — Raspberry Pi BCM2837
+# Pendências integrais — PureDarwin 2026 / BCM2837
 
-Somente pendências que afetam o PureDarwin 2026 nos modelos Pi 2 Model B v1.2, Pi 3 Model B e Pi 3 Model B+ pertencem a este backlog.
+Este backlog substitui a lista resumida. A ordem é por dependência: boot e providers fundamentais primeiro; consumidores e serviços depois; interface gráfica e aceitação por último. Não marcar item como concluído apenas por existir fonte na árvore.
 
-- [ ] Corrigir e validar aplicação dos patches XNU/IOKit na árvore XNU 12377.
-- [ ] Fechar registro, dispatch, desregistro e rollback de interrupções CPUIC.
-- [ ] Auditar QA7, ARMCTRL, timer/FIQ, IPI, SMP e afinidade CPU.
-- [ ] Confirmar que a página 0 reservada pelo U-Boot para o spin table é excluída pelo `FindXnuWindow` do xnu-loader e não entra em `physBase/memSize` do XNU.
-- [ ] Auditar FDT, demais reservas de memória, mapa EFI, spin table e endereços MMIO.
-- [ ] Corrigir tradução bus-to-physical e parsing de propriedades `reg`.
-- [ ] Confirmar no build real que o único platform expert ativo é o upstream `PDArmPlatformExpert`, com match exclusivo para Pi 2 v1.2, Pi 3B e Pi 3B+.
-- [ ] Confirmar que `BCM2837ArmIO`, QA7 LocalIntc, ARMCTRL e SDHCI são compilados, registrados via CMake/Info.plist e incluídos no Kernel Collection consumido pela imagem.
-- [ ] Integrar individualmente os drivers BCM2837 restantes necessários (USB, DMA, Ethernet, Wi-Fi/Bluetooth, GPIO/PWM e V3D) com dependências e personalities verificadas; não usar registry runtime paralelo ao pipeline oficial de kexts.
-- [ ] Validar o caminho completo de armazenamento: FDT → arm-io → SDHCI → IOBlockStorageDevice → IOStorageFamily → partição → filesystem → montagem da raiz.
-- [ ] Validar SD, filesystem e montagem da raiz.
-- [ ] Tratar diferenças de LAN9514/LAN7515-LAN7800, rádios e GPIO/PWM por FDT.
-- [ ] Construir imagem limpa e verificar artefatos/checksums.
-- [ ] Testar fisicamente Pi 2 v1.2, Pi 3B e Pi 3B+ separadamente.
-- [ ] Validar ABI Darwin 25, dyld e launchd na imagem final.
-- [ ] Fechar a integração AppKit no alvo BCM2837: o upstream PureDarwin pinado contém `src/Frameworks/AppKit`, `nix/pkgs/apple/appkit.nix` e stubs de ABI ARM64, mas a imagem Pi atual não instala o framework. A única derivação AppKit ARM64 encontrada em `nix/arm64.nix` é `appkitMsmArm64Build`, acoplada ao QuartzCore/Mesa MSM; não reutilizar sem separar dependências específicas de SoC. Criar uma derivação ARM64 adequada ao BCM2837, integrar as dependências reais (CoreGraphics, CoreText, QuartzCore, WindowServer, ApplicationServices, CoreServices/Carbon e OpenGL conforme o backend), instalar AppKit no rootfs e validar ABI/launch e desenho sobre o framebuffer GOP.
+## A. Boot, firmware e identidade
+- [ ] Testar FDT real, U-Boot EFI e xnu-loader em Pi 2 v1.2, Pi 3B e Pi 3B+.
+- [ ] Confirmar mapa EFI, página zero/spin table, `physBase/memSize`, reserved-memory, framebuffer e memória VideoCore.
+- [ ] Confirmar endereços bus-to-physical, janelas DMA e endereços MMIO por FDT.
+- [ ] Gerar manifest/hash de todos os artefatos pinados e produzidos.
+- [ ] Fechar RTC/time, reboot, power-off, watchdog, thermal e clock/frequency.
 
+## B. XNU, IOKit, CPU e interrupções
+- [ ] Auditar aplicação dos patches XNU/IOKit na árvore XNU 12377.
+- [ ] Fechar QA7, ARMCTRL cascata, timer/FIQ, IPI, afinidade, MPIDR e SMP de quatro CPUs.
+- [ ] Validar registro/enable/dispatch/disable/synchronize/unregister/rollback dos CPUICs.
+- [ ] Auditar lifecycle e matching de cada provider/personality e todos os recursos MMIO.
+- [ ] Testar SMP/IRQ concorrente e teardown físico nos três modelos.
+
+## C. SD, SDIO e raiz
+- [ ] Confirmar um único host SD provider por nó FDT; separar SD boot de SDIO Wi-Fi.
+- [ ] Fechar SDHCI, clocks, divisores, reset, PIO/DMA, timeouts e recovery.
+- [ ] Validar IOBlockStorageDevice → IOStorageFamily → partição → ext4 → root mount.
+- [ ] Validar SDIO CMD52/CMD53, IRQ, power/reset e identificação dos dois rádios.
+- [ ] Testar leitura/escrita, journal, flush e reboot nos três modelos.
+
+## D. USB e Ethernet
+- [ ] Integrar DWC2 e BCM2837USBHostController/IOUSBControllerV2 como bundle(s) IOKit.
+- [ ] Fechar reset, FIFO, DMA, IRQ, hub, enumeração, endpoints, split, async IN, cancelamento, timeout, ZLP/NAK/STALL e recovery.
+- [ ] Integrar IOUSBFamily e class drivers HID/composite/merge com dependências corretas.
+- [ ] Integrar LAN9514 + SMSC9514USBTransport para Pi 2 v1.2/Pi 3B.
+- [ ] Integrar LAN7800USBDriver + LAN7800Ethernet para Pi 3B+.
+- [ ] Fechar IONetworkStack/BSD/configd/DHCP/DNS/sshd.
+- [ ] Testar HID, hub, armazenamento, rede e stress USB em hardware.
+
+## E. Wi-Fi e Bluetooth
+- [ ] Integrar BCM43430Wifi como KEXT e ligar ao host SDIO correto.
+- [ ] Validar firmware/NVRAM/CLM/MAC/regulatory data para CYW43438 e CYW43455.
+- [ ] Fechar scan, WPA2 association, DHCP, reconnect e tráfego sustentado.
+- [ ] Integrar BCM43430Bluetooth, PL011/H4, BT_ON, RTS/CTS e firmware/patch por chip.
+- [ ] Fechar host stack HCI/L2CAP/SDP/RFCOMM/HID/BLE-GATT e userland.
+- [ ] Testar ausência de rádio no Pi 2 sem bloqueio do boot.
+
+## F. GPIO, DMA, PWM e áudio
+- [ ] Integrar BCM2837DMA com lifecycle de canal, IRQ, cache, alinhamento e limites DMA.
+- [ ] Integrar GPIO/mux/pulls/interrupts com serialização de registradores.
+- [ ] Integrar PWM clock manager, GPIO mux e shutdown seguro.
+- [ ] Integrar BCM2837PWMAudio à IOAudioFamily e imagem.
+- [ ] Validar PWM1/GPIO45 no Pi 2 v1.2 e GPIO41 nas Pi 3.
+- [ ] Testar áudio físico, DMA, canais, sample rates e teardown.
+
+## G. Framebuffer, VideoCore, VCHIQ e V3D
+- [ ] Validar GOP framebuffer, stride, formato, tamanho, cacheability e mapeamentos kernel/user.
+- [ ] Integrar VCHIQ/mailbox/slots/pagelists/DMA/cache/IRQ e user client.
+- [ ] Integrar V3D power/MMIO/IRQ/ASB/buffer objects/command validation/synchronization.
+- [ ] Validar isolamento e limites DMA dos user clients.
+- [ ] Integrar vídeo/decodificação somente com firmware, ABI e testes fechados.
+- [ ] Provar aceleração em hardware; software rendering não conta como V3D.
+
+## H. Userland e AppKit
+- [ ] Validar dyld/libSystem/objc4/Foundation/launchd/XPC/configd na imagem final Darwin 25.
+- [ ] Integrar serviços de rede, storage, time, audio e Bluetooth respeitando hardware opcional.
+- [ ] Criar build AppKit ARM64 independente da derivação MSM e instalar dependências reais.
+- [ ] Integrar CoreGraphics/Onyx2D/CoreText/QuartzCore/IOSurface/WindowServer.
+- [ ] Escolher backend de display para GOP: Argon/Wayland ou backend framebuffer Darwin; fechar input e surface lifecycle.
+- [ ] Testar NSApplication/NSWindow/NSView, texto/fontes/eventos/menus/pasteboard e fechamento.
+- [ ] Validar memória/pressão em 1 GB e processos de longa duração.
+
+## I. Aceitação e release
+- [ ] Build limpo, artefatos e checksums reproduzíveis.
+- [ ] Confirmar KEXTs instalados/carregados, matching, dependências e ausência de bundles de outros SoCs.
+- [ ] Testar boot completo e root mount nas três placas.
+- [ ] Testar USB/HID, LAN, Wi-Fi/BT presentes, áudio, framebuffer e AppKit por placa.
+- [ ] Testar stress, recovery, reboot, power-off e falha de dispositivos opcionais.
+- [ ] Publicar matriz de compatibilidade com logs e evidências.
+- [ ] Não fazer merge em master sem autorização.
+
+## Evidência atual
+- CI anterior aprovou a geração da imagem bootstrap.
+- O build bootstrap ainda não integra todos os drivers listados acima e não prova boot físico.
+- Consulte [auditoria integral](implementation-audit.md), [plano USB](usb-support-plan.md) e [rota de implementação](implementation-route.md).

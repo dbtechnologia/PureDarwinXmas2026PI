@@ -31,3 +31,7 @@ O produto é um PureDarwin ARM64 para somente estas placas BCM2837:
 8. O boot completo e os periféricos principais são testados fisicamente em cada uma das três placas.
 
 Até que cada etapa seja comprovada, o status daquela placa ou periférico permanece **não validado**.
+
+## Estado de integração (não confundir alvo com suporte validado)
+
+O script atual integra a base de boot, platform expert BCM2837, controllers QA7/ARMCTRL, mailbox e SDHCI. Os drivers DWC2/USB, LAN9514/LAN7800, Wi-Fi, Bluetooth, PWM/áudio, VCHIQ e V3D ainda precisam entrar no pipeline de produção e passar pelos gates físicos. AppKit e o backend de display também não estão na imagem bootstrap. Consulte [auditoria integral](implementation-audit.md) para a matriz por camada.

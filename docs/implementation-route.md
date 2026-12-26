@@ -19,6 +19,10 @@ Pi 2 v1.0/v1.1 (BCM2836/ARMv7), outras placas e outros SoCs não fazem parte des
 - U-Boot v2026.10: contrato de `bootefi` e passagem explícita do FDT.
 - XNU fixado: implementação de `IOInterruptController`, `IODeviceTreeSupport`, `IOPlatformExpert` e `PDArmCPU`; conferir comportamento real em código e headers, não extrapolar de exemplos de versões diferentes.
 
+## Auditoria e matriz completa
+
+A lista exaustiva de componentes, estado real do build, dependências, hardware e critérios de conclusão está em [auditoria integral](implementation-audit.md). O plano específico do host USB e das funções LAN9514/LAN7800 está em [plano USB](usb-support-plan.md). O backlog foi reorganizado por camadas e gates; os itens permanecem abertos até haver evidência.
+
 ## Regras de execução
 
 1. Resolver primeiro contratos entre camadas: FDT, MMIO, IRQ, DMA/cache, provider IOKit, personalities, CMake target, bundle e consumidor.
@@ -31,10 +35,11 @@ Pi 2 v1.0/v1.1 (BCM2836/ARMv7), outras placas e outros SoCs não fazem parte des
 
 ## Fases e gates
 
-### 0 — Fonte, documentação e contratos (concluída como auditoria documental)
+### 0 — Fonte, documentação e contratos (auditoria inicial concluída; contratos de hardware continuam em revisão)
 - Conferir versões, commits, origem dos componentes e os três modelos.
-- Ler a documentação local e os manuais oficiais correspondentes.
+- Ler a documentação local e confrontar os contratos com os manuais primários: BCM2836 local peripherals, Cortex-A53 MPCore, BCM2835 peripherals (incluindo errata), datasheets LAN9514/LAN7800, documentação de placa Raspberry Pi e handbook PureDarwin.
 - Mapear contratos do XNU/IOKit e diferenças por placa.
+- Não confundir fontes presentes com fontes compiladas, KEXTs instalados, KEXTs na KC, dispositivos matched ou hardware validado.
 - Saída: este roteiro e uma lista de pendências rastreável.
 
 ### 1 — Build reprodutível e boot chain (build de imagem aprovado; hardware pendente)
@@ -81,6 +86,10 @@ Pi 2 v1.0/v1.1 (BCM2836/ARMv7), outras placas e outros SoCs não fazem parte des
 - Boot completo independente em Pi 2 v1.2, Pi 3B e Pi 3B+.
 - Testar SD, USB, Ethernet, Wi-Fi/Bluetooth presentes, áudio, framebuffer e GPU conforme cada placa.
 - Só então fechar suporte e preparar release. Não fazer merge em `master` sem autorização.
+
+## Estado atual da implementação
+
+O estado por camada, inclusive o que existe apenas como fonte e o que entra na imagem, está discriminado em [auditoria integral](implementation-audit.md). A imagem atual continua sendo bootstrap; não marcar fases de USB, rede, rádio, áudio, V3D, AppKit ou aceitação física como concluídas.
 
 ## Evidências atuais
 
