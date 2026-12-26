@@ -2562,6 +2562,16 @@ BCM2837DWC2::startUSBHostController(void)
 		controller->release();
 		return;
 	}
+	// The pinned PureDarwin IOUSBController base does not invoke the legacy
+	// Apple UIMInitialize hook; initialize the DWC2 workloop explicitly.
+	IOReturn uimStatus = controller->UIMInitialize(this);
+	if (uimStatus != kIOReturnSuccess) {
+		IOLog("BCM2837DWC2: IOUSBController UIM initialization failed (0x%x)\n", uimStatus);
+		controller->stop(this);
+		controller->detach(this);
+		controller->release();
+		return;
+	}
 
 	fUSBController = controller;
 
