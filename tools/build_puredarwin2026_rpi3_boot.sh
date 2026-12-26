@@ -335,6 +335,7 @@ required_targets = (
     "PDArmPlatformExpert", "IOStorageFamily", "IONetworkingFamily.kext",
     "IOHIDFamily.kext", "ext4.kext", "Ext4FileSystemDriver.kext",
     "IOGraphicsFamily.kext", "IOGOPFramebuffer.kext", "IOUSBFamily",
+    "BCM2837DWC2",
 )
 for required in required_targets:
     if f'"{required}"' not in kexts:
@@ -344,13 +345,15 @@ install_start = arm64.index("    installKextNames = [", start)
 install_end = arm64.index("    ];", install_start)
 install_names = arm64[install_start:install_end]
 for required in (
-    "PDArmPlatformExpert.kext", "IOStorageFamily.kext",
+    "PDArmPlatformExpert.kext", "BCM2837DWC2.kext", "IOStorageFamily.kext",
     "IONetworkingFamily.kext", "IOHIDFamily.kext",
     "ext4.kext", "Ext4FileSystemDriver.kext",
     "IOGraphicsFamily.kext", "IOGOPFramebuffer.kext",
 ):
     if f'"{required}"' not in install_names:
         raise SystemExit(f"required Pi KEXT install name missing from image composition: {required}")
+if 'extraCmakeFlags = [ "-DPD_ENABLE_BCM2837=ON" ];' not in kexts:
+    raise SystemExit("Pi KEXT build does not enable the BCM2837-only USB target")
 if "kernel = kernelArm64Bcm2837Build;" not in arm64:
     raise SystemExit("Pi base system does not carry the BCM2837 RELEASE kernel")
 export_start = arm64.rfind("in" + chr(10) + "{")
@@ -427,12 +430,13 @@ grep -Fq 'BCM2837ArmIO.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error:
 grep -Fq 'BCM2837Mailbox.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837Mailbox.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDHCI.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDHCI.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDIODevice.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDIODevice.cpp" >&2; exit 1; }
-for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBHostController.cpp SMSC9514USBTransport.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
-    grep -Fq "$usb_source" "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing Raspberry Pi USB/Ethernet source $usb_source" >&2; exit 1; }
-done
 grep -Fq 'IOStorageFamily/include' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing IOStorageFamily headers" >&2; exit 1; }
-grep -Fq 'IOUSBFamily/include' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing IOUSBFamily headers" >&2; exit 1; }
-grep -Fq 'IONetworkingFamily/shim-include' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing IONetworkingFamily header shim" >&2; exit 1; }
+for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBHostController.cpp SMSC9514USBTransport.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
+    grep -Fq "$usb_source" "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: dedicated BCM2837DWC2 KEXT missing source $usb_source" >&2; exit 1; }
+done
+grep -Fq 'IOUSBFamilyHeaders' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT must consume IOUSBFamily headers" >&2; exit 1; }
+grep -Fq 'IONetworkingFamily/shim-include' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT missing IONetworkingFamily headers" >&2; exit 1; }
+grep -Fq 'add_dependencies(BCM2837DWC2 IOUSBFamily IONetworkingFamily.kext PDArmPlatformExpert)' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT dependency order is incomplete" >&2; exit 1; }
 grep -Fq 'BCM2837LocalIntc' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837LocalIntc personality" >&2; exit 1; }
 grep -Fq 'BCM2837InterruptController' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837InterruptController personality" >&2; exit 1; }
 grep -Fq 'BCM2837ArmIO' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837ArmIO personalities" >&2; exit 1; }
@@ -443,11 +447,13 @@ if grep -Fq '<string>soc</string>' "$BCM_PLATFORM_DIR/Info.plist"; then
 fi
 grep -Fq 'BCM2837SDHCI' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837SDHCI personality" >&2; exit 1; }
 grep -Fq 'com.apple.iokit.IOStorageFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IOStorageFamily dependency" >&2; exit 1; }
-grep -Fq 'org.puredarwin.iokit.IOUSBFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IOUSBFamily dependency" >&2; exit 1; }
-grep -Fq 'com.apple.iokit.IONetworkingFamily' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing IONetworkingFamily dependency" >&2; exit 1; }
-grep -Fq '<string>BCM2837DWC2</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837 DWC2 personality" >&2; exit 1; }
-grep -Fq '<string>LAN7800USBDriver</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing Pi 3B+ LAN7800 USB personality" >&2; exit 1; }
-grep -Fq '<integer>30720</integer>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist LAN7800 product match must be USB 0424:7800" >&2; exit 1; }
+grep -Fq '<string>org.puredarwin.kext.BCM2837DWC2</string>' "$BCM_USB_DIR/Info.plist" || { echo "error: DWC2 KEXT bundle identifier is missing" >&2; exit 1; }
+grep -Fq 'org.puredarwin.iokit.IOUSBFamily' "$BCM_USB_DIR/Info.plist" || { echo "error: DWC2 KEXT missing IOUSBFamily dependency" >&2; exit 1; }
+grep -Fq 'com.apple.iokit.IONetworkingFamily' "$BCM_USB_DIR/Info.plist" || { echo "error: DWC2 KEXT missing IONetworkingFamily dependency" >&2; exit 1; }
+grep -Fq 'org.puredarwin.kext.PDArmPlatformExpert' "$BCM_USB_DIR/Info.plist" || { echo "error: DWC2 KEXT missing platform mailbox provider dependency" >&2; exit 1; }
+grep -Fq '<string>BCM2837DWC2</string>' "$BCM_USB_DIR/Info.plist" || { echo "error: DWC2 KEXT personality is missing" >&2; exit 1; }
+grep -Fq '<string>LAN7800USBDriver</string>' "$BCM_USB_DIR/Info.plist" || { echo "error: DWC2 KEXT missing Pi 3B+ LAN7800 personality" >&2; exit 1; }
+grep -Fq '<integer>30720</integer>' "$BCM_USB_DIR/Info.plist" || { echo "error: LAN7800 product match must be USB 0424:7800" >&2; exit 1; }
 grep -Fq 'uint32_t appleHub = 0;' "$ROOT/iokit/BCM2837DWC2/BCM2837DWC2.cpp" || { echo "error: DWC2 must default to its implemented enumerator until AppleUSBHub is shipped" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,2-model-b-rev2</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 2 Model B v1.2" >&2; exit 1; }
 grep -Fq '<string>raspberrypi,3-model-b</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist does not match Raspberry Pi 3 Model B" >&2; exit 1; }
@@ -876,12 +882,12 @@ Nix output with Raspberry Pi firmware and ARM64 U-Boot. The FAT boot partition i
 
 ### Scope and limitations
 This is a boot-chain/bootstrap artifact, not the completed repository-
-integrated system. The build stages the BCM2837 platform bus, QA7/ARMCTRL, mailbox, Arasan SDHCI,
-DWC2 host/UIM, LAN9514 and LAN7800 Ethernet sources in PureDarwin's
-PDArmPlatformExpert bundle, with IOUSBFamily and IONetworkingFamily
-dependencies. SDIO, Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D remain outside
-this build. USB and Ethernet are not claimed as hardware-validated. CI does
-not test physical-board boot.
+integrated system. The build stages the BCM2837 platform bus, QA7/ARMCTRL, mailbox and Arasan
+SDHCI in PDArmPlatformExpert. DWC2/UIM, LAN9514 and LAN7800 are built as a
+separate BCM2837DWC2 KEXT with explicit IOUSBFamily, IONetworkingFamily and
+platform-expert dependencies. SDIO, Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D
+remain outside this build. USB and Ethernet are not hardware-validated; CI
+does not test physical-board boot.
 
 Source revisions:
 - PureDarwin: $PD_SOURCE_REVISION
