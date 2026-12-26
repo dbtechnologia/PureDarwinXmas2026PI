@@ -8,18 +8,18 @@ A ordem correta é integrar os providers de hardware primeiro, depois seus consu
 
 ## Escopo de produto e matriz de revisões
 
-O pedido de suporte a “Raspberry Pi 2” precisa ser interpretado por revisão de placa, não como um único alvo de CPU. A documentação oficial da Raspberry Pi confirma três gerações de SoC no Model B: BCM2836/Cortex-A7 ARMv7 nas primeiras placas, BCM2837/Cortex-A53 ARM64 na revisão 1.2 e BCM2837B0/Cortex-A53 ARM64 na revisão 1.3. O Pi 3B também existe em lotes BCM2837 e BCM2837B0; o Pi 3B+ usa BCM2837B0.
+O pedido de suporte a “Raspberry Pi 2” precisa ser interpretado por revisão de placa, não como um único alvo de CPU. A documentação oficial da Raspberry Pi confirma três gerações de SoC no Model B: BCM2836/Cortex-A7 ARMv7 na revisão 1.1, BCM2837A1/Cortex-A53 ARM64 na revisão 1.2 e BCM2837B0/Cortex-A53 ARM64 na revisão 1.3. O Pi 3B também existe em lotes BCM2837 e BCM2837B0; o Pi 3B+ usa BCM2837B0.
 
 | Modelo/revisão | SoC/CPU | USB/Ethernet cabeada | Rádio onboard | Estado deste branch |
 |---|---|---|---|---|
 | Pi 2 Model B v1.1 | BCM2836 / Cortex-A7 / ARMv7 | DWC2 + LAN9514 | Não | Fora do kernel ARM64 atual; requer kernel/build ARMv7 dedicado |
 | Pi 2 Model B v1.2 | BCM2837A1 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | Não | Alvo ARM64 declarado; hardware não validado |
-| Pi 2 Model B v1.3 | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | Não | Usa o DTB Pi 2B; clock/thermal e hardware ainda precisam de teste |
+| Pi 2 Model B v1.3 | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | Não | Usa o DTB bcm2710-rpi-2-b; clock/thermal e hardware ainda precisam de teste |
 | Pi 3 Model B (lotes iniciais) | BCM2837 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | CYW43438 / BCM43430A1 | Alvo ARM64; hardware não validado |
 | Pi 3 Model B (lotes posteriores) | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | CYW43438 / BCM43430A1 | Validar FDT, clock e matching por revisão |
 | Pi 3 Model B+ | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN7515/LAN7800 | CYW43455 / BCM4345C0 | Alvo ARM64; hardware não validado |
 
-Para entregar “Pi 2” ARM64, o produto cobre v1.2 (BCM2837A1) e v1.3 (BCM2837B0). A v1.1 (BCM2836/ARMv7) continua exigindo uma trilha ARMv7 separada. Não se deve tentar inicializar BCM2836 com o kernel ARM64 atual. O caminho ARM64 permanece compartilhado entre BCM2837 e BCM2837B0; o FDT e os identificadores de placa/revisão escolhem as diferenças. Não inferir rádio, clock, GPIO ou LAN somente pelo nome do SoC.
+Para entregar “Pi 2” ARM64, o produto cobre v1.2 (BCM2837A1) e v1.3 (BCM2837B0). Ambas as revisões usam o DTB bcm2710-rpi-2-b, cuja compatibilidade de placa inclui raspberrypi,2-model-b-rev2. A v1.1 (BCM2836/ARMv7) continua exigindo uma trilha ARMv7 separada. Não se deve tentar inicializar BCM2836 com o kernel ARM64 atual. O caminho ARM64 permanece compartilhado entre BCM2837 e BCM2837B0; o FDT e os identificadores de placa/revisão escolhem as diferenças. Não inferir rádio, clock, GPIO ou LAN somente pelo nome do SoC.
 
 ## Estado por camada
 
