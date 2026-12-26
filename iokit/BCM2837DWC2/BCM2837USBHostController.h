@@ -311,6 +311,18 @@ public:
 	 * itself: this just forwards to super::start().
 	 */
 	virtual bool	start(IOService *provider) override;
+	virtual void	stop(IOService *provider) override;
+
+	// PureDarwin's pinned IOUSBController uses the synchronous UIM contract.
+	IOReturn	UIMOpenPipe(USBDeviceAddress address, UInt8 speed, Endpoint *endpoint) override;
+	IOReturn	UIMClosePipe(USBDeviceAddress address, Endpoint *endpoint) override;
+	IOReturn	UIMAbortPipe(USBDeviceAddress address, Endpoint *endpoint) override;
+	IOReturn	UIMClearPipeStall(USBDeviceAddress address, Endpoint *endpoint) override;
+	IOReturn	UIMDeviceRequest(IOUSBDevRequest *request, USBDeviceAddress address) override;
+	IOReturn	UIMReadWrite(IOMemoryDescriptor *buffer, USBDeviceAddress address,
+			Endpoint *endpoint, bool isWrite) override;
+	IOReturn	UIMReadWrite(IOMemoryDescriptor *buffer, USBDeviceAddress address,
+			Endpoint *endpoint, bool isWrite, IOByteCount *actualLength) override;
 
 	/*
 	 * Publish a real IOUSBDevice nub for one device BCM2837DWC2 already
@@ -352,96 +364,96 @@ public:
 	void		RootPortReconnected(void);
 
 	// ---------------- UIM: initialisation ----------------
-	virtual IOReturn	UIMInitialize(IOService *provider) override;
-	virtual IOReturn	UIMFinalize(void) override;
+	virtual IOReturn	UIMInitialize(IOService *provider);
+	virtual IOReturn	UIMFinalize(void);
 
 	// ---------------- UIM: endpoint management ----------------
 	virtual IOReturn	UIMCreateControlEndpoint(UInt8 functionNumber, UInt8 endpointNumber,
-			    UInt16 maxPacketSize, UInt8 speed) override;
+			    UInt16 maxPacketSize, UInt8 speed);
 	virtual IOReturn	UIMCreateControlEndpoint(UInt8 functionNumber, UInt8 endpointNumber,
 			    UInt16 maxPacketSize, UInt8 speed,
 			    USBDeviceAddress highSpeedHub, int highSpeedPort) override;
 
 	virtual IOReturn	UIMCreateBulkEndpoint(UInt8 functionNumber, UInt8 endpointNumber,
-			    UInt8 direction, UInt8 speed, UInt8 maxPacketSize) override;
+			    UInt8 direction, UInt8 speed, UInt8 maxPacketSize);
 	virtual IOReturn	UIMCreateBulkEndpoint(UInt8 functionNumber, UInt8 endpointNumber,
 			    UInt8 direction, UInt8 speed, UInt16 maxPacketSize,
 			    USBDeviceAddress highSpeedHub, int highSpeedPort) override;
 
 	virtual IOReturn	UIMCreateInterruptEndpoint(short functionAddress, short endpointNumber,
-			    UInt8 direction, short speed, UInt16 maxPacketSize, short pollingRate) override;
+			    UInt8 direction, short speed, UInt16 maxPacketSize, short pollingRate);
 	virtual IOReturn	UIMCreateInterruptEndpoint(short functionAddress, short endpointNumber,
 			    UInt8 direction, short speed, UInt16 maxPacketSize, short pollingRate,
 			    USBDeviceAddress highSpeedHub, int highSpeedPort) override;
 
 	virtual IOReturn	UIMCreateIsochEndpoint(short functionAddress, short endpointNumber,
-			    UInt32 maxPacketSize, UInt8 direction) override;
+			    UInt32 maxPacketSize, UInt8 direction);
 	virtual IOReturn	UIMCreateIsochEndpoint(short functionAddress, short endpointNumber,
 			    UInt32 maxPacketSize, UInt8 direction,
 			    USBDeviceAddress highSpeedHub, int highSpeedPort) override;
 
 	virtual IOReturn	UIMAbortEndpoint(short functionNumber, short endpointNumber,
-			    short direction) override;
+			    short direction);
 	virtual IOReturn	UIMDeleteEndpoint(short functionNumber, short endpointNumber,
-			    short direction) override;
+			    short direction);
 	virtual IOReturn	UIMClearEndpointStall(short functionNumber, short endpointNumber,
-			    short direction) override;
+			    short direction);
 
-	// ---------------- UIM: transfers ----------------
-	// The IOUSBCommand* forms are what IOUSBController's transaction layer
-	// actually calls; the IOUSBCompletion forms are the older API the family
-	// still declares pure and therefore still has to be defined.
+	// ---------------- Legacy Apple UIM helpers ----------------
+	// The pinned PureDarwin IOUSBController calls UIMDeviceRequest/UIMReadWrite
+	// synchronously. These older Apple asynchronous entry points are retained
+	// as internal queue helpers, but are not overrides of the pinned API.
 	virtual IOReturn	UIMCreateControlTransfer(short functionNumber, short endpointNumber,
 			    IOUSBCompletion completion, void *CBP, bool bufferRounding,
-			    UInt32 bufferSize, short direction) override;
+			    UInt32 bufferSize, short direction);
 	virtual IOReturn	UIMCreateControlTransfer(short functionNumber, short endpointNumber,
 			    IOUSBCompletion completion, IOMemoryDescriptor *CBP, bool bufferRounding,
-			    UInt32 bufferSize, short direction) override;
+			    UInt32 bufferSize, short direction);
 	virtual IOReturn	UIMCreateControlTransfer(short functionNumber, short endpointNumber,
 			    IOUSBCommand *command, void *CBP, bool bufferRounding,
-			    UInt32 bufferSize, short direction) override;
+			    UInt32 bufferSize, short direction);
 	virtual IOReturn	UIMCreateControlTransfer(short functionNumber, short endpointNumber,
 			    IOUSBCommand *command, IOMemoryDescriptor *CBP, bool bufferRounding,
-			    UInt32 bufferSize, short direction) override;
+			    UInt32 bufferSize, short direction);
 
 	virtual IOReturn	UIMCreateBulkTransfer(short functionNumber, short endpointNumber,
 			    IOUSBCompletion completion, IOMemoryDescriptor *CBP, bool bufferRounding,
-			    UInt32 bufferSize, short direction) override;
-	virtual IOReturn	UIMCreateBulkTransfer(IOUSBCommand *command) override;
+			    UInt32 bufferSize, short direction);
+	virtual IOReturn	UIMCreateBulkTransfer(IOUSBCommand *command);
 
 	virtual IOReturn	UIMCreateInterruptTransfer(short functionNumber, short endpointNumber,
 			    IOUSBCompletion completion, IOMemoryDescriptor *CBP, bool bufferRounding,
-			    UInt32 bufferSize, short direction) override;
-	virtual IOReturn	UIMCreateInterruptTransfer(IOUSBCommand *command) override;
+			    UInt32 bufferSize, short direction);
+	virtual IOReturn	UIMCreateInterruptTransfer(IOUSBCommand *command);
 
 	virtual IOReturn	UIMCreateIsochTransfer(short functionAddress, short endpointNumber,
 			    IOUSBIsocCompletion completion, UInt8 direction, UInt64 frameStart,
 			    IOMemoryDescriptor *pBuffer, UInt32 frameCount,
-			    IOUSBIsocFrame *pFrames) override;
+			    IOUSBIsocFrame *pFrames);
 
 	// ---------------- UIM: bus/frame ----------------
-	virtual UInt32		GetBandwidthAvailable(void) override;
-	virtual UInt64		GetFrameNumber(void) override;
-	virtual UInt32		GetFrameNumber32(void) override;
-	virtual void		PollInterrupts(IOUSBCompletionAction safeAction = 0) override;
+	virtual UInt32		GetBandwidthAvailable(void);
+	virtual UInt64		GetFrameNumber(void);
+	virtual UInt32		GetFrameNumber32(void);
+	virtual void		PollInterrupts(IOUSBCompletionAction safeAction = 0);
 
 	// ---------------- UIM: root hub simulation ----------------
-	virtual void		UIMRootHubStatusChange(void) override;
-	virtual void		UIMRootHubStatusChange(bool abort) override;
+	virtual void		UIMRootHubStatusChange(void);
+	virtual void		UIMRootHubStatusChange(bool abort);
 
-	virtual IOReturn	GetRootHubDeviceDescriptor(IOUSBDeviceDescriptor *desc) override;
-	virtual IOReturn	GetRootHubDescriptor(IOUSBHubDescriptor *desc) override;
-	virtual IOReturn	SetRootHubDescriptor(OSData *buffer) override;
-	virtual IOReturn	GetRootHubConfDescriptor(OSData *desc) override;
-	virtual IOReturn	GetRootHubStringDescriptor(UInt8 index, OSData *desc) override;
-	virtual IOReturn	GetRootHubStatus(IOUSBHubStatus *status) override;
-	virtual IOReturn	SetRootHubFeature(UInt16 wValue) override;
-	virtual IOReturn	ClearRootHubFeature(UInt16 wValue) override;
-	virtual IOReturn	GetRootHubPortStatus(IOUSBHubPortStatus *status, UInt16 port) override;
-	virtual IOReturn	SetRootHubPortFeature(UInt16 wValue, UInt16 port) override;
-	virtual IOReturn	ClearRootHubPortFeature(UInt16 wValue, UInt16 port) override;
-	virtual IOReturn	GetRootHubPortState(UInt8 *state, UInt16 port) override;
-	virtual IOReturn	SetHubAddress(UInt16 wValue) override;
+	virtual IOReturn	GetRootHubDeviceDescriptor(IOUSBDeviceDescriptor *desc);
+	virtual IOReturn	GetRootHubDescriptor(IOUSBHubDescriptor *desc);
+	virtual IOReturn	SetRootHubDescriptor(OSData *buffer);
+	virtual IOReturn	GetRootHubConfDescriptor(OSData *desc);
+	virtual IOReturn	GetRootHubStringDescriptor(UInt8 index, OSData *desc);
+	virtual IOReturn	GetRootHubStatus(IOUSBHubStatus *status);
+	virtual IOReturn	SetRootHubFeature(UInt16 wValue);
+	virtual IOReturn	ClearRootHubFeature(UInt16 wValue);
+	virtual IOReturn	GetRootHubPortStatus(IOUSBHubPortStatus *status, UInt16 port);
+	virtual IOReturn	SetRootHubPortFeature(UInt16 wValue, UInt16 port);
+	virtual IOReturn	ClearRootHubPortFeature(UInt16 wValue, UInt16 port);
+	virtual IOReturn	GetRootHubPortState(UInt8 *state, UInt16 port);
+	virtual IOReturn	SetHubAddress(UInt16 wValue);
 
 private:
 	BCM2837DWC2         *fDWC2;
@@ -473,6 +485,8 @@ private:
 	static void		reenumTestFired(thread_call_param_t owner, thread_call_param_t);
 	static IOReturn		purgeAddressGated(OSObject *owner, void *arg0, void *, void *, void *);
 	static IOReturn		purgeAllGated(OSObject *owner, void *, void *, void *, void *);
+	static IOReturn	enqueueSyncTransferGated(OSObject *owner, void *arg0, void *, void *, void *);
+	static IOReturn	endpointActionGated(OSObject *owner, void *arg0, void *, void *, void *);
 
 	// Poked by BCM2837DWC2::interruptOccurred() when a parked channel halts.
 	// Runs asyncEventFired() on this controller's workloop.
