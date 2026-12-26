@@ -24,13 +24,13 @@ O código ainda tem caminhos especiais de Ethernet: `SMSC9514Ethernet` é inicia
 - LAN7800 é associado por VID/PID USB `0424:7800` a `LAN7800USBDriver`, usando `SMSC9514FamilyTransport` sobre os pipes do IOUSBFamily.
 - `AppleUSBHub` não está no conjunto atual. O padrão agora mantém a enumeração interna do DWC2 ativa; ela percorre os hubs onboard e publica os dispositivos downstream elegíveis, sem entregar os hubs a um segundo enumerador.
 - A ponte selecionada para o build usa a API síncrona do PureDarwin fixado. Ela não anuncia uma UIM Apple assíncrona nem isochronous; a integração de transferências em fila, cancelamento concorrente e aproveitamento do mecanismo parked-IN ainda exige desenho/testes específicos sem contrariar o contrato da release.
-- A nova integração ainda precisa passar pela compilação CI e pelos testes físicos. A presença no CMake/personality não prova que o driver inicia ou que a rede funciona em placa real.
+- A execução GitHub Actions PR #735, no commit `79d1c860797cfaa378de1061a4f40b6b39b17941`, concluiu com sucesso a construção da imagem bootstrap PureDarwin BCM2837 e publicou o artefato de 1.208.174.135 bytes. A composição Nix inclui o target dedicado e a Kernel Collection BCM2837; portanto, o gate de build está aprovado. Isso não prova boot físico, matching IOKit, transferência USB, HID nem link Ethernet.
 - O teste QEMU com `usb-net` genérico não é teste do LAN9514 nem do LAN7800 físico.
 
 ## Implementação necessária
 
-1. Validar a integração do KEXT separado BCM2837DWC2 contra a reconstrução síncrona IOUSBController do commit PureDarwin pinado; não tratar IOUSBControllerV2 histórico como contrato de UIM desta imagem e não introduzir dependências de alto nível no platform expert.
-2. Confirmar no artefato compilado as dependências explícitas para IOUSBFamily, IONetworkingFamily e PDArmPlatformExpert e o ownership do host DWC2, UIM e drivers Ethernet.
+1. Executar validação em placa do KEXT separado BCM2837DWC2 já compilado pelo CI, contra a reconstrução síncrona IOUSBController do commit PureDarwin pinado; não tratar IOUSBControllerV2 histórico como contrato de UIM desta imagem e não introduzir dependências de alto nível no platform expert.
+2. Inspecionar o artefato e confirmar em execução as dependências explícitas para IOUSBFamily, IONetworkingFamily e PDArmPlatformExpert e o ownership do host DWC2, UIM e drivers Ethernet.
 3. Validar a personality FDT do nó DWC2 e confirmar `reg`, IRQ, clocks, DMA e limites físicos em cada DTB de placa.
 4. Integrar root port, hub interno e enumeração com um único dono de endereços USB. Publicar devices/interfaces via IOKit sem duplicar enumeração.
 5. Fechar control, bulk, interrupt, split transactions, endpoints, ZLP, NAK/NYET, STALL, timeout, reset e recovery na API síncrona efetivamente usada. Separar explicitamente a futura fila assíncrona/parked-IN: ela não pode ser declarada integrada apenas porque o engine DWC2 já possui primitivas async. Cancelamento deve corresponder às garantias reais do contrato síncrono e do ciclo de vida IOKit. Isochronous só deve ser anunciado se estiver realmente implementado e testado.
