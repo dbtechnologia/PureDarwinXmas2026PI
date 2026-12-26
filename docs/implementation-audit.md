@@ -72,8 +72,8 @@ Legenda:
 **Fonte local, fora do produto:** `BCM2837DWC2`, enumeração USB, `BCM2837USBHostController : IOUSBControllerV2`, transporte SMSC, controladores e testes existem. O build atual não copia esses arquivos ao checkout PureDarwin nem cria um bundle BCM2837 para eles.
 
 **Falta:**
-- Integrar DWC2 como driver IOKit com personality FDT, MMIO, IRQ, DMA, dependências e bundle identificável.
-- Integrar o UIM `IOUSBControllerV2` ao IOUSBFamily oficial; manter uma única autoridade de enumeração e ownership dos endereços.
+- Integrar DWC2 como driver IOKit com personality FDT, MMIO, IRQ, DMA, dependências e bundle identificável. As pastas atuais `iokit/BCM2837DWC2`, `iokit/SMSC9514Ethernet` e `iokit/LAN7800Ethernet` ainda não têm `CMakeLists.txt` nem `Info.plist`; portanto os fontes não constituem bundles instaláveis nem têm personalities IOKit que permitam matching automático.
+- Integrar o UIM `IOUSBControllerV2` ao IOUSBFamily oficial; manter uma única autoridade de enumeração e ownership dos endereços. A coexistência do enumerador privado `BCM2837DWC2` com o UIM e os drivers `IOUSBDevice` precisa ser consolidada: hoje há caminho manual de transporte LAN9514 e caminho planejado IOUSBFamily, e não se pode permitir dupla enumeração/ownership do mesmo dispositivo.
 - Fechar reset do core/PHY, FIFO, root port, velocidade, hub interno, TT/split transactions, endpoints, toggles, NAK/NYET/STALL, ZLP, timeouts e recuperação.
 - Fechar canais DMA/transfer engine, async IN, concorrência RX/TX, cancelamento, timeout, hot-plug, unplug e teardown.
 - Publicar devices/interfaces por nubs normais para que personalities oficiais de USB HID e composite possam fazer matching.
@@ -86,8 +86,9 @@ Legenda:
 
 **Falta:**
 - LAN9514 (Pi 2 v1.2/Pi 3B): integrar o transporte e driver, MAC por mailbox/OTP conforme o board, reset, PHY, MDIO, autonegociação, duplex, RX/TX, filtros, estatísticas e recuperação.
-- LAN7515/LAN7800 (Pi 3B+): integrar a função USB 0424:7800, seu transporte, OTP/EEPROM/MAC, PHY gigabit, flow control e estados de link.
-- Corrigir arquitetura de matching para que o driver correto seja selecionado pelo VID/PID/interface, sem tentar iniciar LAN9514 em LAN7800 ou vice-versa.
+- LAN7515 (Pi 3B+): é o combo hub USB 2.0 + controlador Ethernet da família LAN78xx; a função Ethernet é exposta como USB VID:PID 0424:7800, e o driver LAN78xx/LAN7800 é a base de protocolo apropriada. Integrar matching para esse VID:PID, transporte, OTP/EEPROM/MAC, PHY gigabit, flow control e estados de link. O barramento da placa continua USB 2.0 High-Speed, não SuperSpeed.
+- Corrigir arquitetura de matching para que o driver correto seja selecionado pelo VID/PID/interface: LAN9514 usa 0424:9514 e LAN7515 apresenta Ethernet 0424:7800, sem tentar iniciar um driver no dispositivo errado.
+- Criar CMakeLists, Info.plist/personality, bundle ID, dependências e instalação para os dois drivers Ethernet; hoje os diretórios têm apenas fontes/headers e não são incluídos em qualquer bundle do produto.
 - Integrar IONetworkingFamily, IONetworkStack, interface BSD, ifconfig, configd, DHCP, DNS e sshd.
 - Testar tráfego bidirecional, MTU, checksum, multicast, carga prolongada, perda de link, recovery e boot sem cabo.
 
