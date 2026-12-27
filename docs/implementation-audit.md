@@ -242,3 +242,26 @@ Os PDFs abaixo foram abertos e as seções pertinentes identificadas; a matriz d
 ## Regra de conclusão
 
 Um recurso só muda para concluído quando: (1) código integrado ao build, (2) bundle/personality/dependências presentes, (3) teste automatizado adequado aprovado, e (4) teste físico no hardware correspondente aprovado. O resultado da CI bootstrap atual não cumpre os quatro critérios para o sistema completo.
+
+
+## Diagnóstico físico Pi 3B+ — MCFG, memória e handoff EFI (27-12-2026)
+
+### Evidência da captura
+
+A captura física termina após `MCFG: not found in ACPI`. A mensagem foi localizada no código upstream pinado de `PureDarwin/xnu-loader/src/boot.c`, dentro de `boot_build_args()`. A busca por MCFG preenche apenas os campos PCI legacy (`pciConfigSpaceBaseAddress`, `pciConfigSpaceStartBusNumber`, `pciConfigSpaceEndBusNumber`) quando a tabela existe. A ausência de MCFG não é fatal nesse caminho e o código prossegue para a construção dos argumentos ARM64, reserva do mapa de memória, `ExitBootServices` e salto para XNU. Raspberry Pi 3B+ não deve receber uma tabela MCFG fictícia: seus periféricos integrados são descritos pelo FDT e não dependem de PCI ECAM.
+
+A mensagem final na fotografia não identifica a instrução que parou. Não atribuir o travamento a MCFG, PDACPIPlatform ou ao kernel sem um marcador posterior. O próximo artefato de diagnóstico inclui marcadores seriais nos limites de `boot_fill_video`, sondagem GOP ARM64, construção dos boot args ARM64, reserva do mapa EFI, retorno de `ExitBootServices` e imediatamente antes do salto (com endereços de boot_args, entry e stack). A última mensagem visível permitirá separar falha no loader, GOP/EFI, saída dos serviços EFI ou handoff para XNU.
+
+### Memória ARM e GPU
+
+O valor de `DT: DRAM extent ... size=0x38000000` corresponde a 896 MiB. Em uma placa Pi 3B+ com 1 GiB, esse valor é coerente com `gpu_mem=128` (128 MiB reservados ao VideoCore). Não é evidência isolada de truncamento de memória pelo XNU. O valor anterior `0x30000000` equivale a 768 MiB e deve ser associado ao `config.txt`/carveout efetivamente utilizado naquela imagem. Não alterar o mapa de memória ou o carveout até validar FDT, EFI memory map, framebuffer e VideoCore em conjunto.
+
+### Correlação ACPI versus FDT
+
+A plataforma BCM2837 deve selecionar seu PlatformExpert ARM/FDT e seus controladores QA7/ARMCTRL/GIC conforme a revisão do SoC. O log `MCFG: not found in ACPI` é gerado no loader antes do handoff e não demonstra que o `PDACPIPlatformExpert` tenha sido carregado. A exclusão do bundle ACPI x86 da imagem só deve ocorrer se a closure/Kernel Collection confirmar sua inclusão indevida; não mascarar a mensagem do loader nem adicionar dependência ACPI ao Raspberry.
+
+### Critério para o próximo teste físico
+
+Gravar a imagem produzida a partir do commit com marcadores e capturar a UART a 115200 8-N-1 desde o início. Registrar a última linha `BCM2837 stage:` e os três valores `BCM2837 handoff`. Se houver `ExitBootServices complete` e os três valores de handoff, mas não houver log de XNU, investigar endereço de entry, stack, EL, MMU/cache e contrato de boot ARM64. Se o marcador de GOP não aparecer, investigar GOP/protocolos de vídeo. Se o último marcador for anterior a `ExitBootServices`, investigar a invalidação do EFI memory map e o retry com a map key atualizada.
+
+Nenhuma conclusão de boot completo é permitida sem o teste físico após essa instrumentação. Nenhum arquivo funcional foi removido como parte deste diagnóstico.
