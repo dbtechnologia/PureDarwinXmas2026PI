@@ -434,7 +434,7 @@ jobs:
           grep -Fq 'baseSystem = splitBaseSystemArm64Bcm2837Minimal;' patches/puredarwin-bcm2837-nix-image.patch
           grep -Fq 'xnuLoaderArm64Bcm2837 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64 ' patches/puredarwin-bcm2837-nix-image.patch
           grep -Fq '+        xnuLoader = xnuLoaderArm64Bcm2837;' patches/puredarwin-bcm2837-nix-image.patch
-          grep -Fq 'Pi image does not use the BCM2837-specific ARM64 xnu-loader derivation' tools/build_puredarwin2026_rpi3_boot.sh
+          grep -Fq 'Pi image is not using the BCM2837-specific EFI loader' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'nix build -L --fallback' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq '"BCM2837DWC2"' patches/puredarwin-bcm2837-nix-image.patch
           grep -Fq '"BCM2837DWC2.kext"' patches/puredarwin-bcm2837-nix-image.patch
