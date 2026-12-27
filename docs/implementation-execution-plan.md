@@ -166,7 +166,11 @@ Cada componente deve ter os seguintes campos no relatório:
 - log/artefato SHA e link;
 - limitações conhecidas.
 
-## 4. Estado inicial desta rodada
+## 4. Acompanhamento de integração QEMU
+
+A integração do harness de boot QEMU para o artefato atual está rastreada em [issue #3](https://github.com/dbtechnologia/xnu-iokit-pi3/issues/3). A issue só pode ser fechada depois de executar o artefato exato, com versão/máquina pinadas, logs e critérios de boot/root/userland aprovados.
+
+## 5. Estado inicial desta rodada
 
 - O build #784 aprovou geração da imagem bootstrap; não é validação VM nem física.
 - A captura física do Pi 3B+ termina após MCFG: not found in ACPI; isso não identifica a causa e não prova o handoff concluído.
