@@ -608,7 +608,18 @@ jobs:
                   raise SystemExit(f"referenced QEMU harness is missing: {path}")
           if "Não há atualmente um tools/boot_test.py genérico neste branch." not in plan:
               raise SystemExit("VM plan must disclose that no generic boot_test.py harness exists")
-          print("validated 12 implementation phases, VM limits, evidence matrix and existing harness references")
+          reuse = pathlib.Path("docs/bsd-reuse-matrix.md").read_text()
+          required_reuse = (
+              "fbsdkpi", "FreeBSD", "LAN9514", "LAN7800", "dwcotg",
+              "IOStorageFamily", "IOUSBFamily", "net80211", "LinuxKPI",
+              "BSD TCP/IP, VFS, sockets e POSIX",
+          )
+          missing_reuse = [item for item in required_reuse if item not in reuse]
+          if missing_reuse:
+              raise SystemExit("BSD/PureDarwin reuse matrix missing: " + ", ".join(missing_reuse))
+          if "bsd-reuse-matrix.md" not in plan:
+              raise SystemExit("execution plan must link the BSD/PureDarwin reuse matrix")
+          print("validated 12 implementation phases, VM limits, evidence matrix, harnesses and BSD reuse matrix")
           PY
 
   bcm2837-bootstrap-build:
