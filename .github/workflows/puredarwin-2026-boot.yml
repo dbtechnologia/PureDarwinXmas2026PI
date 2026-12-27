@@ -623,7 +623,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential curl file flex gcc-aarch64-linux-gnu \
+            bc bison build-essential curl device-tree-compiler file flex gcc-aarch64-linux-gnu \
             gdisk libgnutls28-dev mtools libncurses-dev libssl-dev python3-dev swig xz-utils
 
       - name: Install Nix
@@ -648,6 +648,9 @@ jobs:
             tail -n 300 puredarwin-build.log > puredarwin-build-failure-tail.log
           fi
           exit "$build_status"
+
+      - name: Validate firmware DTB board identity and declared RAM
+        run: bash tools/validate_rpi_firmware_dtbs.sh build/raspberrypi-firmware
 
       - name: Upload concise build failure diagnostics
         if: failure()
