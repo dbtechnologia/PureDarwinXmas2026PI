@@ -373,7 +373,7 @@ diff --git a/src/main.c b/src/main.c
 @@ -1174,11 +1174,13 @@
    status = boot_build_args(&b->ctx, b->cmdline, &b->load_result, &b->boot_state);
    if (EFI_ERROR(status)) {
-     log_error(L"failed to build boot_args: %r\\r\\n", status);
+     log_error(L"failed to build boot_args: %r\r\n", status);
      return status;
    }
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: legacy boot_args built");
@@ -384,11 +384,11 @@ diff --git a/src/main.c b/src/main.c
      return status;
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: arm64 boot_args built");
  #endif
-@@ -1218,7 +1220,8 @@
+@@ -1218,8 +1220,9 @@
    status = uefi_call_wrapper(b->ctx.bs->AllocatePages, 4,
        AllocateAddress, EfiLoaderData, MEMMAP_RESERVED_PAGES, &b->mm_fixed);
    if (EFI_ERROR(status)) {
-     log_error(L"reloc: failed to alloc mmap pages: %r\\r\\n", status);
+     log_error(L"reloc: failed to alloc mmap pages: %r\r\n", status);
      return status;
    }
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: memory-map relocation reserved");
@@ -397,13 +397,13 @@ diff --git a/src/main.c b/src/main.c
 @@ -1258,7 +1261,8 @@
    status = exit_boot_services_retry(&b->ctx, b->image, &b->boot_state);
    if (EFI_ERROR(status)) {
-     log_error(L"ExitBootServices failed: %r\\r\\n", status);
+     log_error(L"ExitBootServices failed: %r\r\n", status);
      return status;
    }
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: ExitBootServices complete");
  
    serial_mark((CONST CHAR8 *)"exit_boot_services returned");
-@@ -1387,5 +1391,8 @@
+@@ -1387,7 +1391,10 @@
  #else
    g_jump_args  = (UINT64)(UINTN)b->boot_state.args;
  #endif
