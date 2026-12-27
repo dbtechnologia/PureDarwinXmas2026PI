@@ -34,6 +34,17 @@ O artefato atual é experimental e usa `rpi_arm64_defconfig` com o control-DTB `
 5. **Periféricos:** USB DWC2, hubs, Ethernet, Wi-Fi/Bluetooth opcionais, PWM áudio, VCHIQ e V3D; selecionar pelo hardware detectado, não por suposições de que todas as placas têm os mesmos componentes.
 6. **Userland:** ABI Darwin 25, Mach/syscalls, dyld, libSystem, launchd e serviços precisam corresponder ao kernel e à raiz.
 
+## Reuso BSD/FreeBSD e fbsdkpi
+
+O BSD de XNU já fornece a personalidade UNIX, VFS, sockets, TCP/IP, routing e interfaces POSIX. PureDarwin ainda fornece IOStorageFamily, ext4/Ext4FileSystemDriver, IOUSBFamily, HID, IONetworkingFamily, IO80211Family e fbsdkpi. Esses subsistemas não devem ser tratados como implementações ausentes.
+
+A estratégia de drivers deve seguir `docs/bsd-reuse-matrix.md`:
+- FreeBSD/Linux drivers que tenham wrapper compatível entram via fbsdkpi (Ethernet/WLAN, USB interface, DRM platform device), sem duplicar o protocolo.
+- DWC2 host controller e SDHCI/SDIO BCM2837 precisam de provider IOKit para FDT/MMIO/IRQ/DMA; fbsdkpi USB de interface não substitui um host controller.
+- LAN9514 deve avaliar primeiro FreeBSD `smsc`; LAN7800 deve avaliar FreeBSD `smsc`/LinuxKPI `lan78xx` por IDs e cobertura antes de manter driver próprio.
+- Wi-Fi Cypress deve usar IO80211Family + net80211/LinuxKPI/fbsdkpi e o transporte SDIO/firmware específico; não criar stack WPA/802.11 paralela.
+- Reutilizar IOStorageFamily/ext4, IOUSB class drivers, HCI e userland existentes; o trabalho local é matching, dependências, bundle/KC, firmware e glue BCM2837.
+
 ## Regras de engenharia
 
 - Reutilizar os contratos genéricos já existentes em XNU/IOKit; adicionar somente o suporte BCM2837 necessário.
