@@ -351,22 +351,17 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
        import_prop(ctx, lv, pname, v, len);
        // an inherited interrupt-parent is written onto the device itself
        if (str_eq(pname, "interrupts") && !lv->own_irq_parent && lv->irq_parent &&
-
 diff --git a/src/boot.c b/src/boot.c
 --- a/src/boot.c
 +++ b/src/boot.c
-@@ -471,6 +471,8 @@
-     }
-   }
- 
+@@ -558,4 +558,6 @@
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: before legacy boot_fill_video");
    status = boot_fill_video(ctx, args);
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: after legacy boot_fill_video");
    if (EFI_ERROR(status)) {
      lowmem_free(ctx, &args_buf);
      return status;
-@@ -982,6 +984,7 @@
-   /* After CommandLine: the probe reads -v to pick text vs graphics mode. */
+@@ -1100,4 +1102,5 @@
    (VOID)arm64_boot_fill_video(ctx, args);
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: after arm64 GOP probe");
  
@@ -375,7 +370,8 @@ diff --git a/src/boot.c b/src/boot.c
 diff --git a/src/main.c b/src/main.c
 --- a/src/main.c
 +++ b/src/main.c
-@@ -507,6 +507,7 @@
+@@ -1174,11 +1174,13 @@
+   status = boot_build_args(&b->ctx, b->cmdline, &b->load_result, &b->boot_state);
    if (EFI_ERROR(status)) {
      log_error(L"failed to build boot_args: %r\\r\\n", status);
      return status;
@@ -383,16 +379,14 @@ diff --git a/src/main.c b/src/main.c
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: legacy boot_args built");
  
  #if defined(__aarch64__)
-   LowMemBuffer arm64_args_buf = {0};
-@@ -535,6 +536,7 @@
-     if (EFI_ERROR(status)) {
-       log_error(L"failed to build arm64 boot_args: %r\\r\\n", status);
-       return status;
-     }
-+    serial_mark((CONST CHAR8 *)"BCM2837 stage: arm64 boot_args built");
-     arm64_args->memSizeActual = arm64_physical_mem_size;
-   }
-@@ -574,6 +576,7 @@
+   status = build_arm64_boot_args(b);
+   if (EFI_ERROR(status))
+     return status;
++  serial_mark((CONST CHAR8 *)"BCM2837 stage: arm64 boot_args built");
+ #endif
+@@ -1218,7 +1220,8 @@
+   status = uefi_call_wrapper(b->ctx.bs->AllocatePages, 4,
+       AllocateAddress, EfiLoaderData, MEMMAP_RESERVED_PAGES, &b->mm_fixed);
    if (EFI_ERROR(status)) {
      log_error(L"reloc: failed to alloc mmap pages: %r\\r\\n", status);
      return status;
@@ -400,7 +394,8 @@ diff --git a/src/main.c b/src/main.c
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: memory-map relocation reserved");
  
  #ifdef VERBOSE_BOOT
-@@ -623,6 +626,7 @@
+@@ -1258,7 +1261,8 @@
+   status = exit_boot_services_retry(&b->ctx, b->image, &b->boot_state);
    if (EFI_ERROR(status)) {
      log_error(L"ExitBootServices failed: %r\\r\\n", status);
      return status;
@@ -408,11 +403,14 @@ diff --git a/src/main.c b/src/main.c
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: ExitBootServices complete");
  
    serial_mark((CONST CHAR8 *)"exit_boot_services returned");
-@@ -777,6 +781,7 @@
-   g_jump_stack = stack_top;
+@@ -1387,5 +1391,8 @@
+ #else
+   g_jump_args  = (UINT64)(UINTN)b->boot_state.args;
+ #endif
+   g_jump_stack = b->stack_top;
 +  serial_trace((CONST CHAR8 *)"BCM2837 handoff boot_args", g_jump_args);
 +  serial_trace((CONST CHAR8 *)"BCM2837 handoff entry", (UINT64)(UINTN)g_jump_entry);
 +  serial_trace((CONST CHAR8 *)"BCM2837 handoff stack", (UINT64)(UINTN)g_jump_stack);
  
- #if defined(__x86_64__)
-   /* The destination is fixed at 0x100000 while the boot-info block sits at a fixed low address. */
+ #if defined(PD_ARCH_X86)
+   // the kernel goes to 0x100000 below XNU_BOOTINFO_BASE, a big enough one overwrites boot_args, DT and map
