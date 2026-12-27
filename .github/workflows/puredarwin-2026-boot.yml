@@ -557,6 +557,31 @@ jobs:
           grep -Fq 'FIRMWARE_DIR must be a dedicated subdirectory of $BUILD_ROOT' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'OUT_DIR and FIRMWARE_DIR must not overlap' tools/build_puredarwin2026_rpi3_boot.sh
 
+      - name: Validate generated artifact provenance contract
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          script = pathlib.Path("tools/build_puredarwin2026_rpi3_boot.sh").read_text()
+          workflow = pathlib.Path(".github/workflows/puredarwin-2026-boot.yml").read_text()
+          required = (
+              'BUILD-MANIFEST.txt',
+              'PureDarwin commit: $PD_SOURCE_REVISION',
+              'xnu-loader commit: $XNU_LOADER_COMMIT',
+              'U-Boot commit: $UBOOT_SOURCE_REVISION',
+              'Raspberry Pi firmware commit: $FIRMWARE_COMMIT',
+              'Local integration patch SHA-256',
+              'Firmware/DTB inputs',
+              'Pi 2 Model B v1.1 (BCM2836/ARMv7): NOT SUPPORTED BY THIS ARM64 IMAGE',
+              'NOT PHYSICALLY VALIDATED',
+          )
+          missing = [item for item in required if item not in script]
+          if missing:
+              raise SystemExit("artifact provenance manifest is incomplete: " + ", ".join(missing))
+          if 'build/puredarwin-2026-rpi3-boot/BUILD-MANIFEST.txt' not in workflow:
+              raise SystemExit("BUILD-MANIFEST.txt must be published with the image artifact")
+          print("validated pinned inputs, local patch/firmware hashes and explicit hardware coverage")
+          PY
+
       - name: Validate ordered implementation and VM evidence plan
         run: |
           python3 - <<'PY'
@@ -645,6 +670,7 @@ jobs:
             build/puredarwin-2026-rpi3-boot/u-boot.bin
             build/puredarwin-2026-rpi3-boot/README.txt
             build/puredarwin-2026-rpi3-boot/RELEASE_NOTES.md
+            build/puredarwin-2026-rpi3-boot/BUILD-MANIFEST.txt
             build/puredarwin-2026-rpi3-boot/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
