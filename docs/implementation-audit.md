@@ -252,13 +252,27 @@ A captura física termina após `MCFG: not found in ACPI`. A mensagem foi locali
 
 A mensagem final na fotografia não identifica a instrução que parou. Não atribuir o travamento a MCFG, PDACPIPlatform ou ao kernel sem um marcador posterior. O próximo artefato de diagnóstico inclui marcadores seriais nos limites de `boot_fill_video`, sondagem GOP ARM64, construção dos boot args ARM64, reserva do mapa EFI, retorno de `ExitBootServices` e imediatamente antes do salto (com endereços de boot_args, entry e stack). A última mensagem visível permitirá separar falha no loader, GOP/EFI, saída dos serviços EFI ou handoff para XNU.
 
-### Memória ARM e GPU
+### Correlação entre memória EFI, DRAM extent e GPU
 
-O valor de `DT: DRAM extent ... size=0x38000000` corresponde a 896 MiB. Em uma placa Pi 3B+ com 1 GiB, esse valor é coerente com `gpu_mem=128` (128 MiB reservados ao VideoCore). Não é evidência isolada de truncamento de memória pelo XNU. O valor anterior `0x30000000` equivale a 768 MiB e deve ser associado ao `config.txt`/carveout efetivamente utilizado naquela imagem. Não alterar o mapa de memória ou o carveout até validar FDT, EFI memory map, framebuffer e VideoCore em conjunto.
+A fotografia contém **dois valores distintos**, que não podem ser tratados como o mesmo tamanho de RAM:
+
+- `xnu window: 0x1000 - 0x38000000`: o fim da maior janela contígua encontrada pelo `FindXnuWindow()` no mapa UEFI. O limite superior é 896 MiB.
+- `DT: DRAM extent base=0x0 size=0x30000000`: a propriedade `dram-size` calculada por `app_detect_physical_memory_extent()`; equivale a 768 MiB.
+
+O segundo valor **não** é `0x38000000`. Também não há evidência na captura do `config.txt` ou do valor `gpu_mem`; portanto, não atribuir a diferença a uma reserva de 128 MiB do VideoCore. O DTB oficial do Pi 3B+ declara 1 GiB em `/memory/reg`. É necessário comparar, na mesma inicialização, esse nó, `reserved-memory`, o mapa EFI completo, o carveout VideoCore/framebuffer e os intervalos usados por `FindXnuWindow()` e `app_detect_physical_memory_extent()`. Os dois algoritmos selecionam conjuntos de descritores diferentes e não são intercambiáveis.
+
+Não alterar `physBase`, `memSize`, `dram-base/size`, reservas do firmware ou `gpu_mem` até explicar a diferença com o FDT, o mapa EFI e os parâmetros reais da imagem.
 
 ### Correlação ACPI versus FDT
 
 A plataforma BCM2837 deve selecionar seu PlatformExpert ARM/FDT e seus controladores QA7/ARMCTRL/GIC conforme a revisão do SoC. O log `MCFG: not found in ACPI` é gerado no loader antes do handoff e não demonstra que o `PDACPIPlatformExpert` tenha sido carregado. A exclusão do bundle ACPI x86 da imagem só deve ocorrer se a closure/Kernel Collection confirmar sua inclusão indevida; não mascarar a mensagem do loader nem adicionar dependência ACPI ao Raspberry.
+
+### Correlação do perfil EFI selecionado pelo Nix
+
+A derivação da imagem `imageArm64Bcm2837Build` usava `xnuLoaderArm64`, cujo binding upstream é `xnu-loader.packages.${system}.arm64-virt` (perfil `qemuvirt`). O flake pinado do xnu-loader também oferece o target `arm64`, que define `platform = "bcm2837"` e compila com `XNU_LOADER_PLATFORM_BCM2837`. Portanto, o artefato EFI não estava correlacionado com a plataforma BCM2837 para a qual kernel, FDT e KEXTs eram preparados.
+
+O patch Nix foi corrigido para declarar `xnuLoaderArm64Bcm2837` a partir do output `arm64` e usá-lo somente na imagem Pi. O output `arm64-virt` permanece disponível para QEMU e outras imagens virtuais. A linha da captura que relata uma janela `arm-io` genérica e `gic0` é compatível com a seleção do perfil genérico/virtual, mas somente a recompilação e um novo boot físico confirmarão a correção. O CI agora verifica tanto a definição quanto o uso desse binding.
+
 
 ### Critério para o próximo teste físico
 
