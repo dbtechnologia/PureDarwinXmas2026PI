@@ -984,7 +984,61 @@ EOF
 
 echo "+ compressing the image for the GitHub Release"
 xz -T0 -z -k "$IMAGE"
-sha256sum "$IMAGE" "$IMAGE.xz" "$OUT_DIR/u-boot.bin" "${FIRMWARE_ASSETS[@]/#/$FIRMWARE_DIR/}" > "$OUT_DIR/SHA256SUMS"
+
+# Record the exact inputs and board-coverage boundary beside every image.
+# The manifest deliberately distinguishes a successful build from physical
+# validation; no hardware result is inferred from CI.
+IMAGE_SHA256="$(sha256sum "$IMAGE" | awk '{print $1}')"
+IMAGE_XZ_SHA256="$(sha256sum "$IMAGE.xz" | awk '{print $1}')"
+UBOOT_SHA256="$(sha256sum "$OUT_DIR/u-boot.bin" | awk '{print $1}')"
+cat > "$OUT_DIR/BUILD-MANIFEST.txt" <<EOF
+PureDarwin Raspberry Pi build provenance
+========================================
+Product release: 2026.12.1
+Darwin version: 25.5.0
+XNU version: 12377.121.6
+Architecture: ARM64
+Image profile: BCM2837 / BCM2837B0 Raspberry Pi
+Image: puredarwin-rpi3.img
+Image SHA-256: $IMAGE_SHA256
+Compressed image: puredarwin-rpi3.img.xz
+Compressed image SHA-256: $IMAGE_XZ_SHA256
+U-Boot binary SHA-256: $UBOOT_SHA256
+
+Pinned source inputs
+--------------------
+PureDarwin repository: $PD_REPO_URL
+PureDarwin ref: $PD_REF
+PureDarwin commit: $PD_SOURCE_REVISION
+xnu-loader repository: $XNU_LOADER_REPO_URL
+xnu-loader ref: $XNU_LOADER_REF
+xnu-loader commit: $XNU_LOADER_COMMIT
+U-Boot repository: $UBOOT_REPO_URL
+U-Boot ref: $UBOOT_REF
+U-Boot commit: $UBOOT_SOURCE_REVISION
+Raspberry Pi firmware commit: $FIRMWARE_COMMIT
+
+Local integration patch SHA-256
+-------------------------------
+$(sha256sum "$XNU_BOARD_PATCH" "$XNU_CPUIC_PATCH" "$XNU_LOADER_PATCH" "$PD_NIX_IMAGE_PATCH" "$PD_USB_PATCH")
+
+Firmware/DTB inputs
+-------------------
+$(for asset in "${FIRMWARE_ASSETS[@]}"; do sha256sum "$FIRMWARE_DIR/$asset"; done)
+
+Hardware coverage (not inferred from build)
+--------------------------------------------
+Pi 2 Model B v1.1 (BCM2836/ARMv7): NOT SUPPORTED BY THIS ARM64 IMAGE; separate 32-bit port required.
+Pi 2 Model B v1.2/v1.3: NOT PHYSICALLY VALIDATED.
+Pi 3 Model B (BCM2837/BCM2837B0): NOT PHYSICALLY VALIDATED.
+Pi 3 Model B+: NOT PHYSICALLY VALIDATED.
+Boot/root mount, IOKit matching, USB, Ethernet, Wi-Fi, Bluetooth, audio,
+VCHIQ/V3D and AppKit: NOT CLAIMED AS FUNCTIONAL BY THIS BUILD.
+CI result means reproducible artifact generation and configured host/static
+checks only; it is not a substitute for UART logs or physical-board tests.
+EOF
+
+sha256sum "$IMAGE" "$IMAGE.xz" "$OUT_DIR/u-boot.bin" "$OUT_DIR/BUILD-MANIFEST.txt" "${FIRMWARE_ASSETS[@]/#/$FIRMWARE_DIR/}" > "$OUT_DIR/SHA256SUMS"
 
 echo "PureDarwin 2026.12.1 Raspberry Pi BCM2837 image ready:"
-ls -lh "$IMAGE" "$IMAGE.xz" "$OUT_DIR/SHA256SUMS"
+ls -lh "$IMAGE" "$IMAGE.xz" "$OUT_DIR/BUILD-MANIFEST.txt" "$OUT_DIR/SHA256SUMS"
