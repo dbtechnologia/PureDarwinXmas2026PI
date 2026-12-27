@@ -2,6 +2,28 @@
 
 ## Resultado executivo
 
+## Bring-up físico confirmado — Raspberry Pi 3 Model B+ (BCM2837B0)
+
+A placa usada no teste físico foi identificada pelo usuário como Raspberry Pi 3B+. Esta é a referência física primária para a próxima rodada; não generalizar o resultado como validação de Pi 2 ou Pi 3B.
+
+### Contratos específicos confirmados nas referências primárias
+- SoC BCM2837B0, Cortex-A53 ARMv8 de 64 bits, quatro núcleos e 1 GB LPDDR2.
+- O 3B+ usa o dispositivo combinado LAN7515 (hub USB 2.0 + função Ethernet Gigabit). A função Ethernet enumera como Microchip VID:PID 0424:7800 e usa o protocolo/controlador da família LAN78xx. Portanto, o driver Ethernet LAN7800 existente pode atender a função Ethernet se o protocolo/IDs forem compatíveis, mas a topologia física é LAN7515 + hub; o suporte do hub e o encadeamento de portas USB também precisam ser tratados. Não confundir o LAN7515 físico com um LAN7800 standalone nem assumir USB SuperSpeed no Pi: o host BCM2837 é USB 2.0.
+- O DTB oficial bcm2710-rpi-3-b-plus.dtb identifica raspberrypi,3-model-b-plus, inclui a topologia bcm283x-rpi-lan7515 e declara memory@0 com 1 GiB.
+- No 3B+, o stdout-path padrão é serial1:115200n8, correspondente ao mini-UART; o PL011 é reservado para Bluetooth. A saída UART do kernel deve usar a rota mini-UART efetivamente fornecida pelo loader, e a captura HDMI sozinha não permite afirmar que o kernel parou dentro do caminho MCFG.
+
+### Discrepância observada na captura física
+A linha DRAM extent base=0x0 size=0x30000000 reporta 768 MiB, enquanto a especificação do 3B+ e o DTB oficial declaram 1 GiB. Não assumir automaticamente que 256 MiB estão disponíveis para XNU nem que o valor é erro: comparar /memory/reg, todos os nós reserved-memory, o mapa EFI/loader, a janela contígua escolhida por FindXnuWindow, framebuffer/VideoCore e reservas de firmware. O valor gerenciado por XNU deve ser explicado por uma partição contígua válida e reservas explícitas; não pode resultar de truncamento silencioso de RAM.
+
+### Plano específico de diagnóstico/aceitação 3B+
+1. Fixar DTB, firmware, U-Boot, xnu-loader, configuração e imagem por hash para que a captura seja reproduzível.
+2. Capturar UART TX/RX em 115200 8-N-1 desde o firmware até o último estágio XNU; comparar com HDMI. No 3B+, usar GPIO14/15 e a função mini-UART/serial1 sem conflitar com PL011/BT.
+3. Registrar FDT /model, /compatible, /memory/reg, /reserved-memory, /chosen/stdout-path, serial1, /soc/usb, /soc/mmc, interrupt controllers, clocks e aliases.
+4. Instrumentar marcadores de entrada/saída depois do FDT flatten, antes/depois de PE_init_platform, CPU/SMP, timer/IRQ, IOKit DeviceTreeSupport e matching do root/platform expert. O marcador deve usar o console já inicializado; evitar MMIO ad hoc e não alterar os mapas validados.
+5. Reconciliar 1 GiB de RAM física com mapa EFI e memória entregue ao allocator; validar limites, alinhamento, page zero/spin table, framebuffer e VideoCore carveouts.
+6. Depois de resolver o ponto de parada, validar DWC2 root hub, hubs internos LAN7515 (VID:PID 0424:2514), Ethernet LAN78xx (0424:7800), HID, link, DHCP e tráfego. O Pi 3B+ não passa no gate Ethernet se apenas a função 0424:7800 for reconhecida mas os hubs/portas da topologia não forem enumerados.
+7. Não alterar loader, MMIO, FDT ou MCFG com base apenas na última linha HDMI. Ausência de MCFG não é por si uma falha nesta plataforma FDT.
+
 ## Evidência de boot físico recebida — 2026-12-27
 
 Uma captura HDMI de uma inicialização ARM64 BCM2837 foi recebida. A última saída visível é:
