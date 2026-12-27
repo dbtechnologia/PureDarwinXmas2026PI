@@ -278,9 +278,3 @@ diff --git a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix b/nix/pkgs/toolchain/kc-arm
        -kext "$KEXTS/IOGraphicsFamily.kext" \
        -kext "$KEXTS/IOGOPFramebuffer.kext" \
        "''${codeless[@]}" \
-@@ -753,4 +754,5 @@
-       xnuLoaderDefault = makeXnuLoaderHostBuild xnu-loader.packages.${system}.default pkgs.pkgsCross.gnu64;
-       xnuLoaderArm64 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt pkgs.pkgsCross.aarch64-multiplatform;
-+      xnuLoaderArm64Bcm2837 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64 pkgs.pkgsCross.aarch64-multiplatform;
-       xnuLoaderArm64Virt4k = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt-4k pkgs.pkgsCross.aarch64-multiplatform;
-       xnuLoaderArm64Sc8280xp = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-sc8280xp pkgs.pkgsCross.aarch64-multiplatform;
