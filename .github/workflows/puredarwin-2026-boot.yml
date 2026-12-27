@@ -557,6 +557,33 @@ jobs:
           grep -Fq 'FIRMWARE_DIR must be a dedicated subdirectory of $BUILD_ROOT' tools/build_puredarwin2026_rpi3_boot.sh
           grep -Fq 'OUT_DIR and FIRMWARE_DIR must not overlap' tools/build_puredarwin2026_rpi3_boot.sh
 
+      - name: Validate ordered implementation and VM evidence plan
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          plan = pathlib.Path("docs/implementation-execution-plan.md").read_text()
+          required = (
+              "### Fase 1", "### Fase 2", "### Fase 3", "### Fase 4",
+              "### Fase 5", "### Fase 6", "### Fase 7", "### Fase 8",
+              "### Fase 9", "### Fase 10", "### Fase 11", "### Fase 12",
+              "Estratégia de VM/QEMU", "Matriz de evidência",
+              "build limpo", "ExitBootServices", "root mount",
+              "BCM2837USBController", "LAN7515", "AppKit",
+          )
+          missing = [item for item in required if item not in plan]
+          if missing:
+              raise SystemExit("execution plan missing required phase/evidence: " + ", ".join(missing))
+          # Existing QEMU harnesses are not automatically compatible with the
+          # current bootstrap image; require that this limitation stays explicit.
+          if "não demonstram, por si" not in plan or "Não usar virt como prova de BCM2837 MMIO" not in plan:
+              raise SystemExit("VM plan must distinguish generic QEMU from BCM2837 physical validation")
+          for path in ("tools/boot_test.py", "tools/hid_userdevice_qemu_test.sh",
+                       "tools/bt_netbt_qemu_test.sh", "tools/jetsam_qemu_test.sh"):
+              if not pathlib.Path(path).is_file():
+                  raise SystemExit(f"referenced QEMU harness is missing: {path}")
+          print("validated 12 implementation phases, VM limits, evidence matrix and existing harness references")
+          PY
+
   bcm2837-bootstrap-build:
     needs: static-contracts
     name: Build PureDarwin 2026 Raspberry Pi 2/3/3B+ BCM2837 bootstrap image
