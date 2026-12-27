@@ -364,6 +364,19 @@ if export_start < 0 or "splitBaseSystemArm64Bcm2837Minimal" not in arm64[export_
     raise SystemExit("BCM2837 base system is defined but not exported by nix/arm64.nix")
 if "baseSystem = splitBaseSystemArm64Bcm2837Minimal;" not in image:
     raise SystemExit("Pi image is not using its BCM2837-specific base system")
+loader_binding = (
+    "xnuLoaderArm64Bcm2837 = makeXnuLoaderHostBuild "
+    "xnu-loader.packages.${system}.arm64 pkgs.pkgsCross.aarch64-multiplatform;"
+)
+if loader_binding not in image:
+    raise SystemExit("Pi image does not define the BCM2837-specific ARM64 xnu-loader derivation")
+pi_image_start = image.index("imageArm64Bcm2837Build =")
+pi_image_end = image.index("imageArm64VirtMinimalReleaseBuild", pi_image_start)
+pi_image = image[pi_image_start:pi_image_end]
+if "xnuLoader = xnuLoaderArm64Bcm2837;" not in pi_image:
+    raise SystemExit("Pi image is not using the BCM2837-specific EFI loader")
+if "xnuLoader = xnuLoaderArm64;" in pi_image:
+    raise SystemExit("Pi image still uses the generic ARM64/QEMU EFI loader")
 if "IOPCIFamily" in kc:
     raise SystemExit("PCI KEXT must not be included in the BCM2837 boot KC")
 for required in (
