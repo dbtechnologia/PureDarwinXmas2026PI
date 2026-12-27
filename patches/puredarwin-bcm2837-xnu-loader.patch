@@ -354,11 +354,11 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
 diff --git a/src/app.c b/src/app.c
 --- a/src/app.c
 +++ b/src/app.c
-@@ -170,3 +170,7 @@
+@@ -170,3 +170,8 @@
      EFI_MEMORY_DESCRIPTOR *d =
          (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mm + i * desc_size);
 +#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_BCM2837)
-+    log_info(L"DT: EFI map pass=%u index=%lu type=%u base=0x%lx pages=0x%lx attr=0x%lx\\r\\n",
++    log_info(L"DT: EFI map pass=%u index=%lu type=%u base=0x%lx pages=0x%lx attr=0x%lx\r\n",
 +        extent ? 1u : 0u, (UINT64)i, (UINT32)d->Type, (UINT64)d->PhysicalStart,
 +        (UINT64)d->NumberOfPages, (UINT64)d->Attribute);
 +#endif
@@ -382,7 +382,7 @@ diff --git a/src/boot.c b/src/boot.c
 diff --git a/src/main.c b/src/main.c
 --- a/src/main.c
 +++ b/src/main.c
-@@ -1054,10 +1054,11 @@
+@@ -1054,10 +1054,12 @@
  static EFI_STATUS build_arm64_boot_args(BootRun *b) {
    EFI_STATUS status;
    UINT64 arm64_phys_base = b->ctx.kernel_region_base - b->ctx.trustcache_slack;
