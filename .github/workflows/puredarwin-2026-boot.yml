@@ -355,6 +355,16 @@ jobs:
               "clock-frequency",
               "current-speed",
               "vmm-present",
+              "BCM2837 stage: before legacy boot_fill_video",
+              "BCM2837 stage: after legacy boot_fill_video",
+              "BCM2837 stage: after arm64 GOP probe",
+              "BCM2837 stage: legacy boot_args built",
+              "BCM2837 stage: arm64 boot_args built",
+              "BCM2837 stage: memory-map relocation reserved",
+              "BCM2837 stage: ExitBootServices complete",
+              "BCM2837 handoff boot_args",
+              "BCM2837 handoff entry",
+              "BCM2837 handoff stack",
           ):
               if fragment not in patch:
                   raise SystemExit(f"xnu-loader patch missing BCM2837 integration: {fragment}")
