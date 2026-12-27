@@ -38,7 +38,7 @@ validate_dtb() {
     printf 'PASS %-30s model="%s" compatible="%s" RAM=%s\n' "$file" "$model" "$compatible" "$memory"
 }
 
-validate_dtb bcm2710-rpi-2-b.dtb raspberrypi,2-model-b
+validate_dtb bcm2710-rpi-2-b.dtb raspberrypi,2-model-b-rev2
 validate_dtb bcm2710-rpi-3-b.dtb raspberrypi,3-model-b
 validate_dtb bcm2710-rpi-3-b-plus.dtb raspberrypi,3-model-b-plus
 
