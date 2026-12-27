@@ -164,7 +164,6 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 diff --git a/nix/image-contents.nix b/nix/image-contents.nix
 --- a/nix/image-contents.nix
 +++ b/nix/image-contents.nix
-
 @@ -85,7 +85,8 @@
  , kcToolsGuestBuild
  , nativeLd
@@ -175,6 +174,12 @@ diff --git a/nix/image-contents.nix b/nix/image-contents.nix
  , splitBaseSystemArm64VirtMinimalRelease
  , splitBaseSystemArm64Sc8280xp
  , splitBaseSystemArm64VirtWayland
+@@ -753,4 +754,5 @@
+       xnuLoaderDefault = makeXnuLoaderHostBuild xnu-loader.packages.${system}.default pkgs.pkgsCross.gnu64;
+       xnuLoaderArm64 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt pkgs.pkgsCross.aarch64-multiplatform;
++      xnuLoaderArm64Bcm2837 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64 pkgs.pkgsCross.aarch64-multiplatform;
+       xnuLoaderArm64Virt4k = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt-4k pkgs.pkgsCross.aarch64-multiplatform;
+       xnuLoaderArm64Sc8280xp = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-sc8280xp pkgs.pkgsCross.aarch64-multiplatform;
 @@ -1274,23 +1276,19 @@
          # has the kernel give fbt its own symbols
          bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=0 hid-legacy-shim=1 msgbuf=1048576 boot-uuid=${lib.toUpper rootUUID} qwxvariant=LE_X13S pdmsm=1 pdmsmfb=1 csr-active-config=0x20 dtrace_kernel_symbol_mode=1";
