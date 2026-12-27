@@ -1020,11 +1020,11 @@ Raspberry Pi firmware commit: $FIRMWARE_COMMIT
 
 Local integration patch SHA-256
 -------------------------------
-$(sha256sum "$XNU_BOARD_PATCH" "$XNU_CPUIC_PATCH" "$XNU_LOADER_PATCH" "$PD_NIX_IMAGE_PATCH" "$PD_USB_PATCH")
+$(cd "$ROOT" && sha256sum patches/puredarwin-bcm2837-xnu-board.patch patches/puredarwin-bcm2837-xnu-cpuic.patch patches/puredarwin-bcm2837-xnu-loader.patch patches/puredarwin-bcm2837-nix-image.patch patches/puredarwin-bcm2837-xnu-usb.patch)
 
 Firmware/DTB inputs
 -------------------
-$(for asset in "${FIRMWARE_ASSETS[@]}"; do sha256sum "$FIRMWARE_DIR/$asset"; done)
+$(cd "$FIRMWARE_DIR" && sha256sum "${FIRMWARE_ASSETS[@]}")
 
 Hardware coverage (not inferred from build)
 --------------------------------------------
