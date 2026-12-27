@@ -2,6 +2,14 @@
 
 ## Escopo imutável
 
+## Evidência e foco do teste físico — Pi 3B+
+
+O usuário confirmou que o hardware de teste é Raspberry Pi 3 Model B+ (BCM2837B0). Priorizar este alvo para o primeiro boot completo, sem inferir suporte físico nos demais modelos. A documentação oficial informa 1 GB RAM e identifica o hub/Ethernet integrado como LAN7515; a função Ethernet enumera como 0424:7800 (família LAN78xx). O DTB oficial usa bcm2710-rpi-3-b-plus.dtb, declara 1 GiB em /memory e stdout-path = serial1:115200n8 (mini-UART; PL011 é usado pelo Bluetooth).
+
+Gate imediato: explicar a discrepância entre 1 GiB declarado no hardware/DTB e DRAM extent size=0x30000000 (768 MiB) na captura, correlacionando /memory/reg, reserved-memory, EFI memory map, janela XNU, framebuffer e VideoCore carveouts. Capturar UART GPIO14/15 em 115200 8-N-1 e marcar os estágios pós-FDT antes de modificar o caminho de inicialização. Não suprimir MCFG nem introduzir ACPI/PCI como workaround.
+
+No gate USB/Ethernet do 3B+, testar a topologia LAN7515 completa: hubs 0424:2514 e função Ethernet 0424:7800. A personalidade LAN7800 pode casar com a função Ethernet se o protocolo da família LAN78xx for compatível, mas não representa por si só o hub LAN7515 nem valida o dispositivo combinado.
+
 Produto: PureDarwin 2026.12.1 / Darwin 25.5.0 / XNU 12377.121.6, somente Raspberry Pi 2 Model B, Pi 3 Model B e Pi 3 Model B+.
 
 A trilha ARM64 atual cobre Pi 2 v1.2 (BCM2837A1), Pi 2 v1.3 (BCM2837B0), Pi 3B com BCM2837 ou BCM2837B0 e Pi 3B+ (BCM2837B0). Para Pi 2 v1.1 (BCM2836/Cortex-A7/ARMv7), é obrigatória uma segunda configuração de kernel/build ARMv7; não é correto declarar suporte dessa revisão usando a imagem ARM64. Nenhuma outra placa/SoC entra no produto. O FDT real de cada placa seleciona diferenças; não criar cópias desnecessárias de drivers comuns.
