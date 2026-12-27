@@ -340,6 +340,9 @@ jobs:
           for fragment in (
               "src/devtree.c",
               "src/devtree-fdt.c",
+              "src/app.c",
+              "DT: EFI map pass=%u index=%lu type=%u",
+              "DT: XNU memory ramTotal=",
               "XNU_LOADER_PLATFORM_BCM2837",
               "dt_import_fdt",
               "BCM2837_IRQ_KIND_ARMCTRL",
