@@ -29,7 +29,7 @@ Um kernel BCM2837 comum pode atender aos três modelos, mas diferenças de placa
 
 ## Auditoria e rota
 
-A matriz completa do que já está integrado, do que existe apenas como fonte, das dependências em aberto e dos testes necessários está em [auditoria integral](docs/implementation-audit.md). O caminho de USB e Ethernet está detalhado em [plano USB](docs/usb-support-plan.md), e as fases estão em [rota de implementação](docs/implementation-route.md).
+A matriz completa do que já está integrado, do que existe apenas como fonte, das dependências em aberto e dos testes necessários está em [auditoria integral](docs/implementation-audit.md). A ordem de implementação, estratégia de VM/QEMU, loop de regressão e critérios de release estão em [plano mestre de execução](docs/implementation-execution-plan.md). O caminho de USB e Ethernet está detalhado em [plano USB](docs/usb-support-plan.md), e as fases estão em [rota de implementação](docs/implementation-route.md).
 
 ## Estado
 
