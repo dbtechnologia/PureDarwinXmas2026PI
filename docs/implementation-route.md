@@ -1,12 +1,14 @@
 # Rota de implementação — PureDarwin 2026 / BCM2837
 
+> A ordem executável consolidada, incluindo gates de VM/QEMU, regressão e release, está em [implementation-execution-plan.md](implementation-execution-plan.md). Este documento mantém a rota técnica e as particularidades do hardware.
+
 ## Escopo imutável
 
 ## Evidência e foco do teste físico — Pi 3B+
 
 O usuário confirmou que o hardware de teste é Raspberry Pi 3 Model B+ (BCM2837B0). Priorizar este alvo para o primeiro boot completo, sem inferir suporte físico nos demais modelos. A documentação oficial informa 1 GB RAM e identifica o hub/Ethernet integrado como LAN7515; a função Ethernet enumera como 0424:7800 (família LAN78xx). O DTB oficial usa bcm2710-rpi-3-b-plus.dtb e declara 1 GiB em /memory. Seus aliases são serial0=&uart1 (mini-UART) e serial1=&uart0 (PL011); o DTS habilita o PL011 para Bluetooth e a mini-UART está nos GPIO14/15.
 
-Gate imediato: explicar a discrepância entre 1 GiB declarado no hardware/DTB e DRAM extent size=0x30000000 (768 MiB) na captura, correlacionando /memory/reg, reserved-memory, EFI memory map, janela XNU, framebuffer e VideoCore carveouts. Capturar UART GPIO14/15 em 115200 8-N-1 e marcar os estágios pós-FDT antes de modificar o caminho de inicialização. Não suprimir MCFG nem introduzir ACPI/PCI como workaround.
+Gate imediato: explicar a discrepância entre 1 GiB declarado no hardware/DTB e DRAM extent size observado nas capturas físicas (768 MiB na primeira e 896 MiB na mais recente), correlacionando /memory/reg, reserved-memory, EFI memory map, janela XNU, framebuffer e VideoCore carveouts. Capturar UART GPIO14/15 em 115200 8-N-1 e marcar os estágios pós-FDT antes de modificar o caminho de inicialização. Não suprimir MCFG nem introduzir ACPI/PCI como workaround.
 
 No gate USB/Ethernet do 3B+, testar a topologia LAN7515 completa: hubs 0424:2514 e função Ethernet 0424:7800. A personalidade LAN7800 pode casar com a função Ethernet se o protocolo da família LAN78xx for compatível, mas não representa por si só o hub LAN7515 nem valida o dispositivo combinado.
 
