@@ -131,7 +131,7 @@ Gate: aplicação AppKit real abre, desenha, recebe entrada e fecha no framebuff
 
 ## 2. Estratégia de VM/QEMU — o que pode e não pode ser validado
 
-O repositório já possui ferramentas QEMU para testes de userland/IOKit e controladores simulados (tools/boot_test.py, tools/bt_*_qemu_test.sh, tools/hid_userdevice_qemu_test.sh, tools/jetsam_qemu_test.sh, tools/qemu_v3d_model). Entretanto, esses scripts documentam imagens de teste/árvores de kernel específicas e não demonstram, por si, que o artefato bootstrap atual de tools/build_puredarwin2026_rpi3_boot.sh possa ser inicializado no mesmo harness.
+O QEMU upstream oferece a máquina raspi3b (Raspberry Pi 3 Model B, Cortex-A53, 1 GiB) e documenta modelos para interrupt controller, DMA, CPRMAN, System Timer, GPIO, AUX UART/PL011, framebuffer, USB host/DWC2, SD/MMC, thermal, mailbox e VideoCore property; PWM consta como ausente. Isso é uma base útil para testar partes do SoC, mas não é uma emulação exata do Pi 3B+ BCM2837B0/LAN7515 e não cobre o PWM real. O repositório também possui ferramentas QEMU para userland/IOKit e controladores simulados (tools/boot_test.py, tools/bt_*_qemu_test.sh, tools/hid_userdevice_qemu_test.sh, tools/jetsam_qemu_test.sh, tools/qemu_v3d_model). Esses scripts documentam imagens de teste/árvores de kernel específicas e não demonstram, por si, que o artefato bootstrap atual de tools/build_puredarwin2026_rpi3_boot.sh possa ser inicializado no mesmo harness. Referências: https://www.qemu.org/docs/master/system/arm/raspi.html e https://www.qemu.org/docs/master/system/target-arm.html.
 
 Antes de ligar testes QEMU ao CI, verificar e documentar:
 - versão e máquina QEMU exatas; raspi3b vs virt;
@@ -140,7 +140,7 @@ Antes de ligar testes QEMU ao CI, verificar e documentar:
 - dispositivos simulados e diferenças para hardware físico;
 - comandos de teste, condições de sucesso, timeout, logs e artefatos.
 
-Não usar virt como prova de BCM2837 MMIO. virt é útil para testar userland/kernel ARM64 genérico quando existe uma imagem/boot path compatível, mas não emula QA7, DWC2, LAN7515, VideoCore ou GPIO BCM2837. A máquina raspi3b pode exercitar mais da topologia, mas seus dispositivos/firmware modelados não equivalem à placa e precisam ser comparados. O modelo V3D local é explicitamente um stand-in.
+Não usar virt como prova de BCM2837 MMIO. virt é útil para testar userland/kernel ARM64 genérico quando existe uma imagem/boot path compatível, mas não emula QA7, DWC2, LAN7515, VideoCore ou GPIO BCM2837. Usar raspi3b para validar os dispositivos que o modelo implementa, registrando as lacunas; não inferir comportamento Pi 3B+ LAN7515 a partir de uma máquina Pi 3B. PWM não pode ser validado nesse modelo porque consta como ausente na documentação QEMU. O modelo V3D local é explicitamente um stand-in e não prova a precisão do hardware.
 
 O loop obrigatório, por cada suíte compatível, é:
 1. build limpo e artefato identificado por SHA;
