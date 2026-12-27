@@ -351,6 +351,18 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
        import_prop(ctx, lv, pname, v, len);
        // an inherited interrupt-parent is written onto the device itself
        if (str_eq(pname, "interrupts") && !lv->own_irq_parent && lv->irq_parent &&
+diff --git a/src/app.c b/src/app.c
+--- a/src/app.c
++++ b/src/app.c
+@@ -170,3 +170,7 @@
+     EFI_MEMORY_DESCRIPTOR *d =
+         (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mm + i * desc_size);
++#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_BCM2837)
++    log_info(L"DT: EFI map pass=%u index=%lu type=%u base=0x%lx pages=0x%lx attr=0x%lx\\r\\n",
++        extent ? 1u : 0u, (UINT64)i, (UINT32)d->Type, (UINT64)d->PhysicalStart,
++        (UINT64)d->NumberOfPages, (UINT64)d->Attribute);
++#endif
+     if (d->Type == EfiLoaderCode         ||
 diff --git a/src/boot.c b/src/boot.c
 --- a/src/boot.c
 +++ b/src/boot.c
@@ -370,6 +382,22 @@ diff --git a/src/boot.c b/src/boot.c
 diff --git a/src/main.c b/src/main.c
 --- a/src/main.c
 +++ b/src/main.c
+@@ -1054,10 +1054,11 @@
+ static EFI_STATUS build_arm64_boot_args(BootRun *b) {
+   EFI_STATUS status;
+   UINT64 arm64_phys_base = b->ctx.kernel_region_base - b->ctx.trustcache_slack;
+-  UINT64 arm64_physical_mem_size =
+-      (XNU_LOADER_RAM_BASE + app_detect_physical_memory_size(&b->ctx))
+-      - arm64_phys_base;
++  UINT64 efi_ram_total = app_detect_physical_memory_size(&b->ctx);
++  UINT64 arm64_physical_mem_size =
++      (XNU_LOADER_RAM_BASE + efi_ram_total) - arm64_phys_base;
+   // managed memory ends where the window does, before any firmware hole above it
+   // the detected size sums RAM around the holes below, so base + size falls short
+   if (g_xnu_window_hi > arm64_phys_base)
+     arm64_physical_mem_size = g_xnu_window_hi - arm64_phys_base;
++  log_info(L"DT: XNU memory ramTotal=0x%lx physBase=0x%lx memSize=0x%lx window=0x%lx-0x%lx\r\n",
++      efi_ram_total, arm64_phys_base, arm64_physical_mem_size, g_xnu_window_lo, g_xnu_window_hi);
 @@ -1174,11 +1174,13 @@
    status = boot_build_args(&b->ctx, b->cmdline, &b->load_result, &b->boot_state);
    if (EFI_ERROR(status)) {
