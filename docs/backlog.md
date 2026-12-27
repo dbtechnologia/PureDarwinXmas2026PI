@@ -23,7 +23,7 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 ## C. SD, SDIO e raiz
 - [ ] Confirmar um único host SD provider por nó FDT; separar SD boot de SDIO Wi-Fi.
 - [ ] Fechar SDHCI, clocks, divisores, reset, PIO/DMA, timeouts e recovery.
-- [ ] Validar IOBlockStorageDevice → IOStorageFamily → partição → ext4 → root mount.
+- [ ] Fechar controller SDHCI → IOStorageFamily → IOMedia/partição → ext4/Ext4FileSystemDriver → root mount; reutilizar as famílias/filesystem existentes, sem reimplementar ext4 ou VFS.
 - [ ] Validar SDIO CMD52/CMD53, IRQ, power/reset e identificação dos dois rádios.
 - [ ] Testar leitura/escrita, journal, flush e reboot nos três modelos.
 
@@ -32,23 +32,23 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 **Estado da branch:** a composição do KEXT separado `BCM2837DWC2` e sua inclusão no build/Kernel Collection passaram pela validação de build #784. Isso prova compilação da imagem bootstrap, não matching IOKit, enumeração, tráfego nem recovery. A ponte ativa usa `BCM2837USBController : IOUSBController` síncrono conforme a API PureDarwin pinada; `BCM2837USBHostController : IOUSBControllerV2` é histórico e não é o contrato ativo. Todos os gates funcionais e físicos abaixo continuam abertos.
 - [ ] Validar em execução o KEXT BCM2837DWC2 já selecionado no build, com BCM2837USBController/IOUSBController síncrono e matching FDT.
 - [ ] Fechar reset, FIFO, DMA, IRQ, hub, enumeração, endpoints, split, async IN, cancelamento, timeout, ZLP/NAK/STALL e recovery.
-- [ ] Integrar IOUSBFamily e class drivers HID/composite/merge com dependências corretas.
-- [ ] Integrar LAN9514 + SMSC9514USBTransport para Pi 2 v1.2/v1.3/Pi 3B.
-- [ ] Integrar LAN7800USBDriver + LAN7800Ethernet para Pi 3B+.
-- [ ] Fechar IONetworkStack/BSD/configd/DHCP/DNS/sshd.
+- [ ] Selecionar e validar IOUSBFamily, IOUSBHIDDriver, IOUSBCompositeDriver, AppleUSBMergeNub e IOUSBMassStorageClass existentes na KC/imagem; não reimplementar classes USB.
+- [ ] Integrar e validar o driver FreeBSD `smsc` via fbsdkpi USB para LAN9514 + SMSC9514USBTransport (manter transporte local somente onde o contrato fbsdkpi não cobrir).
+- [ ] Resolver LAN7800 (Pi 3B+) por auditoria de cobertura FreeBSD `smsc`/LinuxKPI `lan78xx`; preferir driver upstream via fbsdkpi e manter o driver local apenas se a cobertura for incompleta.
+- [ ] Conectar NICs a IONetworkingFamily/BSD e validar configd/DHCP/DNS/sshd; TCP/IP, sockets, routing e VFS já são fornecidos pelo XNU/PureDarwin, não reimplementá-los.
 - [ ] Testar HID, hub, armazenamento, rede e stress USB em hardware.
 
 ## E. Wi-Fi e Bluetooth
-- [ ] Integrar BCM43430Wifi como KEXT e ligar ao host SDIO correto.
+- [ ] Integrar Wi-Fi Cypress pelo caminho IO80211Family + FreeBSD net80211/LinuxKPI/fbsdkpi (avaliar brcmfmac) e ligar ao host SDIO correto; não criar stack 802.11/WPA paralela.
 - [ ] Validar firmware/NVRAM/CLM/MAC/regulatory data para CYW43438 e CYW43455.
 - [ ] Fechar scan, WPA2 association, DHCP, reconnect e tráfego sustentado.
 - [ ] Integrar BCM43430Bluetooth, PL011/H4, BT_ON, RTS/CTS e firmware/patch por chip.
-- [ ] Fechar host stack HCI/L2CAP/SDP/RFCOMM/HID/BLE-GATT e userland.
+- [ ] Reutilizar stacks/protocolos HCI/L2CAP/SDP/RFCOMM/HID/BLE-GATT e daemons BSD/PureDarwin; adaptar PL011/H4, BT_ON, RTS/CTS e firmware por chip.
 - [ ] Testar ausência de rádio no Pi 2 sem bloqueio do boot.
 
 ## F. GPIO, DMA, PWM e áudio
-- [ ] Integrar BCM2837DMA com lifecycle de canal, IRQ, cache, alinhamento e limites DMA.
-- [ ] Integrar GPIO/mux/pulls/interrupts com serialização de registradores.
+- [ ] Adaptar provider BCM2837DMA aos contratos IOKit/XNU; reutilizar rotinas/semântica DMA existentes no BSD quando compatíveis, fechando lifecycle, IRQ, cache, alinhamento e limites.
+- [ ] Adaptar GPIO BCM2837 ao provider IOKit usando a semântica e os drivers bcm2835 do FreeBSD como referência; fechar mux/pulls/interrupts e serialização.
 - [ ] Integrar PWM clock manager, GPIO mux e shutdown seguro.
 - [ ] Integrar BCM2837PWMAudio à IOAudioFamily e imagem.
 - [ ] Validar PWM1/GPIO45 no Pi 2 v1.2 e GPIO41 nas Pi 3.
@@ -56,8 +56,8 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 
 ## G. Framebuffer, VideoCore, VCHIQ e V3D
 - [ ] Validar GOP framebuffer, stride, formato, tamanho, cacheability e mapeamentos kernel/user.
-- [ ] Integrar VCHIQ/mailbox/slots/pagelists/DMA/cache/IRQ e user client.
-- [ ] Integrar V3D power/MMIO/IRQ/ASB/buffer objects/command validation/synchronization.
+- [ ] Reutilizar protocolo e implementação VCHIQ do ecossistema Linux/Raspberry Pi, com glue IOKit para mailbox/slots/pagelists/DMA/cache/IRQ e user client.
+- [ ] Reutilizar VC4/V3D DRM e validadores upstream; integrar por LinuxKPI/fbsdkpi se suportado ou manter glue IOKit BCM2837 para power/MMIO/IRQ/ASB/buffer objects/sync.
 - [ ] Validar isolamento e limites DMA dos user clients.
 - [ ] Integrar vídeo/decodificação somente com firmware, ABI e testes fechados.
 - [ ] Provar aceleração em hardware; software rendering não conta como V3D.
@@ -81,7 +81,7 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 - [ ] Publicar matriz de compatibilidade com logs e evidências.
 - [ ] Não fazer merge em master sem autorização.
 
-## Evidência atual
+## Estratégia obrigatória de reuso BSD/FreeBSD\n- A matriz técnica completa está em [bsd-reuse-matrix.md](bsd-reuse-matrix.md).\n- Não reimplementar BSD TCP/IP, VFS, sockets, routing, POSIX, ext4, IOStorageFamily, IOUSBFamily ou class drivers já presentes no PureDarwin.\n- Usar fbsdkpi para drivers FreeBSD/Linux nos buses que seus wrappers suportam; DWC2 host, SDHCI/SDIO e MMIO BCM2837 ainda exigem provider/plataforma IOKit.\n- Priorizar FreeBSD `dwcotg` e `smsc` (há configuração arm64 Broadcom específica para RPi3) antes de duplicar o host/ethernet local.\n\n## Evidência atual
 - GitHub Actions #784 aprovou a geração da imagem bootstrap e os contratos estáticos; não prova boot físico, root mount, matching IOKit nem funcionamento de periféricos.
 - A fotografia física do Pi 3B+ mostra o kernel/FDT avançando até `MCFG: not found in ACPI`; a causa da interrupção não foi identificada. A ausência de MCFG não é, isoladamente, erro nesta plataforma FDT.
 - A captura mais recente mostra DRAM extent 0x38000000 (896 MiB); ainda é necessário reconciliar com o 1 GiB do DTB e o mapa EFI/reservas.
