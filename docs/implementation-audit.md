@@ -2,6 +2,29 @@
 
 ## Resultado executivo
 
+## Evidência de boot físico recebida — 2026-12-27
+
+Uma captura HDMI de uma inicialização ARM64 BCM2837 foi recebida. A última saída visível é:
+
+```text
+DT: imported 124 fdt nodes
+DT: flattening into 1048576-byte buffer
+DT: built 52084 bytes
+MCFG: not found in ACPI
+```
+
+A captura também mostra: kernel Mach-O e segmentos carregados, boot-info guard liberado, EFI system/config tables copiadas, volume ext4 localizado no disco de boot, FDT importado, quatro modelos de CPU publicados, timer genérico identificado e região ARM I/O publicada.
+
+**Interpretação limitada pela evidência:** o kernel passou pelo loader, mapeamento inicial de imagem e importação/flattening do FDT. A mensagem MCFG informa ausência de uma tabela ACPI de configuração PCIe; por si só, não é diagnóstico de falha no Raspberry Pi, cujo hardware é descrito pelo FDT. A captura não contém panic, backtrace ou mensagem de timeout que identifique a causa da parada. O último texto exibido não prova que a execução travou exatamente dentro da rotina MCFG.
+
+**Próxima investigação obrigatória antes de alterar o caminho de boot:**
+- Capturar a saída UART completa desde o início, com a mesma imagem e DTB, até depois da última linha HDMI.
+- Registrar modelo/revisão exatos da placa, versão de firmware, DTB selecionado e boot arguments efetivos.
+- Verificar se há novas linhas na UART após a última linha HDMI; isso separa travamento real de console framebuffer sem atualização.
+- Instrumentar pontos de entrada/saída após o flattening FDT e no início/fim da inicialização de plataforma, CPU, interrupções e bus matching, sem alterar os endereços/reservas já validados.
+- Só corrigir o subsistema indicado pelo log/backtrace; não suprimir a mensagem MCFG nem introduzir ACPI/PCI genérico como workaround para uma plataforma FDT.
+
+
 O repositório já contém um caminho experimental de boot e um conjunto grande de fontes de drivers. Isso não equivale a um sistema completo: a imagem produzida pelo script atual continua sendo uma **imagem bootstrap mínima**. O `PDArmPlatformExpert` permanece limitado ao bus BCM2837, QA7 LocalIntc, ARMCTRL, mailbox e SDHCI/SD. A revisão atual prepara um KEXT separado `BCM2837DWC2` para DWC2/UIM, LAN9514 e LAN7800, com CMake, Info.plist, dependências e inclusão explícita na composição Nix e na Kernel Collection. Essa integração ainda aguarda CI; não será considerada integrada até compilar e ser conferida no artefato. Nenhum desses passos comprova funcionamento físico.
 
 A ordem correta é integrar os providers de hardware primeiro, depois seus consumidores, frameworks e serviços. Ativar todos os fontes de uma vez sem resolver CMake, personalities, dependências de bundle, ABI, DMA e teardown pode produzir um Kernel Collection que compila, mas falha ao iniciar ou deixa dispositivos sem provider.
