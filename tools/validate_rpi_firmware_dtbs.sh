@@ -31,11 +31,18 @@ validate_dtb() {
         echo "error: $file compatible mismatch: $compatible (expected $expected)" >&2
         return 1
     }
-    [[ "$memory" == "0 40000000" ]] || {
-        echo "error: $file declares unexpected /memory@0/reg: '$memory' (expected base 0, size 0x40000000)" >&2
-        return 1
-    }
-    printf 'PASS %-30s model="%s" compatible="%s" RAM=%s\n' "$file" "$model" "$compatible" "$memory"
+    # Firmware repository DTBs are templates: some boards (notably Pi 2B)
+    # ship /memory@0/reg as <0 0> and start.elf fills the real RAM size when
+    # it constructs the runtime FDT. Validate the template shape here; the
+    # actual RAM map must be checked against the FDT handed to EFI at runtime.
+    case "$memory" in
+        "0 0"|"0 40000000") ;;
+        *)
+            echo "error: $file declares unsupported /memory@0/reg template: '$memory' (expected base 0 and either dynamic size 0 or 0x40000000)" >&2
+            return 1
+            ;;
+    esac
+    printf 'PASS %-30s model="%s" compatible="%s" RAM-template=%s\n' "$file" "$model" "$compatible" "$memory"
 }
 
 validate_dtb bcm2710-rpi-2-b.dtb raspberrypi,2-model-b-rev2
