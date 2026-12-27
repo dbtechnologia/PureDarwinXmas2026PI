@@ -262,6 +262,7 @@ A fotografia contém **dois valores distintos**, que não podem ser tratados com
 O segundo valor **não** é `0x38000000`. Também não há evidência na captura do `config.txt` ou do valor `gpu_mem`; portanto, não atribuir a diferença a uma reserva de 128 MiB do VideoCore. O DTB oficial do Pi 3B+ declara 1 GiB em `/memory/reg`. É necessário comparar, na mesma inicialização, esse nó, `reserved-memory`, o mapa EFI completo, o carveout VideoCore/framebuffer e os intervalos usados por `FindXnuWindow()` e `app_detect_physical_memory_extent()`. Os dois algoritmos selecionam conjuntos de descritores diferentes e não são intercambiáveis.
 
 Não alterar `physBase`, `memSize`, `dram-base/size`, reservas do firmware ou `gpu_mem` até explicar a diferença com o FDT, o mapa EFI e os parâmetros reais da imagem.
+**Instrumentação adicionada ao próximo build:** o loader BCM2837 enumera cada descritor EFI no momento em que app_detect_memory() é consultado, identificando a passagem (pass=0 para o total físico e pass=1 para o extent), índice, tipo, endereço inicial, número de páginas e atributos. build_arm64_boot_args() também imprime o total aceito, physBase, memSize calculado e a janela [g_xnu_window_lo, g_xnu_window_hi). A extração do total para uma variável local preserva a mesma expressão usada anteriormente; a instrumentação não altera os critérios de aceitação nem os tamanhos calculados. O objetivo é identificar descritores que mudem de tipo/atributos entre as leituras; não é um workaround de memória.
 
 ### Correlação ACPI versus FDT
 
