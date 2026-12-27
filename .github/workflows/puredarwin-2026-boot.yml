@@ -5,7 +5,7 @@ on:
   push:
     branches: [gpt/puredarwin-2026-migration]
     paths:
-      - "tools/build_puredarwin2026_rpi3_boot.sh"
+      - "tools/**"
       - "patches/**"
       - "iokit/**"
       - "devicetrees/**"
@@ -16,7 +16,7 @@ on:
   pull_request:
     branches: [master]
     paths:
-      - "tools/build_puredarwin2026_rpi3_boot.sh"
+      - "tools/**"
       - "tools/apply_puredarwin_cpuic_patch.py"
       - "patches/puredarwin-bcm2837-xnu-board.patch"
       - "patches/puredarwin-bcm2837-xnu-cpuic.patch"
@@ -648,4 +648,28 @@ jobs:
             build/puredarwin-2026-rpi3-boot/SHA256SUMS
           if-no-files-found: error
           compression-level: 0
+
+
+  host-regression-tests:
+    name: Host-side BCM2837 arithmetic and tooling regression tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate shell and Python tooling syntax
+        run: |
+          bash -n tools/build_puredarwin2026_rpi3_boot.sh
+          bash -n tools/test_sdhci_divider.sh
+          python3 -m py_compile tools/realhw_serial_test.py tools/apply_puredarwin_cpuic_patch.py
+
+      - name: Run exhaustive SDHCI divider regression
+        run: tools/test_sdhci_divider.sh
+
+      - name: Run PWM audio arithmetic regression
+        run: |
+          mkdir -p build/tests
+          cc -std=c99 -Wall -Wextra -Werror -O2 \\
+            -I iokit/BCM2837PWM \\
+            -o build/tests/pwm_math_test tools/tests/pwm_math_test.c
+          build/tests/pwm_math_test
 
