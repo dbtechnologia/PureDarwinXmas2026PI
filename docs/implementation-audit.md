@@ -2,7 +2,7 @@
 
 ## Resultado executivo
 
-## Bring-up físico confirmado — Raspberry Pi 3 Model B+ (BCM2837B0)
+## Evidência de bring-up físico — Raspberry Pi 3 Model B+ (BCM2837B0)
 
 A placa usada no teste físico foi identificada pelo usuário como Raspberry Pi 3B+. Esta é a referência física primária para a próxima rodada; não generalizar o resultado como validação de Pi 2 ou Pi 3B.
 
