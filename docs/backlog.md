@@ -29,8 +29,8 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 
 ## D. USB e Ethernet
 
-**Estado da branch:** está sendo preparado o KEXT separado `BCM2837DWC2`, com DWC2/UIM, LAN9514 e LAN7800, CMake/Info.plist, dependências e inclusão na Kernel Collection. A integração aguarda CI e validação física; os itens abaixo permanecem abertos até evidência de matching, tráfego e recovery.
-- [ ] Integrar DWC2 e BCM2837USBHostController/IOUSBControllerV2 como bundle(s) IOKit.
+**Estado da branch:** a composição do KEXT separado `BCM2837DWC2` e sua inclusão no build/Kernel Collection passaram pela validação de build #784. Isso prova compilação da imagem bootstrap, não matching IOKit, enumeração, tráfego nem recovery. A ponte ativa usa `BCM2837USBController : IOUSBController` síncrono conforme a API PureDarwin pinada; `BCM2837USBHostController : IOUSBControllerV2` é histórico e não é o contrato ativo. Todos os gates funcionais e físicos abaixo continuam abertos.
+- [ ] Validar em execução o KEXT BCM2837DWC2 já selecionado no build, com BCM2837USBController/IOUSBController síncrono e matching FDT.
 - [ ] Fechar reset, FIFO, DMA, IRQ, hub, enumeração, endpoints, split, async IN, cancelamento, timeout, ZLP/NAK/STALL e recovery.
 - [ ] Integrar IOUSBFamily e class drivers HID/composite/merge com dependências corretas.
 - [ ] Integrar LAN9514 + SMSC9514USBTransport para Pi 2 v1.2/v1.3/Pi 3B.
@@ -82,6 +82,9 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 - [ ] Não fazer merge em master sem autorização.
 
 ## Evidência atual
-- CI anterior aprovou a geração da imagem bootstrap.
-- O build bootstrap ainda não integra todos os drivers listados acima e não prova boot físico.
+- GitHub Actions #784 aprovou a geração da imagem bootstrap e os contratos estáticos; não prova boot físico, root mount, matching IOKit nem funcionamento de periféricos.
+- A fotografia física do Pi 3B+ mostra o kernel/FDT avançando até `MCFG: not found in ACPI`; a causa da interrupção não foi identificada. A ausência de MCFG não é, isoladamente, erro nesta plataforma FDT.
+- A captura mais recente mostra DRAM extent 0x38000000 (896 MiB); ainda é necessário reconciliar com o 1 GiB do DTB e o mapa EFI/reservas.
+- O fluxo atual de CI não executa boot QEMU do artefato bootstrap atual. Os scripts QEMU existentes têm imagens/dependências próprias e precisam de adaptação/comprovação antes de serem conectados a esse build.
+- Plano de execução por fases, loop VM→correção→regressão→VM e critérios de release: [plano mestre](implementation-execution-plan.md).
 - Consulte [auditoria integral](implementation-audit.md), [plano USB](usb-support-plan.md) e [rota de implementação](implementation-route.md).
