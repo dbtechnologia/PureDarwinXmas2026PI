@@ -668,8 +668,8 @@ jobs:
       - name: Run PWM audio arithmetic regression
         run: |
           mkdir -p build/tests
-          cc -std=c99 -Wall -Wextra -Werror -O2 \\
-            -I iokit/BCM2837PWM \\
+          cc -std=c99 -Wall -Wextra -Werror -O2 \
+            -I iokit/BCM2837PWM \
             -o build/tests/pwm_math_test tools/tests/pwm_math_test.c
           build/tests/pwm_math_test
 
