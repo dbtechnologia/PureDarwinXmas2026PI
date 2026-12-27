@@ -11,7 +11,7 @@
 - CI verde não significa boot físico; QEMU genérico não valida periféricos BCM2837 reais; release experimental não é release estável.
 - Não fazer merge da PR #1 nem publicar release estável sem autorização e gates completos.
 
-## 1. Ordem lógica de implementação
+## 1. Ordem lógica de implementação\n\n**Política transversal de reuso:** seguir [matriz BSD/FreeBSD/fbsdkpi](bsd-reuse-matrix.md). BSD TCP/IP/VFS/POSIX, IOStorageFamily/ext4, IOUSB class drivers, IO80211Family e serviços Darwin existentes são consumidores/infraestrutura já disponíveis. O esforço é selecionar, adaptar os buses BCM2837 e validar a integração; não reimplementar essas camadas.
 
 ### Fase 1 — Baseline reproduzível e integridade
 1. Fixar SHA da branch, commits upstream, firmware, DTBs, U-Boot, xnu-loader, patches, toolchain e configuração.
@@ -64,19 +64,19 @@ Gate: root Darwin monta sem intervenção do loader, serviços essenciais inicia
 Gate: dispositivos USB genéricos enumeram e transferem dados; hot-plug/unplug e falha de periférico não derrubam o boot.
 
 ### Fase 6 — Ethernet e serviços BSD/rede
-1. Pi 2 v1.2/v1.3 e Pi 3B: LAN9514/SMSC9514USBTransport.
-2. Pi 3B+: topologia LAN7515 completa, hubs 0424:2514 e função LAN7800 0424:7800.
+1. Pi 2 v1.2/v1.3 e Pi 3B: priorizar FreeBSD `smsc` via fbsdkpi USB para LAN9514; comparar cobertura/quirks com SMSC9514USBTransport existente.
+2. Pi 3B+: topologia LAN7515 completa, hubs 0424:2514 e função LAN7800 0424:7800; avaliar FreeBSD `smsc` e LinuxKPI `lan78xx` por ID e funcionalidade antes de manter caminho local.
 3. Validar VID/PID/interface, MAC/OTP/mailbox, PHY/MDIO, autonegociação, duplex, flow control, RX/TX, filtros e recovery.
-4. Integrar IONetworkingFamily, IONetworkStack, BSD, configd, DHCP, DNS e sshd.
+4. Entregar NIC a IONetworkingFamily/IOEthernetController (ou wrapper fbsdkpi); XNU já fornece BSD ifnet/TCP/IP/sockets/routing. Validar configd, DHCP, DNS e sshd sem implementar uma segunda pilha.
 5. Executar DHCP, tráfego bidirecional, checksum/MTU, stress prolongado, perda de link e reconexão.
 
 Gate: rede cabeada estável em cada família de hardware, sem travar bulk USB nem impedir boot sem cabo.
 
 ### Fase 7 — Wi-Fi e Bluetooth
-1. Wi-Fi: SDIO, power/reset, firmware, NVRAM, CLM, MAC e dados regulatórios por CYW43438/CYW43455.
-2. Implementar scan, WPA2, associação, DHCP, DNS, reconnect, roaming e throughput.
-3. Bluetooth: PL011, H4, BT_ON, RTS/CTS, firmware/patch por BCM43430A1/BCM4345C0.
-4. Fechar HCI, L2CAP, SDP, RFCOMM, HID e BLE/GATT, pareamento e reconnect.
+1. Reutilizar IO80211Family + FreeBSD net80211/LinuxKPI/fbsdkpi; avaliar brcmfmac para CYW43438/CYW43455. Fechar SDIO, power/reset, firmware, NVRAM, CLM, MAC e dados regulatórios.
+2. Usar a supplicant/stack WPA2 e ferramentas PureDarwin já integradas ao net80211; validar scan, associação, DHCP, DNS, reconnect, roaming e throughput.
+3. Reutilizar stacks HCI/L2CAP/SDP/RFCOMM e daemons BSD/PureDarwin; adaptar somente PL011, H4, BT_ON, RTS/CTS e firmware por BCM43430A1/BCM4345C0.
+4. Integrar protocolos/daemons existentes, completar BLE/GATT, pareamento e reconnect; não escrever uma pilha Bluetooth nova.
 5. Testar a ausência de rádios no Pi 2 sem bloquear inicialização.
 
 Gate: testes de protocolo e tráfego em QEMU com controlador simulado quando aplicável; firmware, RF, antena e estabilidade obrigatoriamente testados em placa.
