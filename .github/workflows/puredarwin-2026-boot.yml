@@ -6,6 +6,12 @@ on:
     branches: [gpt/puredarwin-2026-migration]
     paths:
       - "tools/**"
+      - "compat/**"
+      - "coreaudio/**"
+      - "generated/**"
+      - "sdcard/**"
+      - "CLAUDE.md"
+      - "compile_flags.txt"
       - "patches/**"
       - "iokit/**"
       - "devicetrees/**"
@@ -17,6 +23,12 @@ on:
     branches: [master]
     paths:
       - "tools/**"
+      - "compat/**"
+      - "coreaudio/**"
+      - "generated/**"
+      - "sdcard/**"
+      - "CLAUDE.md"
+      - "compile_flags.txt"
       - "tools/apply_puredarwin_cpuic_patch.py"
       - "patches/puredarwin-bcm2837-xnu-board.patch"
       - "patches/puredarwin-bcm2837-xnu-cpuic.patch"
