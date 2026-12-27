@@ -164,6 +164,12 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 diff --git a/nix/image-contents.nix b/nix/image-contents.nix
 --- a/nix/image-contents.nix
 +++ b/nix/image-contents.nix
+@@ -753,4 +753,5 @@
+       xnuLoaderDefault = makeXnuLoaderHostBuild xnu-loader.packages.${system}.default pkgs.pkgsCross.gnu64;
+       xnuLoaderArm64 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt pkgs.pkgsCross.aarch64-multiplatform;
++      xnuLoaderArm64Bcm2837 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64 pkgs.pkgsCross.aarch64-multiplatform;
+       xnuLoaderArm64Virt4k = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt-4k pkgs.pkgsCross.aarch64-multiplatform;
+       xnuLoaderArm64Sc8280xp = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-sc8280xp pkgs.pkgsCross.aarch64-multiplatform;
 @@ -85,7 +85,8 @@
  , kcToolsGuestBuild
  , nativeLd
@@ -200,7 +206,7 @@ diff --git a/nix/image-contents.nix b/nix/image-contents.nix
 +        # Keep the bootstrap image to the Darwin command-line tools it needs.
 +        extraPackages = [ zshArm64Build libiconvArm64Build toyboxArm64Build ];
 +        kc = kcArm64Bcm2837ReleaseBuild;
-+        xnuLoader = xnuLoaderArm64;
++        xnuLoader = xnuLoaderArm64Bcm2837;
 +        apfsprogs = pkgs.apfsprogs;
 +        efiBinary = "BOOTAA64.EFI";
 +        imageFileName = "puredarwin-rpi3.img";
