@@ -135,7 +135,7 @@ index f9bcd0a4406a..bc984e6d47a4 100644
      splitBaseSystemArm64VirtUserland
      splitBaseSystemArm64Sc8280xp
 diff --git a/nix/image-contents.nix b/nix/image-contents.nix
-index d725222dea45..b44dda001f35 100644
+index d725222dea45..a7f40994e06e 100644
 --- a/nix/image-contents.nix
 +++ b/nix/image-contents.nix
 @@ -86,6 +86,7 @@
@@ -163,7 +163,7 @@ index d725222dea45..b44dda001f35 100644
            // lib.optionalAttrs (b ? kcBase) { inherit (b) kcBase; } // extra);
        kcArm64DebugBuild = boardKc "virt" kernelArm64VirtDebugBuild { };
        kcArm64ReleaseBuild = boardKc "virt" kernelArm64VirtBuild { };
-@@ -1275,15 +1277,11 @@ let
+@@ -1275,21 +1277,19 @@ let
          bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=0 hid-legacy-shim=1 msgbuf=1048576 boot-uuid=${lib.toUpper rootUUID} qwxvariant=LE_X13S pdmsm=1 pdmsmfb=1 csr-active-config=0x20 dtrace_kernel_symbol_mode=1";
        };
        imageArm64Bcm2837Build = pkgs.callPackage ../image.nix {
@@ -183,6 +183,15 @@ index d725222dea45..b44dda001f35 100644
          apfsprogs = pkgs.apfsprogs;
          efiBinary = "BOOTAA64.EFI";
          imageFileName = "puredarwin-rpi3.img";
+         espMB = 64;
+         rootMB = 1024;
+-        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=1 no_interrupt_masked_debug=1";
++        # serial bit 1 is input: without it the login prompt is printed but nothing can be
++        # typed. gopconsole and the mirror put the same console on HDMI.
++        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=3 gopconsole=1 serial_video_mirror=1 no_interrupt_masked_debug=1";
+       };
+       imageArm64VirtMinimalReleaseBuild = pkgs.callPackage ../image.nix {
+         baseSystem = splitBaseSystemArm64VirtMinimalRelease;
 diff --git a/nix/system/arm64.nix b/nix/system/arm64.nix
 index 23234a8da8c3..1027e530eff1 100644
 --- a/nix/system/arm64.nix

@@ -37,7 +37,7 @@ index 23cab18a01d5..d327dbe68bbc 100644
    *out_args_buf = args_buf;
    *out_args = args;
 diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
-index 025e0cf0ed4b..9ed1aefe41c4 100644
+index 025e0cf0ed4b..ea579a26320f 100644
 --- a/src/devtree-fdt.c
 +++ b/src/devtree-fdt.c
 @@ -30,6 +30,9 @@ typedef struct {
@@ -251,13 +251,17 @@ index 025e0cf0ed4b..9ed1aefe41c4 100644
          dt_add_child(ctx, up->node, lv->node);
          nodes++;
        }
-@@ -502,8 +612,13 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
+@@ -502,8 +612,17 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
        // the root keeps the loader's compatible and model, the platform expert matches on them,
        // the board's own identity goes under pd,board-* names
        if (depth == 1 && (str_eq(pname, "compatible") || str_eq(pname, "model"))) {
 +#if defined(XNU_LOADER_PLATFORM_BCM2837)
 +        // The BCM2837 root is the real board identity, not the loader's ACPI fallback.
 +        add_prop(ctx, lv->node, pname, v, len);
++        // PDBcm2835IC reads the ARM view of the peripherals from here. Its fallback is the
++        // BCM2835's 0x20000000, plain RAM on these boards, and it writes there to mask IRQs.
++        if (str_eq(pname, "compatible"))
++          add_u32(ctx, lv->node, "peripheral-base", 0x3F000000);
 +#else
          add_prop(ctx, lv->node, str_eq(pname, "model") ? (const CHAR8 *)"pd,board-model"
                                                       : (const CHAR8 *)"pd,board-compatible", v, len);
@@ -265,7 +269,7 @@ index 025e0cf0ed4b..9ed1aefe41c4 100644
          continue;
        }
  #endif
-@@ -514,6 +629,24 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
+@@ -514,6 +633,24 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
          continue;
        if (split && (str_eq(pname, "interrupts") || str_eq(pname, "interrupt-parent")))
          continue;
