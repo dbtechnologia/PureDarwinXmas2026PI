@@ -57,7 +57,7 @@ Os itens 2 e 6 são defeitos do XNU do PureDarwin que valem ser enviados ao proj
 3. Primeiro boot sem periféricos USB. Esperado no serial e no HDMI: `Darwin Kernel Version 25.5.0`, `BCM2837SDHost: card ready`, `BSD root: disk0s2`, `Darwin/arm64 (localhost) (console)`.
 4. No terminal: `sysctl hw.ncpu`, depois `reboot`.
 5. Ligar teclado e cabo de rede e repetir. Registrar as linhas `BCM2837DWC2`, `LAN7800` e a saída de `ifconfig -a`.
-6. Se parar, a última linha do serial indica a etapa; `cpus=1` no `EFI/BOOT/boot-args.txt` separa problemas de SMP, e `wifi=0` devolve o cartão ao controlador Arasan.
+6. Se parar, a última linha do serial indica a etapa; `cpus=1` no `EFI/BOOT/boot-args.txt` separa problemas de SMP, e `wifi=0` devolve o cartão ao controlador Arasan. Sem esse argumento, se o SDHOST não conseguir usar o cartão, o Arasan assume sozinho; os dois caminhos foram testados em QEMU.
 
 ## Como repetir
 

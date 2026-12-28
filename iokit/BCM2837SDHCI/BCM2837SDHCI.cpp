@@ -419,6 +419,10 @@ BCM2837SDHCI::pinmuxSDSlot(void)
 	fsel[0] = fsel3;
 
 	// GPFSEL4 (fsel[1]): GPIO48 at bits[26:24], GPIO49 at bits[29:27].
+	// All six go through input first, as in BCM2837SDHost::pinmux(): QEMU moves
+	// the card back from sdhost only on that transition, hardware does not mind.
+	fsel[1] = fsel[1] & ~(0x3FU << 24);
+	fsel[2] = fsel[2] & ~0xFFFU;
 	uint32_t fsel4 = fsel[1];
 	fsel4 = (fsel4 & ~(0x7U << 24)) | (kFSelAlt3 << 24); // GPIO48 = ALT3
 	fsel4 = (fsel4 & ~(0x7U << 27)) | (kFSelAlt3 << 27); // GPIO49 = ALT3
@@ -1445,6 +1449,16 @@ BCM2837SDHCI::start(IOService *provider)
 	// before that verdict is in.
 	if (wifiModeEnabled()) {
 		if (strcmp(waitForCardHostVerdict(), "sdhost") == 0) {
+			// No radio driver is in the image yet, so SDIO mode is on
+			// request only: leave the radio's pins and power alone.
+			uint32_t radio = 0;
+			if (!PE_parse_boot_argn("wifi", &radio, sizeof(radio)) || radio == 0) {
+				IOLog("BCM2837SDHCI: SD card is on sdhost - Arasan controller idle\n");
+				fRegMap->release();
+				fRegMap = NULL;
+				fRegBase = NULL;
+				return false;
+			}
 			IOLog("BCM2837SDHCI: wifi=1 and the SD card is on sdhost - "
 			    "Arasan controller switching to SDIO (GPIO34-39)\n");
 			if (startSDIOMode(provider)) {

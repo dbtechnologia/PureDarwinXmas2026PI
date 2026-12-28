@@ -59,6 +59,7 @@ BCM2837USBController::init(OSDictionary *propTable)
 
     fDWC2 = NULL;
     fEndpointLock = IOLockAlloc();
+    fLastGeneration = 0;
     fEndpoints = NULL;
     fStagingSize = kBCM2837USBStagingBytes;
     fStaging = (UInt8 *)IOMalloc(fStagingSize);
@@ -200,6 +201,7 @@ BCM2837USBController::UIMOpenPipe(USBDeviceAddress address, UInt8 speed,
     entry->endpointNumber = number;
     entry->direction = direction;
     entry->openCount = 1;
+    entry->abortGeneration = ++fLastGeneration;
     entry->geometry = *endpoint;
     entry->hardware = hardwareEndpoint;
     entry->next = fEndpoints;
@@ -262,7 +264,7 @@ BCM2837USBController::UIMAbortPipe(USBDeviceAddress address, Endpoint *endpoint)
     EndpointEntry *entry = findEndpointLocked(address, number, direction);
     const bool exists = entry != NULL;
     if (exists) {
-        entry->abortGeneration++;
+        entry->abortGeneration = ++fLastGeneration;
     }
     IOLockUnlock(fEndpointLock);
     return exists ? kIOReturnSuccess : kIOReturnNoDevice;

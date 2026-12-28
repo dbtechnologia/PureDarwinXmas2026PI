@@ -69,6 +69,8 @@ private:
 
     BCM2837DWC2 *fDWC2;
     IOLock *fEndpointLock;
+    // Never reused, so a sleeping read cannot mistake a reopened pipe for its own.
+    UInt32 fLastGeneration;
     EndpointEntry *fEndpoints;
     UInt8 *fStaging;
     UInt32 fStagingSize;
