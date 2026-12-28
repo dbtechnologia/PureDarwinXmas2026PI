@@ -2,6 +2,8 @@
 
 ## Resultado executivo
 
+**Atualização de 28-12-2026:** a imagem inicializa até o shell root em QEMU `raspi3b`. A causa da parada após `MCFG` foi encontrada no kernel, não no loader; os 14 defeitos corrigidos estão em [evidência de boot em QEMU](qemu-boot-evidence.md). O restante desta auditoria descreve o estado anterior onde contradisser aquele documento. Validação física continua pendente em todas as placas.
+
 ## Evidência de bring-up físico — Raspberry Pi 3 Model B+ (BCM2837B0)
 
 A placa usada no teste físico foi identificada pelo usuário como Raspberry Pi 3B+. Esta é a referência física primária para a próxima rodada; não generalizar o resultado como validação de Pi 2 ou Pi 3B.

@@ -3,7 +3,7 @@ name: PureDarwin 2026 Raspberry Pi 2/3/3B+ BCM2837 bootstrap image
 
 on:
   push:
-    branches: [gpt/puredarwin-2026-migration]
+    branches: [gpt/puredarwin-2026-migration, master]
     paths:
       - "tools/**"
       - "compat/**"
@@ -647,7 +647,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             bc bison build-essential curl device-tree-compiler file flex gcc-aarch64-linux-gnu \
-            gdisk libgnutls28-dev mtools libncurses-dev libssl-dev python3-dev swig xz-utils
+            gdisk qemu-system-arm libgnutls28-dev mtools libncurses-dev libssl-dev python3-dev swig xz-utils
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
@@ -674,6 +674,27 @@ jobs:
 
       - name: Validate firmware DTB board identity and declared RAM
         run: bash tools/validate_rpi_firmware_dtbs.sh build/raspberrypi-firmware
+
+      # raspi3b models one board; the other two trees check that the image selects
+      # its drivers from the device tree, not that the board itself works.
+      - name: Boot the image in QEMU with each firmware DTB
+        run: |
+          for dtb in bcm2710-rpi-3-b bcm2710-rpi-3-b-plus bcm2710-rpi-2-b; do
+            echo "== $dtb"
+            python3 tools/qemu_boot_test.py \
+              --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
+              --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
+              --dtb "build/raspberrypi-firmware/$dtb.dtb" \
+              --log "qemu-$dtb.log"
+          done
+
+      - name: Upload QEMU console logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-console-logs
+          path: qemu-*.log
+          if-no-files-found: ignore
 
       - name: Upload concise build failure diagnostics
         if: failure()

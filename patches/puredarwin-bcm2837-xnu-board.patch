@@ -577,18 +577,76 @@ index f51a871674b7..498727f6f445 100644
  	// This is done right away in reset vector for pre-KTRR devices
  	// Set low reset vector now that we are in the KTRR-free zone
 diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
-index 20f3c2b16b0c..8a800d86824e 100644
+index 20f3c2b16b0c..94faa76f842b 100644
 --- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
 +++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
-@@ -57,6 +57,7 @@ protected:
+@@ -57,8 +57,44 @@ protected:
  };
  
  static bool pd_platform_is_bcm283x(void);
 +bool pd_platform_is_bcm2837(void);
  
  #if defined(__arm64__)
++/*
++ * These boards have no PSCI. The power manager's watchdog resets the chip, and the firmware
++ * takes boot partition 63 in PM_RSTS as "stay off": the sequence of Linux's bcm2835_wdt.c
++ * (__bcm2835_restart, bcm2835_power_off) and FreeBSD's bcm2835_wdog.c.
++ */
++#define PD_BCM2837_PM_PHYS      0x3f100000ULL
++#define PD_BCM2837_PM_RSTC      (0x1c / 4)
++#define PD_BCM2837_PM_RSTS      (0x20 / 4)
++#define PD_BCM2837_PM_WDOG      (0x24 / 4)
++#define PD_BCM2837_PM_PASSWORD  0x5a000000u
++#define PD_BCM2837_RSTC_CLR     0xffffffcfu
++#define PD_BCM2837_RSTC_FULL    0x00000020u
++#define PD_BCM2837_RSTS_PARTCLR 0xfffffaaau
++#define PD_BCM2837_RSTS_HALT    0x00000555u
++#define PD_BCM2837_WDOG_TICKS   10u             // about 150 us, at 16 us a tick
++
++// com.apple.kpi.unsupported; mapped at start(), a halt or a panic is too late to map anything
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++static volatile uint32_t *sPDBcm2837PM;
++
++static void
++pd_bcm2837_reset(bool halt)
++{
++	volatile uint32_t *pm = sPDBcm2837PM;
++
++	if (pm == NULL) return;
++	uint32_t rsts = pm[PD_BCM2837_PM_RSTS] & PD_BCM2837_RSTS_PARTCLR;
++	pm[PD_BCM2837_PM_RSTS] = PD_BCM2837_PM_PASSWORD | rsts | (halt ? PD_BCM2837_RSTS_HALT : 0);
++	pm[PD_BCM2837_PM_WDOG] = PD_BCM2837_PM_PASSWORD | PD_BCM2837_WDOG_TICKS;
++	uint32_t rstc = pm[PD_BCM2837_PM_RSTC] & PD_BCM2837_RSTC_CLR;
++	pm[PD_BCM2837_PM_RSTC] = PD_BCM2837_PM_PASSWORD | rstc | PD_BCM2837_RSTC_FULL;
++	__asm__ volatile ("dsb sy" ::: "memory");
++	IODelay(10000);
++}
++
  // without a handler reboot(2) returned to a torn-down userland and the board sat there,
-@@ -621,6 +622,38 @@ pd_platform_is_bcm283x(void)
+ // while panics keep the old behaviour so their output stays on the console
+ static int
+@@ -68,6 +104,11 @@ pdArmHaltRestart(unsigned int type)
+ 
+ 	if (PE_parse_boot_argn("pdhaltlog", &log, sizeof(log)) && log != 0)
+ 		IOLog("pdhaltlog: psci handler, type %u\n", type);
++	if (sPDBcm2837PM != NULL && (type == kPEHaltCPU || type == kPERestartCPU ||
++	    type == kPEPanicRestartCPU || type == kPEPanicRestartCPUNoCallouts)) {
++		pd_bcm2837_reset(type == kPEHaltCPU);
++		return -1;
++	}
+ 	if (type == kPEHaltCPU) return PDArmCPU::systemReset(true);
+ 	if (type != kPERestartCPU && type != kPEPanicRestartCPU && type != kPEPanicRestartCPUNoCallouts)
+ 		return -1;
+@@ -130,6 +171,8 @@ PDArmPlatformExpert::start(IOService *provider)
+ 	pd_perfcontrol_start();
+ 	PDSun60iDVFS_start();
+ 	PDQcomEPSS_start();
++	if (pd_platform_is_bcm2837())
++		sPDBcm2837PM = (volatile uint32_t *)ml_io_map(PD_BCM2837_PM_PHYS, 0x1000);
+ 	PE_halt_restart = pdArmHaltRestart;
+ 	if (PDSun50i_isPlatform()) {
+ 		PDSun50iWatchdog_start();
+@@ -621,6 +664,38 @@ pd_platform_is_bcm283x(void)
  	return isBcm;
  }
  
@@ -627,7 +685,7 @@ index 20f3c2b16b0c..8a800d86824e 100644
  bool
  PDArmPlatformExpert::initPlatformInterrupts(void)
  {
-@@ -652,6 +685,11 @@ PDArmPlatformExpert::initPlatformInterruptsLate(void)
+@@ -652,6 +727,11 @@ PDArmPlatformExpert::initPlatformInterruptsLate(void)
  {
  	/* The CPU interrupt controller exists by now, so the ARMCTRL controller
  	 * can attach to it and start dispatching. */

@@ -67,6 +67,8 @@ O código BCM2837 compartilhado deve atender aos três modelos por dados FDT. Ev
 
 ## Estado atual
 
+Em 28-12-2026 a imagem passou a inicializar até o shell root em QEMU `raspi3b` ([evidência](qemu-boot-evidence.md)). O boot físico segue pendente nos três modelos.
+
 A automação atual gera uma imagem experimental BCM2837 a partir da origem oficial PureDarwin e usa o perfil de controle U-Boot BCM2837 Pi 3B, passando ao EFI loader o FDT real fornecido pelo firmware de cada placa. O teste estático pode passar sem que o build de imagem tenha terminado. O caminho ainda não comprova boot físico nos três modelos e ainda não integra todos os drivers locais ao Kernel Collection. O sistema completo e o boot físico permanecem pendentes.
 
 A integração IOKit segue o pipeline oficial de kext do PureDarwin: `PDArmPlatformExpert` é o único platform expert e suas personalities em `Info.plist` são limitadas aos três `compatible` suportados. O nó sintético `arm-io` usa `BCM2837ArmIO`; o nó firmware `soc` é `simple-bus` e já tem seus filhos publicados por `PDArmPlatformExpert::publishSocNubs()`, portanto não recebe uma segunda personality de bus. QA7, ARMCTRL e SDHCI são compilados no bundle do platform expert e registrados no mesmo `Info.plist`; a presença deles no Kernel Collection ainda precisa ser confirmada pelo build.

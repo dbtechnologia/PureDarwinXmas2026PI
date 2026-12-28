@@ -2,20 +2,25 @@
 
 Este backlog substitui a lista resumida. A ordem é por dependência: boot e providers fundamentais primeiro; consumidores e serviços depois; interface gráfica e aceitação por último. Não marcar item como concluído apenas por existir fonte na árvore.
 
+## Situação em 28-12-2026
+
+A imagem inicializa até o shell root em QEMU `raspi3b` (veja [evidência de boot em QEMU](qemu-boot-evidence.md)). Itens marcados `[x]` têm teste automático em QEMU; **nenhum item tem teste físico**, e a regra de conclusão do plano continua exigindo-o. A prioridade passa a ser o boot no Pi 3B+ real e, em seguida, a Ethernet.
+
 ## A. Boot, firmware e identidade
 - [ ] Tratar Pi 2 Model B v1.1 (BCM2836/Cortex-A7/ARMv7) como alvo separado: kernel, loader, toolchain, Nix e userland de 32 bits.
 - [ ] Validar Pi 2 Model B v1.3 (BCM2837B0) usando o DTB Pi 2B e confirmar clock/thermal via FDT/firmware.
 - [ ] Validar Pi 3 Model B com BCM2837 e BCM2837B0; não assumir um único SoC para todos os lotes.
-- [ ] Confirmar que a imagem contém `bcm2710-rpi-2-b.dtb`, `bcm2710-rpi-3-b.dtb` e `bcm2710-rpi-3-b-plus.dtb`, com leitura de volta da partição FAT.
+- [x] Confirmar que a imagem contém `bcm2710-rpi-2-b.dtb`, `bcm2710-rpi-3-b.dtb` e `bcm2710-rpi-3-b-plus.dtb`, com leitura de volta da partição FAT.
 - [ ] Testar FDT real, U-Boot EFI e xnu-loader em Pi 2 v1.2/v1.3, Pi 3B e Pi 3B+.
 - [ ] Confirmar mapa EFI, página zero/spin table, `physBase/memSize`, reserved-memory, framebuffer e memória VideoCore.
-- [ ] Confirmar endereços bus-to-physical, janelas DMA e endereços MMIO por FDT.
-- [ ] Gerar manifest/hash de todos os artefatos pinados e produzidos.
-- [ ] Fechar RTC/time, reboot, power-off, watchdog, thermal e clock/frequency.
+- [x] Resolver endereços MMIO de barramento de uma célula pelo FDT (QEMU). Janelas DMA continuam dependendo de teste físico.
+- [x] Gerar manifest/hash de todos os artefatos pinados e produzidos.
+- [x] Reboot e power-off pelo watchdog (QEMU).
+- [ ] Fechar RTC/time (sem rede o relógio parte de 1970), thermal e clock/frequency.
 
 ## B. XNU, IOKit, CPU e interrupções
-- [ ] Auditar aplicação dos patches XNU/IOKit na árvore XNU 12377.
-- [ ] Fechar QA7, ARMCTRL cascata, timer/FIQ, IPI, afinidade, MPIDR e SMP de quatro CPUs.
+- [x] Auditar aplicação dos patches XNU/IOKit na árvore XNU 12377.
+- [x] QA7, ARMCTRL cascata, timer/FIQ, IPI, MPIDR e SMP de quatro CPUs (QEMU).
 - [ ] Validar registro/enable/dispatch/disable/synchronize/unregister/rollback dos CPUICs.
 - [ ] Auditar lifecycle e matching de cada provider/personality e todos os recursos MMIO.
 - [ ] Testar SMP/IRQ concorrente e teardown físico nas quatro revisões/placas.
@@ -23,14 +28,16 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 ## C. SD, SDIO e raiz
 - [ ] Confirmar um único host SD provider por nó FDT; separar SD boot de SDIO Wi-Fi.
 - [ ] Fechar SDHCI, clocks, divisores, reset, PIO/DMA, timeouts e recovery.
-- [ ] Fechar controller SDHCI → IOStorageFamily → IOMedia/partição → ext4/Ext4FileSystemDriver → root mount; reutilizar as famílias/filesystem existentes, sem reimplementar ext4 ou VFS.
+- [x] (QEMU, pelo SDHOST) Fechar controller → IOStorageFamily → IOMedia/partição → ext4/Ext4FileSystemDriver → root mount; reutilizar as famílias/filesystem existentes, sem reimplementar ext4 ou VFS.
 - [ ] Validar SDIO CMD52/CMD53, IRQ, power/reset e identificação dos dois rádios.
 - [ ] Testar leitura/escrita, journal, flush e reboot nos três modelos.
 
 ## D. USB e Ethernet
 
-**Estado da branch:** a composição do KEXT separado `BCM2837DWC2` e sua inclusão no build/Kernel Collection passaram pela validação de build #784. Isso prova compilação da imagem bootstrap, não matching IOKit, enumeração, tráfego nem recovery. A ponte ativa usa `BCM2837USBController : IOUSBController` síncrono conforme a API PureDarwin pinada; `BCM2837USBHostController : IOUSBControllerV2` é histórico e não é o contrato ativo. Todos os gates funcionais e físicos abaixo continuam abertos.
-- [ ] Validar em execução o KEXT BCM2837DWC2 já selecionado no build, com BCM2837USBController/IOUSBController síncrono e matching FDT.
+**Atualização de 28-12-2026:** em QEMU o KEXT carrega, casa com o nó `usb`, enumera hub e dispositivos, e um teclado HID digita no console. LAN9514 e LAN7800 seguem sem nenhum teste.
+
+**Estado anterior:** a composição do KEXT separado `BCM2837DWC2` e sua inclusão no build/Kernel Collection passaram pela validação de build #784. Isso prova compilação da imagem bootstrap, não matching IOKit, enumeração, tráfego nem recovery. A ponte ativa usa `BCM2837USBController : IOUSBController` síncrono conforme a API PureDarwin pinada; `BCM2837USBHostController : IOUSBControllerV2` é histórico e não é o contrato ativo. Todos os gates funcionais e físicos abaixo continuam abertos.
+- [x] (QEMU) Validar em execução o KEXT BCM2837DWC2 já selecionado no build, com BCM2837USBController/IOUSBController síncrono e matching FDT.
 - [ ] Fechar reset, FIFO, DMA, IRQ, hub, enumeração, endpoints, split, async IN, cancelamento, timeout, ZLP/NAK/STALL e recovery.
 - [ ] Selecionar e validar IOUSBFamily, IOUSBHIDDriver, IOUSBCompositeDriver, AppleUSBMergeNub e IOUSBMassStorageClass existentes na KC/imagem; não reimplementar classes USB.
 - [ ] Integrar e validar o driver FreeBSD `smsc` via fbsdkpi USB para LAN9514 + SMSC9514USBTransport (manter transporte local somente onde o contrato fbsdkpi não cobrir).
@@ -63,7 +70,8 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 - [ ] Provar aceleração em hardware; software rendering não conta como V3D.
 
 ## H. Userland e AppKit
-- [ ] Validar dyld/libSystem/objc4/Foundation/launchd/XPC/configd na imagem final Darwin 25.
+- [x] dyld, libSystem, launchd, notifyd e configd em execução (QEMU).
+- [ ] Validar objc4, Foundation e XPC na imagem final Darwin 25.
 - [ ] Integrar serviços de rede, storage, time, audio e Bluetooth respeitando hardware opcional.
 - [ ] Usar e expor as derivações genéricas `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld`; não usar `appkitMsmArm64Build` no BCM2837.
 - [ ] Instalar a closure CoreFoundation/Foundation/objc4/libSystem/Onyx2D/CoreGraphics/CoreText/QuartzCore/ApplicationServices/CoreServices/Carbon/fonts/Wayland/WindowServer/compositor.
@@ -79,12 +87,12 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 - [ ] Testar USB/HID, LAN, Wi-Fi/BT presentes, áudio, framebuffer e AppKit por placa.
 - [ ] Testar stress, recovery, reboot, power-off e falha de dispositivos opcionais.
 - [ ] Publicar matriz de compatibilidade com logs e evidências.
-- [ ] Não fazer merge em master sem autorização.
+- [ ] Não fazer merge em master sem autorização. A PR #1 foi mesclada com autorização em 28-12-2026.
 
 ## Estratégia obrigatória de reuso BSD/FreeBSD\n- A matriz técnica completa está em [bsd-reuse-matrix.md](bsd-reuse-matrix.md).\n- Não reimplementar BSD TCP/IP, VFS, sockets, routing, POSIX, ext4, IOStorageFamily, IOUSBFamily ou class drivers já presentes no PureDarwin.\n- Usar fbsdkpi para drivers FreeBSD/Linux nos buses que seus wrappers suportam; DWC2 host, SDHCI/SDIO e MMIO BCM2837 ainda exigem provider/plataforma IOKit.\n- Priorizar FreeBSD `dwcotg` e `smsc` (há configuração arm64 Broadcom específica para RPi3) antes de duplicar o host/ethernet local.\n\n## Evidência atual
 - GitHub Actions #784 aprovou a geração da imagem bootstrap e os contratos estáticos; não prova boot físico, root mount, matching IOKit nem funcionamento de periféricos.
 - A fotografia física do Pi 3B+ mostra o kernel/FDT avançando até `MCFG: not found in ACPI`; a causa da interrupção não foi identificada. A ausência de MCFG não é, isoladamente, erro nesta plataforma FDT.
 - A captura mais recente mostra DRAM extent 0x38000000 (896 MiB); ainda é necessário reconciliar com o 1 GiB do DTB e o mapa EFI/reservas.
-- O fluxo atual de CI não executa boot QEMU do artefato bootstrap atual. Os scripts QEMU existentes têm imagens/dependências próprias e precisam de adaptação/comprovação antes de serem conectados a esse build.
+- A CI inicializa o artefato em QEMU `raspi3b` com `tools/qemu_boot_test.py`. Os outros scripts QEMU do repositório ainda usam imagens próprias e não foram ligados a esse build.
 - Plano de execução por fases, loop VM→correção→regressão→VM e critérios de release: [plano mestre](implementation-execution-plan.md).
 - Consulte [auditoria integral](implementation-audit.md), [plano USB](usb-support-plan.md) e [rota de implementação](implementation-route.md).

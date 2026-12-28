@@ -168,9 +168,11 @@ Cada componente deve ter os seguintes campos no relatório:
 
 ## 4. Acompanhamento de integração QEMU
 
-A integração do harness de boot QEMU para o artefato atual está rastreada em [issue #3](https://github.com/dbtechnologia/xnu-iokit-pi3/issues/3). A issue só pode ser fechada depois de executar o artefato exato, com versão/máquina pinadas, logs e critérios de boot/root/userland aprovados.
+`tools/qemu_boot_test.py` inicializa o artefato exato da CI em QEMU `raspi3b`, com critérios de kernel, raiz, launchd, shell, quatro CPUs, gravação e reboot; resultados e limites em [evidência de boot em QEMU](qemu-boot-evidence.md). O trabalho foi rastreado em [issue #3](https://github.com/dbtechnologia/xnu-iokit-pi3/issues/3). A issue só pode ser fechada depois de executar o artefato exato, com versão/máquina pinadas, logs e critérios de boot/root/userland aprovados.
 
-## 5. Estado inicial desta rodada
+## 5. Estado inicial da rodada anterior
+
+Superado em 28-12-2026 pela [evidência de boot em QEMU](qemu-boot-evidence.md): os gates das fases 2, 3 e 4 passam em QEMU, a fase 5 parcialmente (hub e teclado). Nenhum passou em hardware.
 
 - O build #784 aprovou geração da imagem bootstrap; não é validação VM nem física.
 - A captura física do Pi 3B+ termina após MCFG: not found in ACPI; isso não identifica a causa e não prova o handoff concluído.

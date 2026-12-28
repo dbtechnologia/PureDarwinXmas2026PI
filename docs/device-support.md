@@ -36,7 +36,13 @@ Até que cada etapa seja comprovada, o status daquela placa ou periférico perma
 
 ## Estado de integração (não confundir alvo com suporte validado)
 
-O script atual integra a base de boot, platform expert BCM2837, controllers QA7/ARMCTRL, mailbox e SDHCI. Os drivers DWC2/USB, LAN9514/LAN7800, Wi-Fi, Bluetooth, PWM/áudio, VCHIQ e V3D ainda precisam entrar no pipeline de produção e passar pelos gates físicos. AppKit e o backend de display também não estão na imagem bootstrap. Consulte [auditoria integral](implementation-audit.md) para a matriz por camada.
+A imagem inicializa até o shell root em QEMU `raspi3b`, com os três DTBs de firmware; veja [evidência de boot em QEMU](qemu-boot-evidence.md). **Nenhuma placa física foi validada.**
+
+- **Em execução no QEMU:** QA7/ARMCTRL, quatro CPUs, mailbox, cartão no SDHOST, DWC2/USB com teclado, console HDMI e serial, reboot.
+- **Na imagem, sem nenhum teste:** Ethernet LAN9514 e LAN7800.
+- **Fora da imagem:** Wi-Fi, Bluetooth, PWM/áudio, VCHIQ e V3D.
+
+O cartão SD fica no SDHOST (`mmc@7e202000`), como no FDT oficial; o controlador Arasan (`mmcnr@7e300000`) é o do rádio. `wifi=0` nos boot-args devolve o cartão ao Arasan. AppKit e o backend de display também não estão na imagem bootstrap. Consulte [auditoria integral](implementation-audit.md) para a matriz por camada.
 
 ## Device Trees de firmware
 

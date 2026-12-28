@@ -977,14 +977,13 @@ PureDarwin source commit: $PD_SOURCE_REVISION
 U-Boot source commit: $UBOOT_SOURCE_REVISION
 Raspberry Pi firmware commit: $FIRMWARE_COMMIT
 
-IMPORTANT: this is a boot-chain/bootstrap image, not yet the completed
-repository-integrated Raspberry Pi system. Before the Nix build, this script
-stages the BCM2837 platform bus, QA7/ARMCTRL, mailbox, Arasan SDHCI, DWC2
-host/UIM and LAN9514 Ethernet sources in PureDarwin's PDArmPlatformExpert
-bundle, with IOUSBFamily and IONetworkingFamily dependencies. SDIO,
-Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D remain outside this build. USB and
-Ethernet are not claimed as hardware-validated. No physical Raspberry Pi boot
-test is performed.
+IMPORTANT: this image boots to a root shell under QEMU raspi3b (CI runs
+tools/qemu_boot_test.py on it), on the mini-UART and on HDMI. No physical
+Raspberry Pi boot test is performed. It carries the BCM2837 interrupt
+controllers, mailbox, SDHOST and Arasan SD drivers, the DWC2 USB host with
+LAN9514 and LAN7800 Ethernet, USB keyboards and configd. Ethernet has never
+been exercised: QEMU models neither chip. Wi-Fi, Bluetooth, PWM audio, VCHIQ,
+V3D and AppKit are not in it.
 
 The product target is Pi 2 Model B v1.2/v1.3, Pi 3 Model B and Pi 3 Model B+. The FAT boot partition contains the Pi 2B, Pi 3B and Pi 3B+ firmware DTBs; start.elf selects the matching board tree and U-Boot passes that firmware FDT to EFI/XNU. Physical boot validation remains pending on every revision.
 EOF
@@ -996,13 +995,10 @@ This artifact packages the pinned PureDarwin \`image-arm64-bcm2837\`
 Nix output with Raspberry Pi firmware and ARM64 U-Boot. The FAT boot partition includes the Pi 2B, Pi 3B and Pi 3B+ firmware DTBs; start.elf selects the correct model-specific tree and U-Boot passes that firmware FDT to EFI/XNU. Pi 2 v1.2/v1.3, Pi 3B and Pi 3B+ each still require physical boot validation.
 
 ### Scope and limitations
-This is a boot-chain/bootstrap artifact, not the completed repository-
-integrated system. The build stages the BCM2837 platform bus, QA7/ARMCTRL, mailbox and Arasan
-SDHCI in PDArmPlatformExpert. DWC2/UIM, LAN9514 and LAN7800 are built as a
-separate BCM2837DWC2 KEXT with explicit IOUSBFamily, IONetworkingFamily and
-platform-expert dependencies. SDIO, Wi-Fi/Bluetooth, PWM/audio, VCHIQ and V3D
-remain outside this build. USB and Ethernet are not hardware-validated; CI
-does not test physical-board boot.
+Boots to a root shell under QEMU raspi3b, checked by CI. Includes SD, USB
+host, USB keyboard, HDMI and serial console, LAN9514/LAN7800 drivers and
+configd. Not tested on a physical board; Ethernet not tested at all. Wi-Fi,
+Bluetooth, PWM audio, VCHIQ, V3D and AppKit are not included.
 
 Source revisions:
 - PureDarwin: $PD_SOURCE_REVISION
@@ -1060,10 +1056,10 @@ Pi 2 Model B v1.1 (BCM2836/ARMv7): NOT SUPPORTED BY THIS ARM64 IMAGE; separate 3
 Pi 2 Model B v1.2/v1.3: NOT PHYSICALLY VALIDATED.
 Pi 3 Model B (BCM2837/BCM2837B0): NOT PHYSICALLY VALIDATED.
 Pi 3 Model B+: NOT PHYSICALLY VALIDATED.
-Boot/root mount, IOKit matching, USB, Ethernet, Wi-Fi, Bluetooth, audio,
-VCHIQ/V3D and AppKit: NOT CLAIMED AS FUNCTIONAL BY THIS BUILD.
-CI result means reproducible artifact generation and configured host/static
-checks only; it is not a substitute for UART logs or physical-board tests.
+Boot, root mount, SMP, SD and shell: tested by CI under QEMU raspi3b only.
+Ethernet: included, NOT TESTED. Wi-Fi, Bluetooth, audio, VCHIQ/V3D and
+AppKit: NOT INCLUDED.
+CI is not a substitute for UART logs or physical-board tests.
 EOF
 
 sha256sum "$IMAGE" "$IMAGE.xz" "$OUT_DIR/u-boot.bin" "$OUT_DIR/BUILD-MANIFEST.txt" "${FIRMWARE_ASSETS[@]/#/$FIRMWARE_DIR/}" > "$OUT_DIR/SHA256SUMS"
