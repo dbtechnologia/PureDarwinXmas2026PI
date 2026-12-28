@@ -20,18 +20,18 @@
  *   0x24 Disable_Basic_IRQs  (W1C)
  *
  * Vector numbering used by this driver: 0-31 = bank 1, 32-63 = bank 2,
- * 64-71 = basic. This is a software convention on our side - it only
- * matches reality if IODeviceTreeSupport's ADT interrupt-cell parsing
- * hands registerInterrupt() the same (bank*32 + bit) integer we derived
- * by hand for the "sdhci" node's `interrupts = <2 30>` (vector 62).
- * UNVERIFIED - confirm against actual IODeviceTreeSupport.cpp behavior
- * on a compiled ADT before trusting this.
+ * 64-71 = basic. The pinned xnu-loader's BCM2837 FDT importer converts the
+ * Linux {bank, bit} specifier to this flat vector and writes a one-cell
+ * Apple DeviceTree interrupt specifier (for example, SDHCI becomes <62>).
+ * This is required because XNU's IODTMapOneInterrupt preserves the cells
+ * and IOInterruptController::registerInterrupt() takes the first 32-bit
+ * cell as vectorNumber; it does not combine a Linux two-cell specifier.
  *
- * Also unverified/unimplemented: how a raw ARM64 IRQ exception actually
- * reaches this class's handleInterrupt(). That's pexpert-level wiring
- * (the primary interrupt handler installed for the exception vector),
- * not something IOKit-level code here can set up on its own - it has to
- * be confirmed against this fork's pexpert/arm64 sources.
+ * Dispatch wiring is present in the platform chain: local-intc registers
+ * its per-CPU handlers with IOPlatformInterruptController, and this
+ * controller registers its IRQ-8 cascade on local-intc before publishing
+ * its phandle-derived controller name. Compilation verifies the bundle;
+ * actual IRQ delivery and storage interrupts still require board testing.
  */
 
 #ifndef _BCM2837_INTERRUPT_CONTROLLER_H
@@ -82,7 +82,7 @@ public:
 	virtual bool init(OSDictionary *propTable) APPLE_KEXT_OVERRIDE;
 
 	// Defensive re-check that provider is actually named "intc" - see
-	// iokit/Drivers/BCM2837/BCM2837ArmIO.h (xnu-7195 tree) for why this is
+	// iokit/BCM2837ArmIO/BCM2837ArmIO.h for why this is
 	// needed (IOService::matchInternal()'s generic IONameMatch handling
 	// was empirically observed matching this personality against sibling
 	// nodes too, not just "intc").

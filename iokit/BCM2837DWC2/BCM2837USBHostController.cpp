@@ -15,6 +15,8 @@
 #include <IOKit/usb/USBSpec.h>
 #include <libkern/OSByteOrder.h>
 #include <pexpert/pexpert.h>
+#include <kern/sync_sema.h>
+#include <kern/task.h>
 
 OSDefineMetaClassAndStructors(BCM2837USBPortPolicy, IOUSBHubPolicyMaker);
 
@@ -34,6 +36,24 @@ OSDefineMetaClassAndStructors(BCM2837USBHostController, IOUSBControllerV2);
 // locally as kUSBNone, and that is the value ControlTransaction() passes down
 // as the SETUP-stage "direction". Same definition here, same reason.
 #define kUSBSetup		kUSBNone
+
+struct DWC2UIMSyncWait { semaphore_t semaphore; IOReturn status; UInt32 remaining; };
+struct DWC2UIMSyncTransferArgs {
+	USBDeviceAddress address; Endpoint *endpoint; IOMemoryDescriptor *buffer;
+	UInt32 length; bool isIn; IOUSBCompletion completion;
+};
+struct DWC2UIMEndpointActionArgs {
+	enum Operation { kOpen, kClose, kAbort, kClear } operation;
+	USBDeviceAddress address; Endpoint *endpoint;
+};
+static void
+dwc2UIMSyncCompletion(void *target, void *parameter, IOReturn status, UInt32 remaining)
+{
+	(void)target;
+	DWC2UIMSyncWait *wait = (DWC2UIMSyncWait *)parameter;
+	wait->status = status; wait->remaining = remaining;
+	semaphore_signal(wait->semaphore);
+}
 
 /*
  * ===================== THE QUEUE ENGINE'S SCHEDULE (DAR-370) =================
@@ -189,6 +209,8 @@ interruptPeriodUS(short speed, short pollingRate)
 // exactly: 1 s and 5 s on real hardware, 10 s and 50 s under QEMU.
 #define kControlStageTimeoutMS		1000
 #define kDataOutTimeoutMS		5000
+#define kDataInTimeoutMS		1000
+#define kInterruptInTimeoutMS	250
 
 // One attempt's NAK budget inside BCM2837DWC2, in milliseconds. Zero means
 // "one try, then tell me" - the queue engine owns retrying, so the DWC2 layer
@@ -276,6 +298,13 @@ BCM2837USBHostController::start(IOService *provider)
 }
 
 void
+BCM2837USBHostController::stop(IOService *provider)
+{
+	UIMFinalize();
+	super::stop(provider);
+}
+
+void
 BCM2837USBHostController::free(void)
 {
 	if (fReenumTestCall != NULL) {
@@ -353,6 +382,8 @@ BCM2837USBHostController::free(void)
 IOReturn
 BCM2837USBHostController::UIMInitialize(IOService *provider)
 {
+	if (fDWC2 != NULL) return kIOReturnSuccess;
+	if (_workLoop == NULL) return kIOReturnNotReady;
 	fDWC2 = OSDynamicCast(BCM2837DWC2, provider);
 	if (fDWC2 == NULL) {
 		IOLog("BCM2837USBHostController: provider is not a BCM2837DWC2\n");
@@ -367,13 +398,8 @@ BCM2837USBHostController::UIMInitialize(IOService *provider)
 	}
 
 	/*
-	 * Reserve every USB address BCM2837DWC2's own enumeration already put on
-	 * the wire. IOUSBController::start() is about to call GetNewAddress() for
-	 * the root hub simulation, and GetNewAddress() hands out the first
-	 * address that is neither claimed by an existing IOUSBDevice client nor
-	 * marked pending (IOUSBController.cpp:804-823). Without this it would
-	 * return 1 - which under QEMU is the real, already-addressed usb-hub -
-	 * and every root hub request would then alias a real device.
+	 * Reserve addresses already assigned by the private DWC2 enumerator so
+	 * the family allocator cannot reuse an address that is live on the bus.
 	 */
 	uint32_t reserved = 0;
 	for (uint32_t i = 0; i < fDWC2->deviceCount(); i++) {
@@ -452,7 +478,7 @@ BCM2837USBHostController::UIMInitialize(IOService *provider)
 	}
 
 	// Nothing is queued yet, so the engine starts parked. The first
-	// UIMCreate*Transfer arms it (enqueueTransfer() -> armEngine()).
+	// synchronous UIMReadWrite queues work (enqueueTransfer() -> armEngine()).
 	fEngineRunning = true;
 	fArmedDeadline = 0;
 
@@ -488,7 +514,7 @@ BCM2837USBHostController::UIMFinalize(void)
 		}
 	}
 	if (fAsyncEvent != NULL) {
-		fDWC2->setAsyncNotify(NULL);
+		if (fDWC2 != NULL) fDWC2->setAsyncNotify(NULL);
 		fAsyncEvent->disable();
 	}
 
@@ -505,6 +531,168 @@ BCM2837USBHostController::UIMFinalize(void)
 	}
 
 	return kIOReturnSuccess;
+}
+
+
+#pragma mark - PureDarwin synchronous UIM
+
+IOReturn
+BCM2837USBHostController::endpointActionGated(OSObject *owner, void *arg0, void *, void *, void *)
+{
+	BCM2837USBHostController *me = OSDynamicCast(BCM2837USBHostController, owner);
+	DWC2UIMEndpointActionArgs *args = (DWC2UIMEndpointActionArgs *)arg0;
+	if (me == NULL || args == NULL || args->endpoint == NULL) return kIOReturnBadArgument;
+	Endpoint *endpoint = args->endpoint;
+	DWC2UIMEndpoint *ep = me->findEndpoint(args->address, endpoint->number, endpoint->direction);
+	switch (args->operation) {
+	case DWC2UIMEndpointActionArgs::kOpen:
+		if (ep == NULL) ep = me->createEndpoint(args->address, endpoint->number,
+		    endpoint->direction, endpoint->transferType, endpoint->maxPacketSize, NULL);
+		return ep != NULL ? kIOReturnSuccess : kIOReturnNoMemory;
+	case DWC2UIMEndpointActionArgs::kClose:
+		if (ep != NULL) { ep->retired = true; me->returnTransfers(ep, kIOReturnAborted); me->reapRetiredEndpoints(); }
+		return kIOReturnSuccess;
+	case DWC2UIMEndpointActionArgs::kAbort:
+		if (ep != NULL) me->returnTransfers(ep, kIOReturnAborted);
+		return kIOReturnSuccess;
+	case DWC2UIMEndpointActionArgs::kClear:
+		if (ep != NULL) { me->returnTransfers(ep, kIOReturnAborted); ep->dep.toggle = 0; }
+		return kIOReturnSuccess;
+	}
+	return kIOReturnBadArgument;
+}
+
+IOReturn
+BCM2837USBHostController::enqueueSyncTransferGated(OSObject *owner, void *arg0, void *, void *, void *)
+{
+	BCM2837USBHostController *me = OSDynamicCast(BCM2837USBHostController, owner);
+	DWC2UIMSyncTransferArgs *args = (DWC2UIMSyncTransferArgs *)arg0;
+	if (me == NULL || args == NULL || args->endpoint == NULL || args->buffer == NULL) return kIOReturnBadArgument;
+	Endpoint *endpoint = args->endpoint;
+	DWC2UIMEndpoint *ep = me->findEndpoint(args->address, endpoint->number, endpoint->direction);
+	if (ep == NULL) ep = me->createEndpoint(args->address, endpoint->number,
+	    endpoint->direction, endpoint->transferType, endpoint->maxPacketSize, NULL);
+	if (ep == NULL) return kIOReturnNoMemory;
+	return me->enqueueTransfer(ep, args->completion, args->buffer, NULL,
+	    args->length, args->isIn, false, 0, true);
+}
+
+IOReturn
+BCM2837USBHostController::UIMOpenPipe(USBDeviceAddress address, UInt8 speed, Endpoint *endpoint)
+{
+	(void)speed;
+	if (endpoint == NULL || _workLoop == NULL) return kIOReturnBadArgument;
+	DWC2UIMEndpointActionArgs args = { DWC2UIMEndpointActionArgs::kOpen, address, endpoint };
+	return _workLoop->runAction(endpointActionGated, this, &args);
+}
+
+IOReturn
+BCM2837USBHostController::UIMClosePipe(USBDeviceAddress address, Endpoint *endpoint)
+{
+	if (endpoint == NULL || _workLoop == NULL) return kIOReturnBadArgument;
+	DWC2UIMEndpointActionArgs args = { DWC2UIMEndpointActionArgs::kClose, address, endpoint };
+	return _workLoop->runAction(endpointActionGated, this, &args);
+}
+
+IOReturn
+BCM2837USBHostController::UIMAbortPipe(USBDeviceAddress address, Endpoint *endpoint)
+{
+	if (endpoint == NULL || _workLoop == NULL) return kIOReturnBadArgument;
+	DWC2UIMEndpointActionArgs args = { DWC2UIMEndpointActionArgs::kAbort, address, endpoint };
+	return _workLoop->runAction(endpointActionGated, this, &args);
+}
+
+IOReturn
+BCM2837USBHostController::UIMClearPipeStall(USBDeviceAddress address, Endpoint *endpoint)
+{
+	if (endpoint == NULL || _workLoop == NULL) return kIOReturnBadArgument;
+	DWC2UIMEndpointActionArgs args = { DWC2UIMEndpointActionArgs::kClear, address, endpoint };
+	return _workLoop->runAction(endpointActionGated, this, &args);
+}
+
+IOReturn
+BCM2837USBHostController::UIMDeviceRequest(IOUSBDevRequest *request, USBDeviceAddress address)
+{
+	if (request == NULL || fDWC2 == NULL) return kIOReturnBadArgument;
+	if (request->wLength != 0 && request->pData == NULL) return kIOReturnBadArgument;
+	const DWC2USBDevice *device = fDWC2->findDevice(address);
+	if (device == NULL) return kIOReturnNotReady;
+	DWC2Endpoint endpointZero;
+	if (!fDWC2->makeEndpoint(device, 0, &endpointZero)) return kIOReturnNotReady;
+	uint32_t actualLength = 0;
+	IOReturn ret = fDWC2->controlRequest(&endpointZero, request->bmRequestType,
+	    request->bRequest, request->wValue, request->wIndex, request->wLength,
+	    request->pData, &actualLength);
+	request->wLenDone = (UInt16)(actualLength > request->wLength ? request->wLength : actualLength);
+	return ret;
+}
+
+IOReturn
+BCM2837USBHostController::UIMReadWrite(IOMemoryDescriptor *buffer,
+    USBDeviceAddress address, Endpoint *endpoint, bool isWrite)
+{
+	return UIMReadWrite(buffer, address, endpoint, isWrite, NULL);
+}
+
+IOReturn
+BCM2837USBHostController::UIMReadWrite(IOMemoryDescriptor *buffer,
+    USBDeviceAddress address, Endpoint *endpoint, bool isWrite, IOByteCount *actualLength)
+{
+	if (actualLength != NULL) *actualLength = 0;
+	if (buffer == NULL || endpoint == NULL) return kIOReturnBadArgument;
+	if (fDWC2 == NULL || _workLoop == NULL) return kIOReturnNotReady;
+	IOByteCount ioLength = buffer->getLength();
+	if (ioLength > 0xffffffffULL) return kIOReturnBadArgument;
+	UInt32 length = (UInt32)ioLength;
+	if (length == 0) return kIOReturnSuccess;
+	if (endpoint->transferType != kUSBBulk && endpoint->transferType != kUSBInterrupt) return kIOReturnUnsupported;
+	if (endpoint->direction != (isWrite ? kUSBOut : kUSBIn)) return kIOReturnBadArgument;
+
+	if (_workLoop->onThread()) {
+		DWC2UIMEndpoint *ep = findEndpoint(address, endpoint->number, endpoint->direction);
+		if (ep == NULL) ep = createEndpoint(address, endpoint->number, endpoint->direction,
+		    endpoint->transferType, endpoint->maxPacketSize, NULL);
+		if (ep == NULL) return kIOReturnNoMemory;
+		if (ep->head != NULL || ep->asyncChan >= 0 || fInEngine) return kIOReturnBusy;
+		void *linear = IOMalloc(length);
+		if (linear == NULL) return kIOReturnNoMemory;
+		if (isWrite && buffer->readBytes(0, linear, length) != length) {
+			IOFree(linear, length); return kIOReturnBadArgument;
+		}
+		uint32_t transferred = 0;
+		IOReturn ret = fDWC2->transfer(&ep->dep, linear, length, &transferred, 1000);
+		if (!isWrite && transferred != 0 &&
+		    buffer->writeBytes(0, linear, transferred) != transferred && ret == kIOReturnSuccess) {
+			ret = kIOReturnIOError;
+		}
+		IOFree(linear, length);
+		if (actualLength != NULL) *actualLength = transferred;
+		return ret;
+	}
+
+	DWC2UIMSyncWait wait;
+	wait.status = kIOReturnNotReady;
+	wait.remaining = length;
+	if (semaphore_create(kernel_task, &wait.semaphore, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS)
+		return kIOReturnNoResources;
+	IOUSBCompletion completion;
+	bzero(&completion, sizeof(completion));
+	completion.target = this;
+	completion.parameter = &wait;
+	completion.action = dwc2UIMSyncCompletion;
+	DWC2UIMSyncTransferArgs args = { address, endpoint, buffer, length, !isWrite, completion };
+	IOReturn ret = _workLoop->runAction(enqueueSyncTransferGated, this, &args);
+	if (ret != kIOReturnSuccess) {
+		semaphore_destroy(kernel_task, wait.semaphore);
+		return ret;
+	}
+	kern_return_t waitResult;
+	do { waitResult = semaphore_wait(wait.semaphore); } while (waitResult == KERN_ABORTED);
+	semaphore_destroy(kernel_task, wait.semaphore);
+	if (waitResult != KERN_SUCCESS) return kIOReturnError;
+	UInt32 transferred = wait.remaining <= length ? length - wait.remaining : 0;
+	if (actualLength != NULL) *actualLength = transferred;
+	return wait.status;
 }
 
 #pragma mark - Endpoint bookkeeping
@@ -788,7 +976,7 @@ BCM2837USBHostController::reapRetiredEndpoints(void)
 IOReturn
 BCM2837USBHostController::enqueueTransfer(DWC2UIMEndpoint *ep, IOUSBCompletion completion,
     IOMemoryDescriptor *memDesc, const void *inlineData, UInt32 length,
-    bool isIn, bool usePid, UInt8 pid)
+    bool isIn, bool usePid, UInt8 pid, bool synchronous)
 {
 	DWC2UIMTransfer *xfer = (DWC2UIMTransfer *)IOMalloc(sizeof(DWC2UIMTransfer));
 	if (xfer == NULL) {
@@ -802,6 +990,7 @@ BCM2837USBHostController::enqueueTransfer(DWC2UIMEndpoint *ep, IOUSBCompletion c
 	xfer->isIn = isIn;
 	xfer->usePid = usePid;
 	xfer->pid = pid;
+	xfer->synchronous = synchronous;
 
 	if (inlineData != NULL) {
 		if (length > sizeof(xfer->inlineData)) {
@@ -909,7 +1098,9 @@ BCM2837USBHostController::serviceTransfer(DWC2UIMEndpoint *ep, bool *progressed)
 			xfer->stallStart = now;
 		}
 		UInt32 limitMS = xfer->usePid ? kControlStageTimeoutMS :
-		    (xfer->isIn ? 0 : kDataOutTimeoutMS);
+		    (xfer->isIn ? (xfer->synchronous ?
+		        (ep->transferType == kUSBInterrupt ? kInterruptInTimeoutMS : kDataInTimeoutMS) : 0) :
+		        kDataOutTimeoutMS);
 		if (limitMS != 0) {
 			uint64_t limitAbs;
 			clock_interval_to_absolutetime_interval(
@@ -1038,7 +1229,7 @@ BCM2837USBHostController::startAsync(DWC2UIMEndpoint *ep)
 		return true;
 	}
 	if (fAsyncEvent == NULL || ep->retired || ep->head == NULL ||
-	    ep->transferType != kUSBBulk || ep->direction != kUSBIn) {
+	    ep->head->synchronous || ep->transferType != kUSBBulk || ep->direction != kUSBIn) {
 		return false;
 	}
 
@@ -2243,35 +2434,18 @@ BCM2837USBHostController::PublishEnumeratedDevice(const DWC2USBDevice *dev)
 	default:		speed = kUSBDeviceSpeedFull;	break;
 	}
 
-	IOUSBDevice *nub = IOUSBDevice::NewDevice();
-	if (nub == NULL) {
-		return kIOReturnNoMemory;
-	}
-
 	/*
-	 * The V2 form, so IOUSBControllerV2::CreateDevice() records this device's
-	 * high-speed ancestor hub and port. BCM2837DWC2's own transfer engine gets
-	 * its split-transaction routing from its enumeration table rather than
-	 * from here, but the family publishes these as registry properties and
-	 * uses them for its own bookkeeping, so they must be right either way.
+	 * The pinned PureDarwin IOUSBControllerV2::CreateDevice() is an
+	 * unsupported stub. Use the functional IOUSBController base helper:
+	 * it creates/configures the nub and obtains descriptors through our
+	 * synchronous UIMDeviceRequest implementation above.
 	 */
-	// IOUSBControllerV2::CreateDevice() (IOUSBControllerV2.cpp:659-678)
-	// takes the parent hub and derives the transaction translator from
-	// _highSpeedHub[hub] - set only for hubs it created itself. Hubs here
-	// are never published, so that lookup is always 0 and a device behind a
-	// full-speed hub would get that hub as its TT. Pass the TT this driver
-	// already resolved (splitHubAddr/Port, the high-speed hub whose
-	// translator it uses) when there is one; CreateDevice() then records it
-	// as-is through the same "first non high speed device" branch.
-	USBDeviceAddress ttHub = dev->splitHubAddr ? dev->splitHubAddr : dev->parentHubAddr;
-	int ttPort = dev->splitHubAddr ? dev->splitHubPort : dev->parentPort;
-	IOReturn err = CreateDevice(nub, dev->address, (UInt8)dev->maxPacket0, speed,
-	    kUSB500mAAvailable, ttHub, ttPort);
-	if (err != kIOReturnSuccess) {
-		IOLog("BCM2837USBHostController: CreateDevice(addr %u) failed (0x%x)\n",
-		    dev->address, err);
-		nub->release();
-		return err;
+	IOUSBDevice *nub = CreateAndConfigureDevice(dev->address, speed,
+	    (UInt8)dev->maxPacket0);
+	if (nub == NULL) {
+		IOLog("BCM2837USBHostController: CreateAndConfigureDevice(addr %u) failed\n",
+		    dev->address);
+		return kIOReturnError;
 	}
 
 	IOLog("BCM2837USBHostController: published IOUSBDevice %04x:%04x at address %u "
@@ -2279,36 +2453,34 @@ BCM2837USBHostController::PublishEnumeratedDevice(const DWC2USBDevice *dev)
 	    dev->deviceClass, (speed == kUSBDeviceSpeedHigh) ? "high" :
 	    ((speed == kUSBDeviceSpeedLow) ? "low" : "full"));
 
-	// The hub side of this device's port (DAR-372; see BCM2837USBPortPolicy).
-	// Before registerService(), so no driver can match and suspend the
-	// device before its hub parent exists.
+	// Install the hub policy before start/register so suspend/resume
+	// messages have a live parent-port implementation when matching begins.
 	BCM2837USBPortPolicy *policy = BCM2837USBPortPolicy::withDevice(this, nub);
 	if (policy != NULL) {
-		nub->SetHubParent(policy);      // retains it
+		nub->SetHubParent(policy);
 		policy->release();
 	} else {
 		IOLog("BCM2837USBHostController: no hub policy for address %u - "
 		    "SuspendDevice() will not send kIOUSBMessagePortHasBeenResumed "
 		    "(DAR-372)\n", dev->address);
 	}
-
-	// CreateDevice() attaches and starts the nub but deliberately does not
-	// register it for matching - CreateRootHubDevice() does that separately
-	// for the root hub. This is the equivalent step for a real device, and it
-	// is what lets AppleUSBCDC's IOUSBDevice personality match.
+	if (!nub->attach(this)) {
+		IOLog("BCM2837USBHostController: attach(addr %u) failed\n", dev->address);
+		nub->release();
+		return kIOReturnNoResources;
+	}
+	if (!nub->start(this)) {
+		IOLog("BCM2837USBHostController: start(addr %u) failed\n", dev->address);
+		nub->detach(this);
+		nub->release();
+		return kIOReturnError;
+	}
 	nub->registerService();
 
-	// DAR-298: NewDevice() (above) hands back a reference owned by this
-	// function. CreateDevice()'s successful attach() already gave the
-	// registry its own, independent reference (real
-	// IORegistryEntry::attachToParent() -> makeLink() adds this nub to
-	// the parent's child OSArray, and OSArray::setObject() retains -
-	// confirmed by reading xnu-7195's own IORegistryEntry.cpp, not
-	// assumed), so this function's own reference must be released once
-	// it's done using the local pointer, same as the error path above
-	// already does. Left unreleased, every enumerated device leaked one
-	// refcount - real, compounding IORegistry bloat on repeated
-	// enumeration/hot-plug cycles.
+	// attach() links the nub into its registry parent, which retains it.
+	// This function still owns the reference returned by NewDevice(), so
+	// release that local reference after registration; otherwise each
+	// enumeration leaks one retain across hot-plug cycles.
 	nub->release();
 
 	return kIOReturnSuccess;

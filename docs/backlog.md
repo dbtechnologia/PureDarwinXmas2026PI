@@ -1,29 +1,90 @@
-# Backlog
+# Pendências integrais — PureDarwin 2026 / BCM2837
 
-**Migrated to Linear, 2026-08-31.** Every open bug this file tracked (all
-P0/P1/P2/P3 numbered items and all `d`-prefixed userland-library-debt
-items) now has its own individually-detailed Linear issue in the **Darwin**
-project (team **DAR**), each with a `bug` label, a native priority
-(P0→Urgent, P1→High, P2→Medium, P3→Low), and at least one system-area
-label (`kernel`, `storage`, `usb`, `network`, `crypto`, `launchd`, `dyld`,
-`pid1-init`, `static-linking`, `daemon`, `userland-libc`,
-`userland-commands`, `iokit`, `auth`, `duplicate-symbols`). Search Linear
-for these instead of this file going forward.
+Este backlog substitui a lista resumida. A ordem é por dependência: boot e providers fundamentais primeiro; consumidores e serviços depois; interface gráfica e aceitação por último. Não marcar item como concluído apenas por existir fonte na árvore.
 
-Real dylib-vs-dylib and binary-vs-loaded-dylib duplicate-symbol counts
-(from `tools/userland_staging/dup_symbol_audit.sh --summary`, as of
-2026-08-30) also each got their own Linear issue — one per shipped dylib
-with a nonzero duplicate count, one per shipped binary with a nonzero
-shadow count.
+## A. Boot, firmware e identidade
+- [ ] Tratar Pi 2 Model B v1.1 (BCM2836/Cortex-A7/ARMv7) como alvo separado: kernel, loader, toolchain, Nix e userland de 32 bits.
+- [ ] Validar Pi 2 Model B v1.3 (BCM2837B0) usando o DTB Pi 2B e confirmar clock/thermal via FDT/firmware.
+- [ ] Validar Pi 3 Model B com BCM2837 e BCM2837B0; não assumir um único SoC para todos os lotes.
+- [ ] Confirmar que a imagem contém `bcm2710-rpi-2-b.dtb`, `bcm2710-rpi-3-b.dtb` e `bcm2710-rpi-3-b-plus.dtb`, com leitura de volta da partição FAT.
+- [ ] Testar FDT real, U-Boot EFI e xnu-loader em Pi 2 v1.2/v1.3, Pi 3B e Pi 3B+.
+- [ ] Confirmar mapa EFI, página zero/spin table, `physBase/memSize`, reserved-memory, framebuffer e memória VideoCore.
+- [ ] Confirmar endereços bus-to-physical, janelas DMA e endereços MMIO por FDT.
+- [ ] Gerar manifest/hash de todos os artefatos pinados e produzidos.
+- [ ] Fechar RTC/time, reboot, power-off, watchdog, thermal e clock/frequency.
 
-The full verbatim final content of this file (everything that was here
-before migration) is archived in `docs/historic/backlog.md`'s "Fifth
-archive pass, 2026-08-31" section.
+## B. XNU, IOKit, CPU e interrupções
+- [ ] Auditar aplicação dos patches XNU/IOKit na árvore XNU 12377.
+- [ ] Fechar QA7, ARMCTRL cascata, timer/FIQ, IPI, afinidade, MPIDR e SMP de quatro CPUs.
+- [ ] Validar registro/enable/dispatch/disable/synchronize/unregister/rollback dos CPUICs.
+- [ ] Auditar lifecycle e matching de cada provider/personality e todos os recursos MMIO.
+- [ ] Testar SMP/IRQ concorrente e teardown físico nas quatro revisões/placas.
 
-**Not migrated, and not covered by this pointer**: `docs/static-linking-cleanup-plan.md`
-is a separate, actively-maintained document (a concurrent effort owns it)
-— it was deliberately left untouched by this migration except for a
-handful of its own "Consciously deferred, not silently skipped" items,
-which were filed to Linear as their own tracked issues without editing
-that source file. Check that file directly for current static-linking
-work in progress.
+## C. SD, SDIO e raiz
+- [ ] Confirmar um único host SD provider por nó FDT; separar SD boot de SDIO Wi-Fi.
+- [ ] Fechar SDHCI, clocks, divisores, reset, PIO/DMA, timeouts e recovery.
+- [ ] Fechar controller SDHCI → IOStorageFamily → IOMedia/partição → ext4/Ext4FileSystemDriver → root mount; reutilizar as famílias/filesystem existentes, sem reimplementar ext4 ou VFS.
+- [ ] Validar SDIO CMD52/CMD53, IRQ, power/reset e identificação dos dois rádios.
+- [ ] Testar leitura/escrita, journal, flush e reboot nos três modelos.
+
+## D. USB e Ethernet
+
+**Estado da branch:** a composição do KEXT separado `BCM2837DWC2` e sua inclusão no build/Kernel Collection passaram pela validação de build #784. Isso prova compilação da imagem bootstrap, não matching IOKit, enumeração, tráfego nem recovery. A ponte ativa usa `BCM2837USBController : IOUSBController` síncrono conforme a API PureDarwin pinada; `BCM2837USBHostController : IOUSBControllerV2` é histórico e não é o contrato ativo. Todos os gates funcionais e físicos abaixo continuam abertos.
+- [ ] Validar em execução o KEXT BCM2837DWC2 já selecionado no build, com BCM2837USBController/IOUSBController síncrono e matching FDT.
+- [ ] Fechar reset, FIFO, DMA, IRQ, hub, enumeração, endpoints, split, async IN, cancelamento, timeout, ZLP/NAK/STALL e recovery.
+- [ ] Selecionar e validar IOUSBFamily, IOUSBHIDDriver, IOUSBCompositeDriver, AppleUSBMergeNub e IOUSBMassStorageClass existentes na KC/imagem; não reimplementar classes USB.
+- [ ] Integrar e validar o driver FreeBSD `smsc` via fbsdkpi USB para LAN9514 + SMSC9514USBTransport (manter transporte local somente onde o contrato fbsdkpi não cobrir).
+- [ ] Resolver LAN7800 (Pi 3B+) por auditoria de cobertura FreeBSD `smsc`/LinuxKPI `lan78xx`; preferir driver upstream via fbsdkpi e manter o driver local apenas se a cobertura for incompleta.
+- [ ] Conectar NICs a IONetworkingFamily/BSD e validar configd/DHCP/DNS/sshd; TCP/IP, sockets, routing e VFS já são fornecidos pelo XNU/PureDarwin, não reimplementá-los.
+- [ ] Testar HID, hub, armazenamento, rede e stress USB em hardware.
+
+## E. Wi-Fi e Bluetooth
+- [ ] Integrar Wi-Fi Cypress pelo caminho IO80211Family + FreeBSD net80211/LinuxKPI/fbsdkpi (avaliar brcmfmac) e ligar ao host SDIO correto; não criar stack 802.11/WPA paralela.
+- [ ] Validar firmware/NVRAM/CLM/MAC/regulatory data para CYW43438 e CYW43455.
+- [ ] Fechar scan, WPA2 association, DHCP, reconnect e tráfego sustentado.
+- [ ] Integrar BCM43430Bluetooth, PL011/H4, BT_ON, RTS/CTS e firmware/patch por chip.
+- [ ] Reutilizar stacks/protocolos HCI/L2CAP/SDP/RFCOMM/HID/BLE-GATT e daemons BSD/PureDarwin; adaptar PL011/H4, BT_ON, RTS/CTS e firmware por chip.
+- [ ] Testar ausência de rádio no Pi 2 sem bloqueio do boot.
+
+## F. GPIO, DMA, PWM e áudio
+- [ ] Adaptar provider BCM2837DMA aos contratos IOKit/XNU; reutilizar rotinas/semântica DMA existentes no BSD quando compatíveis, fechando lifecycle, IRQ, cache, alinhamento e limites.
+- [ ] Adaptar GPIO BCM2837 ao provider IOKit usando a semântica e os drivers bcm2835 do FreeBSD como referência; fechar mux/pulls/interrupts e serialização.
+- [ ] Integrar PWM clock manager, GPIO mux e shutdown seguro.
+- [ ] Integrar BCM2837PWMAudio à IOAudioFamily e imagem.
+- [ ] Validar PWM1/GPIO45 no Pi 2 v1.2 e GPIO41 nas Pi 3.
+- [ ] Testar áudio físico, DMA, canais, sample rates e teardown.
+
+## G. Framebuffer, VideoCore, VCHIQ e V3D
+- [ ] Validar GOP framebuffer, stride, formato, tamanho, cacheability e mapeamentos kernel/user.
+- [ ] Reutilizar protocolo e implementação VCHIQ do ecossistema Linux/Raspberry Pi, com glue IOKit para mailbox/slots/pagelists/DMA/cache/IRQ e user client.
+- [ ] Reutilizar VC4/V3D DRM e validadores upstream; integrar por LinuxKPI/fbsdkpi se suportado ou manter glue IOKit BCM2837 para power/MMIO/IRQ/ASB/buffer objects/sync.
+- [ ] Validar isolamento e limites DMA dos user clients.
+- [ ] Integrar vídeo/decodificação somente com firmware, ABI e testes fechados.
+- [ ] Provar aceleração em hardware; software rendering não conta como V3D.
+
+## H. Userland e AppKit
+- [ ] Validar dyld/libSystem/objc4/Foundation/launchd/XPC/configd na imagem final Darwin 25.
+- [ ] Integrar serviços de rede, storage, time, audio e Bluetooth respeitando hardware opcional.
+- [ ] Usar e expor as derivações genéricas `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld`; não usar `appkitMsmArm64Build` no BCM2837.
+- [ ] Instalar a closure CoreFoundation/Foundation/objc4/libSystem/Onyx2D/CoreGraphics/CoreText/QuartzCore/ApplicationServices/CoreServices/Carbon/fonts/Wayland/WindowServer/compositor.
+- [ ] Configurar `neuswc` com backend Darwin framebuffer/input e validar `IOGOPFramebuffer` como `IOFramebuffer`, mais IOHIDManager.
+- [ ] Rodar `appkit-ff`, `cg-ff` e `frameworks-ff` na imagem Pi e corrigir símbolos/ABI ausentes.
+- [ ] Testar NSApplication/NSWindow/NSView, texto/fontes/eventos/menus/pasteboard, teclado/mouse e fechamento no GOP real.
+- [ ] Validar memória/pressão em 1 GB e processos de longa duração.
+
+## I. Aceitação e release
+- [ ] Build limpo, artefatos e checksums reproduzíveis.
+- [ ] Confirmar KEXTs instalados/carregados, matching, dependências e ausência de bundles de outros SoCs.
+- [ ] Testar boot completo e root mount nas três placas.
+- [ ] Testar USB/HID, LAN, Wi-Fi/BT presentes, áudio, framebuffer e AppKit por placa.
+- [ ] Testar stress, recovery, reboot, power-off e falha de dispositivos opcionais.
+- [ ] Publicar matriz de compatibilidade com logs e evidências.
+- [ ] Não fazer merge em master sem autorização.
+
+## Estratégia obrigatória de reuso BSD/FreeBSD\n- A matriz técnica completa está em [bsd-reuse-matrix.md](bsd-reuse-matrix.md).\n- Não reimplementar BSD TCP/IP, VFS, sockets, routing, POSIX, ext4, IOStorageFamily, IOUSBFamily ou class drivers já presentes no PureDarwin.\n- Usar fbsdkpi para drivers FreeBSD/Linux nos buses que seus wrappers suportam; DWC2 host, SDHCI/SDIO e MMIO BCM2837 ainda exigem provider/plataforma IOKit.\n- Priorizar FreeBSD `dwcotg` e `smsc` (há configuração arm64 Broadcom específica para RPi3) antes de duplicar o host/ethernet local.\n\n## Evidência atual
+- GitHub Actions #784 aprovou a geração da imagem bootstrap e os contratos estáticos; não prova boot físico, root mount, matching IOKit nem funcionamento de periféricos.
+- A fotografia física do Pi 3B+ mostra o kernel/FDT avançando até `MCFG: not found in ACPI`; a causa da interrupção não foi identificada. A ausência de MCFG não é, isoladamente, erro nesta plataforma FDT.
+- A captura mais recente mostra DRAM extent 0x38000000 (896 MiB); ainda é necessário reconciliar com o 1 GiB do DTB e o mapa EFI/reservas.
+- O fluxo atual de CI não executa boot QEMU do artefato bootstrap atual. Os scripts QEMU existentes têm imagens/dependências próprias e precisam de adaptação/comprovação antes de serem conectados a esse build.
+- Plano de execução por fases, loop VM→correção→regressão→VM e critérios de release: [plano mestre](implementation-execution-plan.md).
+- Consulte [auditoria integral](implementation-audit.md), [plano USB](usb-support-plan.md) e [rota de implementação](implementation-route.md).
