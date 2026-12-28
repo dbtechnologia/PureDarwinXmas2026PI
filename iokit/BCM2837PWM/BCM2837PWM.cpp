@@ -50,14 +50,15 @@ BCM2837PWM::start(IOService *provider)
 		return false;
 	}
 	// Audio is on by default; boot-arg audio=0 turns it off (DARW-320). A node
-	// marked "sim-only" (devicetrees/rpi3-pwmtest.dts, for QEMU, which maps no
-	// PWM block) is only used with pwm-sim=1, since touching the registers
-	// there takes an external abort.
+	// marked "sim-only" (tools/qemu_boot_test.py, since QEMU maps no PWM block
+	// and touching the registers there takes an external abort) or the
+	// boot-arg pwm-sim=1 keeps the registers in RAM.
 	uint32_t audioArg = 1, simArg = 0, testArg = 0;
 	PE_parse_boot_argn("audio", &audioArg, sizeof(audioArg));
-	bool wantSim = PE_parse_boot_argn("pwm-sim", &simArg, sizeof(simArg)) && simArg;
+	bool wantSim = provider->getProperty("sim-only") != NULL ||
+	    (PE_parse_boot_argn("pwm-sim", &simArg, sizeof(simArg)) && simArg);
 	bool wantTest = PE_parse_boot_argn("pwm-test", &testArg, sizeof(testArg)) && testArg;
-	if ((audioArg == 0 && !wantTest && !wantSim) || (provider->getProperty("sim-only") && !wantSim)) {
+	if (audioArg == 0 && !wantTest && !wantSim) {
 		return false;
 	}
 	fRegMap = provider->mapDeviceMemoryWithIndex(0);
@@ -67,12 +68,11 @@ BCM2837PWM::start(IOService *provider)
 		return false;
 	}
 	fRegs = (volatile uint32_t *)fRegMap->getVirtualAddress();
-	uint32_t sim = 0;
-	fSim = PE_parse_boot_argn("pwm-sim", &sim, sizeof(sim)) && sim;
+	fSim = wantSim;
 	if (fSim) {
 		bzero(fSimRegs, sizeof(fSimRegs));
 		fRegs = fSimRegs;       // never touch the (unmapped on QEMU) hardware
-		IOLog("BCM2837PWM: simulated (pwm-sim=1), registers in RAM\n");
+		IOLog("BCM2837PWM: simulated, registers in RAM\n");
 	}
 	fLock = IOLockAlloc();
 	if (fLock == NULL) {

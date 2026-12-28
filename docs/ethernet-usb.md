@@ -20,7 +20,7 @@ O caminho LAN9514 teve falhas históricas de transferência bulk sob carga. A in
 ## Estado
 
 - **LAN7800:** está no Kernel Collection. No emulador, `en0` obtém DHCP e responde a `ping` de 56, 1400 e 462 bytes; 462 produz uma transferência de 512 bytes, que só termina com ZLP. No Pi 3B+ físico o chip enumerou, mas `en0` ainda não foi testada com estas correções.
-- **LAN9514:** está no Kernel Collection pelo transporte direto do DWC2. Nunca foi testada.
+- **LAN9514:** é um driver IOKit associado por VID/PID, como o LAN7800. Passa nos mesmos testes do emulador; nunca foi testada em placa.
 
 ## Contratos com o PureDarwin
 

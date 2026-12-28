@@ -45,7 +45,8 @@ public:
 		kTxBufferSize  = 2048,        // one frame + TX_CMD_A/B
 	};
 
-	virtual bool init(OSDictionary *properties, SMSCUSBTransport *transport);
+	virtual bool init(OSDictionary *properties, SMSCUSBTransport *transport,
+	    uint32_t usbPacketSize);
 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
 	virtual void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
 	virtual void free(void) APPLE_KEXT_OVERRIDE;
@@ -110,7 +111,6 @@ private:
 		kUsbCfgBce = 1U << 5,      // burst cap enable
 
 		kBulkInDelay = 0x0800,     // MUGE_DEFAULT_BULK_IN_DELAY
-		kHsUsbPktSize = 512,       // MUGE_HS_USB_PKT_SIZE
 		kFifoSize = 12 * 1024,     // MUGE_MAX_RX/TX_FIFO_SIZE
 
 		kIntEpPhy = 1U << 17,
@@ -179,6 +179,7 @@ private:
 	enum { kLinkPollIntervalMS = 1000, kRxPollIntervalMS = 4, kRxBurstCap = 64 };
 
 	SMSCUSBTransport    *fTransport;   // not owned
+	uint32_t             fUsbPacketSize; // bulk IN max packet: 512 high speed, 64 full
 	IOEthernetAddress    fMAC;
 	IONetworkInterface  *fInterface;   // set by enable()
 	IONetworkInterface  *fNetif;       // attachInterface()'s

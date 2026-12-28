@@ -58,6 +58,7 @@ public:
                    UInt32 noDataTimeout, UInt32 completionTimeout,
                    IOByteCount reqCount) override;
 
+    void UpdateBootHeader(void);
     IOReturn PublishEnumeratedDevice(const DWC2USBDevice *dev);
     void RemoveAllDevices(void);
     void PurgeAllEndpoints(void);
@@ -78,6 +79,9 @@ private:
         UInt32 abortGeneration;
         Endpoint geometry;
         DWC2Endpoint hardware;
+        int parkedChannel;      // bulk IN left on a channel of its own, 0 if none
+        UInt32 parkedLength;
+        bool reading;           // a thread is waiting on it
     };
 
     BCM2837DWC2 *fDWC2;
@@ -90,6 +94,10 @@ private:
 
     EndpointEntry *findEndpointLocked(USBDeviceAddress address,
                                       UInt8 endpointNumber, UInt8 direction);
+    void unparkLocked(EndpointEntry *entry);
+    bool readParkedLocked(EndpointEntry **entryRef, IOMemoryDescriptor *buffer,
+                          UInt32 totalLength, UInt32 timeoutMS,
+                          UInt32 *completed, IOReturn *result);
     IOReturn transferSync(IOMemoryDescriptor *buffer, USBDeviceAddress address,
                           Endpoint *endpoint, bool isWrite,
                           IOByteCount totalLength, UInt32 timeoutMS,

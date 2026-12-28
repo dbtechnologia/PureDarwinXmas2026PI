@@ -45,7 +45,7 @@ index f9bcd0a4406a..8e4291941aca 100644
 +      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
 +      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
 +      "PDArmPlatformExpert" "BCM2837DWC2"
-+      "msdosfs.kext"
++      "msdosfs.kext" "IOAudioFamily.kext" "PDUSBAudio.kext" "BCM2837Audio.kext"
 +      "IOUSBFamily" "IOUSBCompositeDriver.kext"
        "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
 -      "RavynXHCIPort.kext" "IOVirtIOGPU.kext" "IOVirtIOBlock.kext"
@@ -90,7 +90,7 @@ index f9bcd0a4406a..8e4291941aca 100644
 +      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
 +      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
 +      "PDArmPlatformExpert.kext" "BCM2837DWC2.kext"
-+      "msdosfs.kext"
++      "msdosfs.kext" "IOAudioFamily.kext" "PDUSBAudio.kext" "BCM2837Audio.kext"
 +      "IOUSBFamily.kext" "IOUSBCompositeDriver.kext"
        "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
 -      "RavynXHCIPort.kext" "IOVirtIOGPU.kext" "IOVirtIOBlock.kext"
@@ -200,7 +200,7 @@ index d725222dea45..3499196fda39 100644
            // lib.optionalAttrs (b ? kcBase) { inherit (b) kcBase; } // extra);
        kcArm64DebugBuild = boardKc "virt" kernelArm64VirtDebugBuild { };
        kcArm64ReleaseBuild = boardKc "virt" kernelArm64VirtBuild { };
-@@ -1275,21 +1278,21 @@ let
+@@ -1275,21 +1278,23 @@ let
          bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=0 hid-legacy-shim=1 msgbuf=1048576 boot-uuid=${lib.toUpper rootUUID} qwxvariant=LE_X13S pdmsm=1 pdmsmfb=1 csr-active-config=0x20 dtrace_kernel_symbol_mode=1";
        };
        imageArm64Bcm2837Build = pkgs.callPackage ../image.nix {
@@ -228,7 +228,9 @@ index d725222dea45..3499196fda39 100644
 +        rootMB = 1536;
 +        # serial bit 1 is input: without it the login prompt is printed but nothing can be
 +        # typed. gopconsole and the mirror put the same console on HDMI.
-+        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=3 gopconsole=1 serial_video_mirror=1 no_interrupt_masked_debug=1";
++        # slto_us: the 0.25 s default is meant for Apple cores, and an emulator host can pause a
++        # CPU for longer than that while it holds a scheduler lock. A real deadlock still panics.
++        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=3 gopconsole=1 serial_video_mirror=1 no_interrupt_masked_debug=1 slto_us=4000000";
        };
        imageArm64VirtMinimalReleaseBuild = pkgs.callPackage ../image.nix {
          baseSystem = splitBaseSystemArm64VirtMinimalRelease;
@@ -251,7 +253,7 @@ index 6f7703a55469..074d8ca4d832 100644
  stdenv.mkDerivation {
    pname = "puredarwin-kc-arm64-bcm2837";
    version = "0.1";
-@@ -15,28 +20,64 @@ stdenv.mkDerivation {
+@@ -15,28 +20,67 @@ stdenv.mkDerivation {
  
    buildPhase = ''
      runHook preBuild
@@ -308,6 +310,9 @@ index 6f7703a55469..074d8ca4d832 100644
        -kext "$KEXTS/IOGOPFramebuffer.kext" \
 +      -kext "$KEXTS/PDIOSurface.kext" \
 +      -kext "$KEXTS/PDSerialHID.kext" \
++      -kext "$KEXTS/IOAudioFamily.kext" \
++      -kext "$KEXTS/PDUSBAudio.kext" \
++      -kext "$KEXTS/BCM2837Audio.kext" \
 +      -kext "$KEXTS/PDKeyStore.kext" \
        "''${codeless[@]}" \
 -      -o kernel

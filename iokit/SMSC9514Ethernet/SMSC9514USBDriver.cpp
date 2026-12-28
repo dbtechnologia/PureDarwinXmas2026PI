@@ -1,13 +1,10 @@
 /*
- * SMSC9514USBDriver / SMSC9514FamilyTransport (DAR-353 stage 3). See the
- * header for why this exists next to the legacy SMSC9514USBTransport.
+ * SMSC9514USBDriver / SMSC9514FamilyTransport (DAR-353 stage 3).
  *
- * Register access is the same vendor-request protocol the legacy transport
- * uses and real silicon confirmed (SMSC9514USBTransport.cpp: bRequest 0xA0
- * write / 0xA1 read, wValue 0, wIndex = register offset, 4 little-endian
- * bytes; Linux smsc95xx_write_reg()/smsc95xx_read_reg()). Only the path
- * to the wire changes: IOUSBDevice::DeviceRequest() and IOUSBPipe instead
- * of BCM2837DWC2::controlRequest()/transfer().
+ * Register access is a vendor request: bRequest 0xA0 write / 0xA1 read,
+ * wValue 0, wIndex = register offset, 4 little-endian bytes (Linux
+ * smsc95xx_write_reg()/smsc95xx_read_reg()), sent with
+ * IOUSBDevice::DeviceRequest(); frames go through IOUSBPipe.
  */
 
 #include "SMSC9514USBDriver.h"
@@ -153,7 +150,7 @@ SMSC9514FamilyTransport::writeRegister(uint32_t offset, uint32_t value)
  * answer. PureDarwin's IOUSBController is synchronous: Read() moves the data
  * and runs the completion on the calling thread before it returns, passing the
  * bytes moved (Apple's passes the bytes left). So this asks once, with the
- * short bound SMSC9514USBTransport::bulkIn() uses for the same poll.
+ * short bound.
  */
 struct SMSCReadResult {
 	UInt32 actual;
@@ -241,8 +238,7 @@ SMSC9514FamilyTransport::bulkOut(const void *buf, uint32_t len)
 	 *
 	 * DAR-465: a TIMED-OUT Write is cleared but not retried. The UIM fails
 	 * a bulk OUT with kIOUSBTransactionTimeout after 5 s without progress
-	 * (kDataOutTimeoutMS, BCM2837USBHostController.cpp:191, applied at
-	 * :908-921); kIOReturnTimeout
+	 * (kDataOutTimeoutMS in BCM2837USBController.cpp); kIOReturnTimeout
 	 * is kept because a real Pi returned it once (2026-09-25). Either way
 	 * part of the frame may already be in the LAN9514's TX FIFO. Re-sending
 	 * the frame whole on top of that misframes the TX stream, so return
@@ -430,7 +426,7 @@ SMSC9514USBDriver::start(IOService *provider)
 	}
 
 	fEthernet = new SMSC9514Ethernet;
-	if (fEthernet == NULL || !fEthernet->init(NULL, fTransport) ||
+	if (fEthernet == NULL || !fEthernet->init(NULL, fTransport, fBulkIn->GetMaxPacketSize()) ||
 	    !fEthernet->attach(this)) {
 		IOLog("SMSC9514USBDriver: SMSC9514Ethernet init/attach failed\n");
 		OSSafeReleaseNULL(fEthernet);

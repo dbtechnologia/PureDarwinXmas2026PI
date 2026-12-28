@@ -14,8 +14,7 @@
  * its Ethernet function hangs off one of that hub's own internal downstream
  * ports. So reaching Ethernet requires hub descriptor parsing, per-port
  * power, per-port reset and port-status polling - not optional extras, the
- * only path to the wire (docs/usb-support-plan.md's "hub-in-the-path" note,
- * which flagged this precisely so it would not be rediscovered mid-way).
+ * only path to the wire.
  *
  * Cascaded hubs are walked (hubEnumeratePorts() recurses, up to USB's five
  * tiers), because devices plugged into the Pi's USB ports can themselves be
@@ -26,7 +25,6 @@
  */
 
 #include "BCM2837DWC2.h"
-#include "SMSC9514USBTransport.h"
 
 // Enough for a full configuration descriptor with several interfaces and
 // endpoints; the LAN9514's is far smaller.
@@ -93,14 +91,6 @@ BCM2837DWC2::publishable(const DWC2USBDevice *dev) const
 	if (dev->deviceClass == 9 /* USB hub class */) {
 		IOLog("BCM2837DWC2: skipping hub at address %u (no hub driver "
 		      "vendored; enumerateBus already walked its ports)\n", dev->address);
-		return false;
-	}
-	if (fEthernetDriver != NULL &&
-	    SMSC9514USBTransport::findEthernetFunction(this) == dev) {
-		// Already hand-wired to SMSC9514Ethernet. Publishing a nub for it
-		// too would let a second driver open the same endpoints.
-		IOLog("BCM2837DWC2: address %u already claimed by SMSC9514Ethernet\n",
-		    dev->address);
 		return false;
 	}
 	return true;
@@ -355,6 +345,9 @@ BCM2837DWC2::parseConfiguration(DWC2USBDevice *dev, const uint8_t *cfg, uint32_t
 			inAltSetting = (id->bAlternateSetting != 0);
 			if (!inAltSetting) {
 				currentInterfaceClass = id->bInterfaceClass;
+				if (id->bInterfaceClass == 0x03 && id->bInterfaceProtocol < 8) {
+					dev->bootProtocols |= 1 << id->bInterfaceProtocol;
+				}
 				if (!haveInterface) {
 					firstInterfaceClass = id->bInterfaceClass;
 					haveInterface = true;

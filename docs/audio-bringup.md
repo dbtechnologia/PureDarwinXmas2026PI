@@ -21,6 +21,8 @@ Fontes de referência: [Pi 2 v1.2 DTS](https://github.com/raspberrypi/linux/blob
 - `BCM2837PWMAudioDevice`: expõe o dispositivo pela API IOAudioFamily.
 - `BCM2837GPIO`: serializa atualizações de GPFSEL para evitar perda de bits entre drivers.
 
+O kext `BCM2837Audio` reúne os três drivers (`patches/puredarwin-bcm2837-xnu-audio.patch`). O DTB do firmware traz `pwm@7e20c000` desligado, e o loader descarta nós desligados; o script de imagem grava `status = "okay"` na cópia que vai para o cartão. No QEMU, que não tem PWM, a propriedade `sim-only` no nó mantém os registradores em RAM.
+
 ## Validação necessária
 
 Em cada placa, confirmar GPIO/PWM, clock efetivo, frequência de amostragem, DMA, canais esquerdo/direito, mute e parada limpa. A compilação do driver não prova saída física de áudio. A Pi 2 v1.2 deve ser testada separadamente para garantir que PWM1 esteja no GPIO45.

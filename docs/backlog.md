@@ -95,4 +95,4 @@ A imagem inicializa até o shell root em QEMU `raspi3b` (veja [evidência de boo
 - A captura mais recente mostra DRAM extent 0x38000000 (896 MiB); ainda é necessário reconciliar com o 1 GiB do DTB e o mapa EFI/reservas.
 - A CI inicializa o artefato em QEMU `raspi3b` com `tools/qemu_boot_test.py`. Os outros scripts QEMU do repositório ainda usam imagens próprias e não foram ligados a esse build.
 - Plano de execução por fases, loop VM→correção→regressão→VM e critérios de release: [plano mestre](implementation-execution-plan.md).
-- Consulte [auditoria integral](implementation-audit.md), [plano USB](usb-support-plan.md) e [rota de implementação](implementation-route.md).
+- Consulte [auditoria](implementation-audit.md).

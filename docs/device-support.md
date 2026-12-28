@@ -38,9 +38,9 @@ Até que cada etapa seja comprovada, o status daquela placa ou periférico perma
 
 A imagem inicializa até o shell root em QEMU `raspi3b`, com os três DTBs de firmware; veja [evidência de boot em QEMU](qemu-boot-evidence.md). O **Pi 3B+ físico chegou ao prompt de root em 28-12-2026**, com console HDMI, raiz no SDHOST, quatro CPUs, teclado e mouse USB. Pi 2B e Pi 3B seguem sem teste físico.
 
-- **Em execução no QEMU:** QA7/ARMCTRL, quatro CPUs, mailbox, cartão no SDHOST, DWC2/USB com teclado, console HDMI e serial, reboot, desktop Argon (AppKit, desenhado pela CPU) e Ethernet LAN7800 emulada com DHCP e ping. Desktop e Ethernet ainda não foram testados na placa.
-- **Na imagem, nunca exercitado:** Ethernet LAN9514 (Pi 2B e 3B).
-- **Fora da imagem:** Wi-Fi, Bluetooth, PWM/áudio, VCHIQ e V3D.
+- **Em execução no QEMU:** QA7/ARMCTRL, quatro CPUs, mailbox, cartão no SDHOST, DWC2/USB com teclado e mouse, console HDMI e serial, reboot, desktop Argon (AppKit, desenhado pela CPU) e as duas Ethernet, LAN7800 e LAN9514, em modelos nossos dos chips, com DHCP e ping.
+- **Na imagem, sem prova na placa:** áudio P2 (no QEMU os registradores são simulados) e a correção de USB que mantém teclado e mouse vivos junto com a rede.
+- **Fora da imagem:** Wi-Fi, Bluetooth, VCHIQ (som pelo HDMI) e V3D.
 
 O cartão SD fica no SDHOST (`mmc@7e202000`), como no FDT oficial; o controlador Arasan (`mmcnr@7e300000`) é o do rádio. `wifi=0` nos boot-args devolve o cartão ao Arasan. O desktop está descrito em [framebuffer](framebuffer-mapping.md). Consulte [auditoria integral](implementation-audit.md) para a matriz por camada.
 

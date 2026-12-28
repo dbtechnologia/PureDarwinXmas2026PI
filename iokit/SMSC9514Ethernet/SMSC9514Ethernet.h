@@ -3,54 +3,14 @@
  * onboard USB/network combo (Linux: drivers/net/usb/smsc95xx.c).
  *
  * ================================ SCOPE ================================
- * This chip is a USB device, not a memory-mapped one: every register
- * access and every packet TX/RX goes over USB control/bulk transfers to
- * the DWC2 host controller. That host controller driver
- * (iokit/BCM2837DWC2/) and a concrete SMSCUSBTransport
- * (SMSC9514USBTransport, iokit/BCM2837DWC2/) now exist and have both
- * been probe()-verified against real LAN9514 silicon (2026-08-21/22) -
- * this driver is genuinely reachable on real hardware, not stubbed. It
- * still cannot be exercised in QEMU: QEMU's usb-net device is always
- * generic CDC/RNDIS (0525:a4a1/a4a2), never a LAN9514 - see
- * BCM2837DWC2.cpp's findEthernetFunction() call site.
+ * This chip is a USB device: every register access and every frame is a USB
+ * control or bulk transfer. The class holds the chip's protocol (reset, MAC/PHY
+ * setup, RX/TX framing, ported from smsc95xx.c) and reaches the bus only
+ * through SMSCUSBTransport below. SMSC9514USBDriver matches the USB device
+ * and supplies the transport; LAN7800Ethernet uses the same one.
  *
- * Given the USB indirection, this driver is deliberately split in two:
- *   - SMSC9514Ethernet (this class): all of the chip-specific protocol
- *     logic (reset sequence, MAC/PHY setup, RX/TX packet framing) ported
- *     from smsc95xx.c, talking only to the abstract SMSCUSBTransport
- *     interface below - zero DWC2/USB-host-specific code.
- *   - SMSCUSBTransport: a pure-virtual interface capturing exactly the
- *     two USB operations smsc95xx.c actually needs (vendor-specific
- *     register read/write control transfers, and bulk IN/OUT for packet
- *     data). SMSC9514USBTransport is the one concrete implementation,
- *     constructed and handed to SMSC9514Ethernet::start() by
- *     BCM2837DWC2::start() on real hardware only.
- *
- * Known gaps: outputPacket()/inputPacketAvailable() implement real TX/RX
- * framing. As of 2026-08-25 the RX side is fully wired: fRxTimer polls
- * SMSCUSBTransport::bulkIn() on the same IOWorkLoop as fLinkTimer (see
- * pollReceive()) and hands unpacked frames to inputPacketAvailable() -
- * it is not interrupt-driven because nothing in BCM2837DWC2 is (see that
- * driver's "KNOWN LIMITATIONS": one host channel, one transfer at a time,
- * no async completion callbacks - a second thread polling bulkIn()
- * independently of outputPacket()/updateLinkStatus() would race the same
- * shared channel registers and DMA buffer they use, so this has to be a
- * timer on that one shared, gated workloop, not a separate thread). Link
- * state (updateLinkStatus()) and BSD/ifconfig registration
- * (BCM2837DWC2.cpp's IONetworkStack wiring) are both real as of
- * 2026-08-22 but unverified end-to-end on real hardware (QEMU can't
- * exercise this path at all, see above) - the RX wiring above is equally
- * unverified on real hardware for the same reason. It did already surface
- * one real bug on first real-hardware exercise (2026-08-25): the RX poll
- * path's `memcpy()` into/out of BCM2837DWC2's DMA buffer paniced with an
- * unaligned kernel data abort because that buffer was mapped as real ARM64
- * Device memory (`kIOMapInhibitCache`), which forbids unaligned multi-byte
- * access outright - fixed in BCM2837DWC2::initDMABuffer() by switching to
- * `kIOMapWriteCombineCache` (real Normal Non-Cacheable memory, which this
- * project's SCTLR_EL1 config permits unaligned access on). See
- * docs/historic/backlog.md's P0 item 10 for the full writeup - still not
- * re-verified on real hardware since this fix, only QEMU-regression-tested
- * (QEMU cannot reach this code path at all).
+ * RX is polled from a timer on this driver's workloop (pollReceive()), as is
+ * the link state. TX comes from the network stack's thread.
  *
  * Register offsets/bits below are from Linux's drivers/net/usb/smsc95xx.h
  * (SCSRs at 0x00-0x3F, MAC-level CSRs at 0x100+, both accessed through the
@@ -70,14 +30,7 @@
 class IONetworkMedium;
 class IOTimerEventSource;
 
-/*
- * Abstract USB transport contract used by SMSC9514Ethernet. The concrete
- * SMSC9514USBTransport implementation lives beside BCM2837DWC2 and adapts
- * vendor control requests and bulk endpoints to the DWC2 engine. This
- * interface is therefore not an unimplemented placeholder; production
- * integration still requires the DWC2/UIM/Ethernet sources, bundle
- * dependencies and image composition to be built and tested together.
- */
+// What the Ethernet drivers need from USB. Implemented by SMSC9514FamilyTransport.
 class SMSCUSBTransport
 {
 public:
@@ -102,6 +55,7 @@ class SMSC9514Ethernet : public IOEthernetController
 
 private:
 	SMSCUSBTransport    *fTransport; // not owned
+	uint32_t             fUsbPacketSize; // bulk IN max packet: 512 high speed, 64 full
 	IOEthernetAddress    fMACAddress;
 	IOGatedOutputQueue  *fOutputQueue;
 	IONetworkInterface  *fInterface; // cached from enable(), for inputPacketAvailable()
@@ -144,7 +98,7 @@ private:
 		kRxBufferSize = 4096,
 	};
 	// Re-poll interval for pollReceive() while the interface is enabled.
-	// SMSC9514USBTransport::bulkIn() itself bounds each individual poll's
+	// The transport's bulkIn() itself bounds each individual poll's
 	// NAK-retry loop short (kRxPollTimeoutMS there, not transfer()'s 1000ms
 	// default) so an idle poll can't hold up TX/link-status polling on the
 	// shared workloop - this is how often a new poll gets kicked off.
@@ -156,7 +110,7 @@ private:
 	// kRxPollTimeoutMS + kRxPollIntervalMS (20+20=40ms), giving a real,
 	// measured ~13-21ms average RTT on a same-switch LAN ping that should
 	// be sub-millisecond. Lowered from 20 to 4 (with kRxPollTimeoutMS
-	// matching in SMSC9514USBTransport.cpp) to cut worst-case latency ~5x.
+	// matching in SMSC9514USBDriver.cpp) to cut worst-case latency ~5x.
 	//
 	// DAR-351: DWC2 channel-completion waits are now real interrupt-driven
 	// (DAR-136, BCM2837DWC2.h's fInterruptLock comment) - that is no longer
@@ -234,6 +188,7 @@ private:
 		// post-lite-reset HW_CFG read-modify-write.
 		kHwCfgMef    = 0x00000020, // Multiple Ethernet Frames
 		kHwCfgBce    = 0x00000002, // Burst Cap Enable
+		kHwCfgBir    = 0x00001000, // NAK bulk-in when the RX FIFO is empty
 		kHwCfgRxDoff = 0x00000600, // RX Data Offset
 
 		// Real BURST_CAP/BULK_IN_DLY values smsc95xx_init_common() writes
@@ -243,7 +198,7 @@ private:
 		// 0x2000. The LAN9514 on a Pi 3 is always behind the SoC's own
 		// high-speed hub, never full-speed, so the reference driver's
 		// FS branch has no case here.
-		kBurstCapHs  = 5,
+		kBurstCapBytes = 5 * 512,
 		kBulkInDelay = 0x00002000,
 
 		kPmCtlPhyRst = 1U << 4,
@@ -386,7 +341,8 @@ private:
 	static void rxTimerFired(OSObject *owner, IOTimerEventSource *sender);
 
 public:
-	virtual bool init(OSDictionary *properties, SMSCUSBTransport *transport);
+	virtual bool init(OSDictionary *properties, SMSCUSBTransport *transport,
+	    uint32_t usbPacketSize);
 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
 	virtual void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
 	virtual void free(void) APPLE_KEXT_OVERRIDE;
@@ -413,14 +369,6 @@ public:
 	// Called by pollReceive() with each unpacked frame's data (see header
 	// and fRxTimer).
 	void inputPacketAvailable(void *frameData, uint32_t frameLen);
-
-	// The IONetworkInterface attachInterface() created in start() (fNetif
-	// is private). BCM2837DWC2::start() needs the *interface*, not this
-	// controller, to hand to IOKitBSDInit.cpp's IORegisterNetworkInterface()
-	// - that call resolves its argument's IORegistry path back with
-	// OSDynamicCast(IONetworkInterface, ...), which fails silently on a
-	// controller object. NULL before start() succeeds / after stop().
-	IONetworkInterface *getEthernetInterface(void) const { return fNetif; }
 };
 
 #endif /* _SMSC9514_ETHERNET_H */

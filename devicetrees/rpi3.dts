@@ -311,7 +311,7 @@
 		 * This is the Pi 3's *only* USB controller, and the SMSC LAN9514
 		 * (USB hub + Ethernet in one chip) is hard-wired to its root
 		 * port, so this node gates all of Phase 6 networking - see
-		 * docs/usb-support-plan.md.
+		 * docs/implementation-audit.md.
 		 *
 		 * The register window is 0x10000 (matching Linux/u-boot), not
 		 * QEMU's slightly larger 0x11000 container region: 0x0000-0x0fff

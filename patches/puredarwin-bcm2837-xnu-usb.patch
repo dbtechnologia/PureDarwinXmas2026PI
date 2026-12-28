@@ -18,7 +18,7 @@ new file mode 100644
 index 000000000000..4a49a3faddad
 --- /dev/null
 +++ b/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,24 @@
 +add_kext_bundle(BCM2837DWC2 KERNEL_PRIVATE INFO_PLIST Info.plist
 +    BUNDLE_IDENTIFIER org.puredarwin.kext.BCM2837DWC2 BUNDLE_VERSION 1.0.0)
 +
@@ -26,7 +26,6 @@ index 000000000000..4a49a3faddad
 +    BCM2837DWC2.cpp
 +    BCM2837USBEnum.cpp
 +    BCM2837USBController.cpp
-+    SMSC9514USBTransport.cpp
 +    SMSC9514Ethernet.cpp
 +    SMSC9514USBDriver.cpp
 +    LAN7800USBDriver.cpp
@@ -49,7 +48,7 @@ new file mode 100644
 index 000000000000..259f75b5c14e
 --- /dev/null
 +++ b/src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,89 @@
 +<?xml version="1.0" encoding="UTF-8"?>
 +<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 +<plist version="1.0">
@@ -84,6 +83,21 @@ index 000000000000..259f75b5c14e
 +			<integer>10000</integer>
 +			<key>IOProviderClass</key>
 +			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 LAN9514 USB Ethernet</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.BCM2837DWC2</string>
++			<key>IOClass</key>
++			<string>SMSC9514USBDriver</string>
++			<key>IOProviderClass</key>
++			<string>IOUSBDevice</string>
++			<key>IOProbeScore</key>
++			<integer>10000</integer>
++			<key>idVendor</key>
++			<integer>1060</integer>
++			<key>idProduct</key>
++			<integer>60416</integer>
 +		</dict>
 +		<key>PureDarwin BCM2837 LAN7800 USB Ethernet</key>
 +		<dict>

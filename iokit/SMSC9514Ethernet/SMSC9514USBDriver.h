@@ -1,19 +1,11 @@
 /*
- * SMSC9514USBDriver -- SMSC9514Ethernet on an IOUSBFamily-published device
- * (DAR-353 stage 3).
+ * SMSC9514USBDriver -- SMSC9514Ethernet on an IOUSBFamily-published device.
  *
- * With usb-apple-hub=1, Apple's AppleUSBHub enumerates the LAN9514 and
- * publishes its Ethernet function as an ordinary IOUSBDevice (0424:ec00).
- * This driver matches that device, the way a vendor's USB Ethernet driver
- * would on a Mac, configures it through the family, and starts
- * SMSC9514Ethernet on top of SMSC9514FamilyTransport - an SMSCUSBTransport
- * that talks through the device's pipes instead of BCM2837DWC2's own
- * channel API (SMSC9514USBTransport, the legacy hand-wired path).
- *
- * Because the device is family-owned, this driver is also what makes the
- * Ethernet survive a DAR-352 controller recovery: AppleUSBHub removes and
- * re-enumerates the device, IOKit terminates this instance with it, and a
- * new one matches the new device (DAR-352's "SMSC9514 re-bind" item).
+ * BCM2837DWC2 enumerates the LAN9514 of a Pi 2B or 3B and publishes its
+ * Ethernet function as an ordinary IOUSBDevice (0424:ec00). This driver matches
+ * it, configures it, and starts SMSC9514Ethernet on SMSC9514FamilyTransport.
+ * After a controller recovery the device is published again and a new instance
+ * matches it.
  */
 
 #ifndef _SMSC9514_USB_DRIVER_H

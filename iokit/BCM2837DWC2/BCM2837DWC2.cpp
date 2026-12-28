@@ -5,10 +5,10 @@
  */
 
 #include "BCM2837DWC2.h"
-#include "SMSC9514USBTransport.h"
 #include "BCM2837Mailbox.h"
 #include "BCM2837USBController.h"
 
+#include <IOKit/network/IONetworkInterface.h>
 #include <IOKit/IOBSD.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOInterruptEventSource.h>
@@ -2322,17 +2322,9 @@ BCM2837DWC2::start(IOService *provider)
 	 * Resolve (and log) the board's real Ethernet identity from the
 	 * VideoCore mailbox, ahead of the Ethernet block below.
 	 *
-	 * SMSC9514Ethernet::start() is the actual consumer - the LAN9514 on a
-	 * Pi has no EEPROM, so the firmware's answer is the only real MAC
-	 * address that exists for this board (DAR-144). But that start() is
-	 * unreachable in QEMU for the reason the next comment spells out
-	 * (findEthernetFunction() never matches a generic usb-net), so
-	 * priming here is what gives the mailbox path a real, exercised,
-	 * boot-log-visible run in emulation instead of leaving it
-	 * real-hardware-only code. The result is cached, so that later call
-	 * costs nothing and cannot produce a second, racing mailbox
-	 * transaction. Failure is not fatal: SMSC9514Ethernet has its own
-	 * last-resort fallback.
+	 * The Ethernet drivers read it in start(), and the LAN9514 and LAN7515 of
+	 * a Pi have no EEPROM (DAR-144). The result is cached, so theirs costs
+	 * nothing. Failure is not fatal: both have a fallback.
 	 */
 	BCM2837Mailbox::primeBoardIdentity();
 
@@ -2380,86 +2372,6 @@ BCM2837DWC2::start(IOService *provider)
 	if (fInterfaceNotifier == NULL) {
 		IOLog("BCM2837DWC2: could not install IONetworkInterface notification - "
 		      "no interface will reach BSD\n");
-	}
-
-	/*
-	 * BRING-UP SCAFFOLDING, not the final wiring.
-	 *
-	 * This is an SMSC-specific call inside an otherwise chip-agnostic host
-	 * controller, which is the wrong home for it long-term - the real fix
-	 * is a personality-based match once this driver publishes a nub per
-	 * enumerated USB device (it does not yet; BCM2837USBEnum.cpp's device
-	 * table is internal to this class, not IOService objects other drivers
-	 * could match against). It is here because nothing else in this tree
-	 * can reach the LAN9514's Ethernet function at all otherwise: the SMSC
-	 * vendor-request register protocol was unverified against real silicon
-	 * until this session (QEMU models no LAN9514), and the device only
-	 * became reachable in the first place with the HFIR fix in
-	 * portReset().
-	 *
-	 * probe() is read-only and cannot become load-bearing - its result is
-	 * logged, not consulted, and a board with no SMSC part (every QEMU
-	 * run, which substitutes a generic usb-net) simply finds no device and
-	 * skips this whole block. What follows it is NOT read-only: once
-	 * probe() confirms the register protocol is real, a genuine
-	 * SMSC9514Ethernet is constructed, attached, and started by hand -
-	 * IONetworkingFamily is landed now (iokit/Network/, this kernel
-	 * build), so it can actually create a live IOEthernetInterface rather
-	 * than just proving the transport works. attach()+start() are called
-	 * directly rather than through registerService()+matching because
-	 * there is no nub for a personality to match against (see above) -
-	 * this is the same manual-construction shortcut IOService's own
-	 * matching engine takes internally, just without a matching dictionary
-	 * driving it.
-	 */
-	const DWC2USBDevice *ethFunction =
-	    SMSC9514USBTransport::findEthernetFunction(this);
-	if (ethFunction != NULL) {
-		SMSC9514USBTransport *transport = new SMSC9514USBTransport;
-		if (transport != NULL && transport->init(this, ethFunction) && transport->probe()) {
-			SMSC9514Ethernet *eth = new SMSC9514Ethernet;
-			if (eth != NULL && eth->init(NULL, transport) && eth->attach(this)) {
-				if (eth->start(this)) {
-					fEthernetTransport = transport;
-					fEthernetDriver = eth;
-					transport = NULL; // ownership moved to fEthernetTransport
-
-					/*
-					 * eth->start() (attachInterface(), inside
-					 * SMSC9514Ethernet::start()) only creates the
-					 * IOEthernetInterface inside the IORegistry - it does
-					 * NOT make it visible to BSD/ifconfig. That second half
-					 * used to be done by an explicit
-					 * IORegisterNetworkInterface() call right here; it is now
-					 * done by the IONetworkInterface publish notification
-					 * installed above, which catches this interface and the
-					 * CDC-ECM one through the same code path.
-					 *
-					 * Registering explicitly as well is done deliberately
-					 * rather than relying on notification ordering: the
-					 * notification is asynchronous, and this is the real
-					 * hardware path that is already verified working. Both
-					 * routes funnel through registerInterfaceWithBSD(), which
-					 * is idempotent, so whichever runs second does nothing.
-					 * eth's fNetif is private for exactly this one caller -
-					 * see getEthernetInterface()'s header comment.
-					 */
-					registerInterfaceWithBSD(eth->getEthernetInterface());
-				} else {
-					IOLog("BCM2837DWC2: SMSC9514Ethernet start() failed\n");
-					eth->detach(this);
-					eth->release();
-				}
-			} else {
-				IOLog("BCM2837DWC2: SMSC9514Ethernet init/attach failed\n");
-				if (eth != NULL) {
-					eth->release();
-				}
-			}
-		}
-		// Either genuinely no probe(), or ownership was handed off above
-		// (transport == NULL in that case) - safe either way.
-		delete transport;
 	}
 
 	startUSBHostController();
@@ -2584,11 +2496,6 @@ BCM2837DWC2::publishEnumeratedDevices(void)
  * in haltChannel() with fTransferLock held, and recovery takes that lock
  * and blocks. At most kMaxRecoveries per boot, so hardware that wedges
  * again straight away does not loop forever.
- *
- * NOT covered: the hand-wired SMSC9514Ethernet on real hardware. It holds
- * its DWC2Endpoints from start() and has no re-attach path, and the LAN9514
- * loses its register setup in the USB reset, so its networking stays down
- * after a recovery until a reboot (DAR-352 item 3). Logged explicitly.
  */
 #define kMaxRecoveries 3
 
@@ -2651,7 +2558,7 @@ BCM2837DWC2::reinitController(void)
 	}
 
 	// Root-port bring-up still under fTransferLock, with channel 0 still
-	// marked wedged: nothing (in particular the hand-wired SMSC9514Ethernet
+	// marked wedged: nothing (in particular an Ethernet driver
 	// on real hardware, which recovery does not unbind) may run a transfer
 	// against a bus in reset. reenumerateDevice() holds the lock around
 	// portReset() for the same reason.
@@ -2688,11 +2595,6 @@ BCM2837DWC2::recoverController(void)
 	// the DWC2 core reset. DWC2 remains the only enumerator in this image.
 	if (fUSBController != NULL) {
 		fUSBController->RemoveAllDevices();
-	}
-	if (fEthernetDriver != NULL) {
-		IOLog("BCM2837DWC2: recovery: SMSC9514Ethernet cannot be re-bound after "
-		      "a controller reset (DAR-352 item 3) - its networking stays down "
-		      "until a reboot\n");
 	}
 
 	// 2-4.
@@ -2918,34 +2820,20 @@ BCM2837DWC2::stop(IOService *provider)
 		thread_call_cancel_wait(fBSDRetryCall);
 	}
 
-	// Undo start()'s manual attach()+start() of the Ethernet scaffolding
-	// child, mirroring what IOService::terminate() would have done had
-	// this gone through normal matching (stop() then detach()) - there was
-	// no registerService()+match for it to begin with, so there is no
-	// automatic teardown for it either.
 	if (fInterfaceNotifier != NULL) {
 		fInterfaceNotifier->remove();
 		fInterfaceNotifier = NULL;
 	}
 
-	// Same reasoning as the Ethernet scaffolding below: attached and started
-	// by hand in start(), so it has no automatic teardown either. Stopped
-	// before the Ethernet driver because its UIM holds a pointer to this
-	// controller and its poll timer must stop touching the hardware first.
+	// Attached and started by hand in start(), so it has no automatic
+	// teardown. Stopped before the core because its UIM holds a pointer to
+	// this controller.
 	if (fUSBController != NULL) {
 		fUSBController->stop(this);
 		fUSBController->detach(this);
 		fUSBController->release();
 		fUSBController = NULL;
 	}
-
-	if (fEthernetDriver != NULL) {
-		fEthernetDriver->stop(this);
-		fEthernetDriver->detach(this);
-		fEthernetDriver->release();
-		fEthernetDriver = NULL;
-	}
-
 
 	if (fRegBase != NULL) {
 		// Drop port power and mask everything, so a subsequent driver (or
@@ -2965,12 +2853,6 @@ BCM2837DWC2::stop(IOService *provider)
 void
 BCM2837DWC2::free(void)
 {
-	// Plain C++ object, not OSObject-derived (see SMSC9514USBTransport.h) -
-	// deleted directly rather than release()'d. fEthernetDriver no longer
-	// references it: stop() already tore that down first.
-	delete fEthernetTransport;
-	fEthernetTransport = NULL;
-
 	if (fDMABuffer != NULL) {
 		fDMABuffer->complete();
 		fDMABuffer->release();

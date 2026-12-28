@@ -32,7 +32,7 @@ FIRMWARE_DIR="${FIRMWARE_DIR:-$ROOT/build/raspberrypi-firmware}"
 CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 BOOT_COMMAND='setenv kernel_addr_r 0x02000000; fatload mmc 0:1 ${kernel_addr_r} EFI/BOOT/BOOTAA64.EFI && test -n "${fdt_addr}" && bootefi ${kernel_addr_r} ${fdt_addr}'
 
-for tool in git nix python3 make strings sgdisk sfdisk mcopy mdir curl sha256sum xz file; do
+for tool in git nix python3 make strings sgdisk sfdisk mcopy mdir fdtput curl sha256sum xz file; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "error: required tool '$tool' is not installed" >&2
         exit 1
@@ -201,6 +201,11 @@ XNU_CPUIC_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-cpuic.patch"
 XNU_LOADER_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-loader.patch"
 PD_NIX_IMAGE_PATCH="$ROOT/patches/puredarwin-bcm2837-nix-image.patch"
 PD_USB_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-usb.patch"
+PD_AUDIO_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-audio.patch"
+PD_AUDIO_PATCH_APPLIED=0
+UBOOT_SCREEN_PATCH="$ROOT/patches/u-boot-boot-screen.patch"
+UBOOT_LOGO="$ROOT/assets/boot/hexley.bmp"
+UBOOT_SCREEN_APPLIED=0
 [ -s "$XNU_BOARD_PATCH" ] || {
     echo "error: missing BCM2837 XNU board patch: $XNU_BOARD_PATCH" >&2
     exit 1
@@ -231,6 +236,16 @@ BCM2837_IokitCopied=0
 BCM2837_USB_COPIED=0
 BCM_PLATFORM_DIR="$PD_SRC/src/Kernel/Extensions/Platform/PDArmPlatformExpert"
 BCM_USB_DIR="$PD_SRC/src/Kernel/Extensions/USB/BCM2837DWC2"
+BCM_AUDIO_DIR="$PD_SRC/src/Kernel/Extensions/Audio/BCM2837Audio"
+BCM2837_AUDIO_SOURCES=(
+    iokit/BCM2837DMA/BCM2837DMA.cpp
+    iokit/BCM2837DMA/BCM2837DMA.h
+    iokit/BCM2837PWM/BCM2837PWM.cpp
+    iokit/BCM2837PWM/BCM2837PWM.h
+    iokit/BCM2837PWM/BCM2837PWMMath.h
+    iokit/BCM2837PWMAudio/BCM2837PWMAudio.cpp
+    iokit/BCM2837PWMAudio/BCM2837PWMAudio.h
+)
 BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837LocalIntc/BCM2837LocalIntc.cpp
     iokit/BCM2837LocalIntc/BCM2837LocalIntc.h
@@ -242,6 +257,7 @@ BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837ArmIO/BCM2837SDCardOwner.h
     iokit/BCM2837Mailbox/BCM2837Mailbox.cpp
     iokit/BCM2837Mailbox/BCM2837Mailbox.h
+    iokit/BCM2837Mailbox/BCM2837BootHeader.h
     iokit/BCM2837SDHCI/BCM2837SDHCI.cpp
     iokit/BCM2837SDHCI/BCM2837SDHCI.h
     iokit/BCM2837SDHCI/BCM2837SDHCIDivider.h
@@ -256,8 +272,6 @@ BCM2837_USB_SOURCES=(
     iokit/BCM2837DWC2/BCM2837USBEnum.cpp
     iokit/BCM2837DWC2/BCM2837USBController.cpp
     iokit/BCM2837DWC2/BCM2837USBController.h
-    iokit/BCM2837DWC2/SMSC9514USBTransport.cpp
-    iokit/BCM2837DWC2/SMSC9514USBTransport.h
     iokit/SMSC9514Ethernet/SMSC9514Ethernet.cpp
     iokit/SMSC9514Ethernet/SMSC9514Ethernet.h
     iokit/SMSC9514Ethernet/SMSC9514USBDriver.cpp
@@ -276,6 +290,9 @@ for source in "${BCM2837_USB_SOURCES[@]}"; do
     BCM2837_USB_DESTS+=("$BCM_USB_DIR/${source##*/}")
 done
 cleanup_temporary_patches() {
+    if [ "$UBOOT_SCREEN_APPLIED" -eq 1 ]; then
+        git -C "$UBOOT_SRC" checkout --quiet -- drivers/video include/video.h include/video_console.h || true
+    fi
     if [ "$BCM2837_USB_COPIED" -eq 1 ]; then
         git -C "$PD_SRC" reset --quiet -- "${BCM2837_USB_DESTS[@]}" >/dev/null 2>&1 || true
         rm -f "${BCM2837_USB_DESTS[@]}"
@@ -289,6 +306,13 @@ cleanup_temporary_patches() {
     fi
     if [ "$XNU_CPUIC_PATCH_APPLIED" -eq 1 ]; then
         python3 "$ROOT/tools/apply_puredarwin_cpuic_patch.py" --reverse "$PD_SRC" "$XNU_CPUIC_PATCH" >/dev/null 2>&1 || true
+    fi
+    if [ "$PD_AUDIO_PATCH_APPLIED" -eq 1 ]; then
+        git -C "$PD_SRC" reset --quiet -- "$BCM_AUDIO_DIR" src/Kernel/Extensions/CMakeLists.txt >/dev/null 2>&1 || true
+        for source in "${BCM2837_AUDIO_SOURCES[@]}"; do
+            rm -f "$BCM_AUDIO_DIR/${source##*/}"
+        done
+        git -C "$PD_SRC" apply --reverse "$PD_AUDIO_PATCH" >/dev/null 2>&1 || true
     fi
     if [ "$PD_USB_PATCH_APPLIED" -eq 1 ]; then
         git -C "$PD_SRC" apply --reverse "$PD_USB_PATCH" >/dev/null 2>&1 || true
@@ -340,7 +364,7 @@ required_targets = (
     "PDArmPlatformExpert", "IOStorageFamily", "IONetworkingFamily.kext",
     "IOHIDFamily.kext", "ext4.kext", "Ext4FileSystemDriver.kext",
     "IOGraphicsFamily.kext", "IOGOPFramebuffer.kext", "IOUSBFamily",
-    "BCM2837DWC2", "PDIOSurface.kext",
+    "BCM2837DWC2", "PDIOSurface.kext", "IOAudioFamily.kext", "BCM2837Audio.kext",
 )
 for required in required_targets:
     if f'"{required}"' not in kexts:
@@ -393,6 +417,7 @@ for library, user in (
     ("IOStorageFamily", "Ext4FileSystemDriver"),
     ("IOUSBFamily", "BCM2837DWC2"), ("IONetworkingFamily", "BCM2837DWC2"),
     ("PDArmPlatformExpert", "BCM2837DWC2"), ("IOUSBFamily", "IOUSBHIDDriver"),
+    ("IOAudioFamily", "BCM2837Audio"), ("IOAudioFamily", "PDUSBAudio"), ("IOUSBFamily", "PDUSBAudio"),
     ("IOHIDFamily", "IOUSBHIDDriver"),
     # IOPCIFamily is only a library here: IOGraphicsFamily links against it.
     ("IOPCIFamily", "IOGraphicsFamily"), ("IOGraphicsFamily", "IOGOPFramebuffer"),
@@ -476,6 +501,15 @@ for source in "${BCM2837_USB_SOURCES[@]}"; do
     [ -s "$ROOT/$source" ] || { echo "error: missing BCM2837 USB/Ethernet source: $source" >&2; exit 1; }
     cp "$ROOT/$source" "$BCM_USB_DIR/${source##*/}"
 done
+# The headphone jack: IOAudioFamily and coreaudiod are upstream's.
+git -C "$PD_SRC" apply --check "$PD_AUDIO_PATCH"
+git -C "$PD_SRC" apply "$PD_AUDIO_PATCH"
+PD_AUDIO_PATCH_APPLIED=1
+for source in "${BCM2837_AUDIO_SOURCES[@]}"; do
+    [ -s "$ROOT/$source" ] || { echo "error: missing BCM2837 audio source: $source" >&2; exit 1; }
+    cp "$ROOT/$source" "$BCM_AUDIO_DIR/${source##*/}"
+done
+git -C "$PD_SRC" add -f "$BCM_AUDIO_DIR"
 # Nix's git flake source only includes files known to the index; stage all
 # temporary copied platform and USB sources so CMake can see them.
 git -C "$PD_SRC" add -f "${BCM2837_IOKIT_DESTS[@]}" "${BCM2837_USB_DESTS[@]}"
@@ -513,17 +547,12 @@ fi
 grep -Fq 'LAN7800USBDriver' "$BCM_USB_DIR/Info.plist" || {
     echo "error: LAN7800 USB personality is missing" >&2; exit 1;
 }
-if grep -Fq '<string>SMSC9514USBDriver</string>' "$BCM_USB_DIR/Info.plist"; then
-    echo "error: SMSC9514 must remain on the direct DWC2 transport path to avoid duplicate USB ownership" >&2
-    exit 1
-fi
+grep -Fq '<string>SMSC9514USBDriver</string>' "$BCM_USB_DIR/Info.plist" || {
+    echo "error: LAN9514 USB personality (Pi 2B, 3B) is missing" >&2; exit 1;
+}
 grep -Fq 'BCM2837USBController.cpp' "$BCM_USB_DIR/CMakeLists.txt" || {
     echo "error: BCM2837 synchronous USB controller is not in the KEXT target" >&2; exit 1;
 }
-if grep -Fq 'BCM2837USBHostController.cpp' "$BCM_USB_DIR/CMakeLists.txt"; then
-    echo "error: legacy IOUSBControllerV2 host controller must not be built in this PureDarwin ABI" >&2
-    exit 1
-fi
 
 git -C "$PD_SRC" ls-files --error-unmatch "src/Kernel/xnu/config/MASTER.arm64.bcm2837" >/dev/null
 echo "+ verified upstream BCM2837 kernel profile"
@@ -542,20 +571,14 @@ if grep -Eq 'BCM2837DWC2|SMSC9514|LAN7800|IOUSBFamily|IONetworkingFamily' "$BCM_
 fi
 grep -Fq 'option(PD_ENABLE_BCM2837' "$PD_SRC/src/Kernel/Extensions/CMakeLists.txt" || { echo "error: missing BCM2837-only CMake option" >&2; exit 1; }
 grep -Fq 'if(PD_ENABLE_BCM2837 AND PUREDARWIN_ARM64)' "$PD_SRC/src/Kernel/Extensions/CMakeLists.txt" || { echo "error: DWC2 KEXT must be conditionally built for BCM2837 ARM64 only" >&2; exit 1; }
-for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBController.cpp SMSC9514USBTransport.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
+for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBController.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
     grep -Fq "$usb_source" "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: dedicated BCM2837DWC2 KEXT missing source $usb_source" >&2; exit 1; }
 done
-# Keep the legacy IOUSBControllerV2 adapter source in the repository, but do
-# not compile it: pinned PureDarwin provides a synchronous IOUSBController ABI.
 grep -Fq 'class BCM2837USBController : public IOUSBController' "$BCM_USB_DIR/BCM2837USBController.h" || { echo "error: DWC2 bridge must implement the pinned synchronous IOUSBController API" >&2; exit 1; }
 for uim_method in UIMOpenPipe UIMClosePipe UIMAbortPipe UIMClearPipeStall UIMDeviceRequest UIMReadWrite; do
     grep -Fq "BCM2837USBController::$uim_method" "$BCM_USB_DIR/BCM2837USBController.cpp" || { echo "error: synchronous DWC2 UIM method missing: $uim_method" >&2; exit 1; }
 done
 grep -Fq 'CreateAndConfigureDevice(' "$BCM_USB_DIR/BCM2837USBController.cpp" || { echo "error: DWC2 bridge must use the pinned IOUSBController device publication path" >&2; exit 1; }
-if grep -Fq 'BCM2837USBHostController.cpp' "$BCM_USB_DIR/CMakeLists.txt"; then
-    echo "error: legacy IOUSBControllerV2 adapter must not be compiled against the synchronous PureDarwin API" >&2
-    exit 1
-fi
 grep -Fq 'IOUSBFamilyHeaders' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT must consume IOUSBFamily headers" >&2; exit 1; }
 grep -Fq 'IONetworkingFamily/shim-include' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT missing IONetworkingFamily headers" >&2; exit 1; }
 grep -Fq 'target_compile_definitions(BCM2837DWC2 PRIVATE __PRIVATE_SPI__)' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT must use IONetworkingFamily's __PRIVATE_SPI__ vtable" >&2; exit 1; }
@@ -789,6 +812,10 @@ cp --reflink=auto --sparse=always "$IMAGE_SOURCE" "$IMAGE"
 chmod u+w "$IMAGE"
 
 echo "+ building ARM64 U-Boot with the shared BCM2837 Pi 3B control-DTB profile; firmware FDT selects the actual board"
+# Boot screen: seven full-screen stripes, then Hexley where U-Boot had its logo.
+UBOOT_SCREEN_APPLIED=1
+git -C "$UBOOT_SRC" apply "$UBOOT_SCREEN_PATCH"
+cp "$UBOOT_LOGO" "$UBOOT_SRC/drivers/video/u_boot_logo.bmp"
 UBOOT_BUILD="$OUT_DIR/u-boot-build"
 mkdir -p "$UBOOT_BUILD"
 make -C "$UBOOT_SRC" O="$UBOOT_BUILD" ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" rpi_arm64_defconfig
@@ -828,6 +855,7 @@ for expected in \
     'CONFIG_RPI_EFI_NR_SPIN_PAGES=1' \
     'CONFIG_CMD_FAT=y' \
     'CONFIG_CMD_MMC=y' \
+    'CONFIG_VIDEO_LOGO=y' \
     'CONFIG_USE_BOOTCOMMAND=y' \
     "CONFIG_DEFAULT_DEVICE_TREE=\"$UBOOT_DTB\""; do
     grep -Fxq "$expected" "$UBOOT_BUILD/.config" || {
@@ -891,6 +919,17 @@ for dtb in "${FIRMWARE_DTBS[@]}"; do
     esac
 done
 
+# The firmware's trees leave the PWM off, and xnu-loader rightly drops the nodes
+# that are off. Linux plays through the firmware instead (brcm,bcm2835-audio);
+# here BCM2837PWM drives the block behind the headphone jack itself.
+BOARD_DTB_DIR="$OUT_DIR/dtb"
+rm -rf "$BOARD_DTB_DIR"
+mkdir -p "$BOARD_DTB_DIR"
+for dtb in "${FIRMWARE_DTBS[@]}"; do
+    cp "$FIRMWARE_DIR/$dtb" "$BOARD_DTB_DIR/$dtb"
+    fdtput -t s "$BOARD_DTB_DIR/$dtb" /soc/pwm@7e20c000 status okay
+done
+
 cat > "$OUT_DIR/config.txt" <<'CONFIG'
 arm_64bit=1
 kernel=u-boot.bin
@@ -898,6 +937,7 @@ enable_uart=1
 core_freq=250
 hdmi_force_hotplug=1
 disable_overscan=1
+disable_splash=1
 gpu_mem=128
 CONFIG
 
@@ -941,6 +981,9 @@ mcopy -o -i "$ESP_SPEC" "$OUT_DIR/u-boot.bin" ::/u-boot.bin
 for asset in "${FIRMWARE_ASSETS[@]}"; do
     mcopy -o -i "$ESP_SPEC" "$FIRMWARE_DIR/$asset" "::/$asset"
 done
+for dtb in "${FIRMWARE_DTBS[@]}"; do
+    mcopy -o -i "$ESP_SPEC" "$BOARD_DTB_DIR/$dtb" "::/$dtb"
+done
 mcopy -o -i "$ESP_SPEC" "$OUT_DIR/config.txt" ::/config.txt
 mdir -i "$ESP_SPEC" ::/ | tee "$OUT_DIR/efi-partition.txt"
 mdir -i "$ESP_SPEC" ::/EFI/BOOT/ | tee "$OUT_DIR/efi-boot-directory.txt"
@@ -951,6 +994,7 @@ for required in u-boot.bin "${FIRMWARE_ASSETS[@]}" config.txt; do
     case "$required" in
         u-boot.bin) expected="$OUT_DIR/u-boot.bin" ;;
         config.txt) expected="$OUT_DIR/config.txt" ;;
+        *.dtb) expected="$BOARD_DTB_DIR/$required" ;;
         *) expected="$FIRMWARE_DIR/$required" ;;
     esac
     verify="$OUT_DIR/.fat-verify-$required"
@@ -1064,7 +1108,7 @@ Raspberry Pi firmware commit: $FIRMWARE_COMMIT
 
 Local integration patch SHA-256
 -------------------------------
-$(cd "$ROOT" && sha256sum patches/puredarwin-bcm2837-xnu-board.patch patches/puredarwin-bcm2837-xnu-cpuic.patch patches/puredarwin-bcm2837-xnu-loader.patch patches/puredarwin-bcm2837-nix-image.patch patches/puredarwin-bcm2837-xnu-usb.patch)
+$(cd "$ROOT" && sha256sum patches/puredarwin-bcm2837-xnu-board.patch patches/puredarwin-bcm2837-xnu-cpuic.patch patches/puredarwin-bcm2837-xnu-loader.patch patches/puredarwin-bcm2837-nix-image.patch patches/puredarwin-bcm2837-xnu-usb.patch patches/puredarwin-bcm2837-xnu-audio.patch patches/u-boot-boot-screen.patch assets/boot/hexley.bmp)
 
 Firmware/DTB inputs
 -------------------

@@ -11,11 +11,14 @@ reboots through the watchdog and reads the file back. Two more modes:
 
   --test desktop   waits for Argon on the 1920x1080 framebuffer, then moves the
                    USB mouse and types in Terminal, and saves screenshots
-  --test lan7800   replaces the USB keyboard by an emulated LAN7800
-                   (lan7800_usbredir.py), gets an address over DHCP and pings
+  --test ethernet  replaces the USB keyboard by the board's Ethernet chip
+                   (pi_ethernet_usbredir.py), gets an address over DHCP and pings
 
-It says nothing about what neither models: LAN9514, the LAN7515's hub, the
-radios, PWM audio, V3D, real SD card timing or how fast the board draws.
+--ethernet names the chip; with the desktop test it shares a hub with the
+keyboard and the mouse, which must keep working while it is polled.
+
+It says nothing about what neither models: high-speed hubs with split
+transactions, the radios, PWM audio, V3D, real SD card timing or how fast the board draws.
 
 Usage: qemu_boot_test.py --image IMG --uboot u-boot.bin --dtb BOARD.dtb
 """
@@ -23,13 +26,14 @@ import argparse
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 
-from lan7800_usbredir import Lan7800
+from pi_ethernet_usbredir import CHIPS, PiEthernet
 
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 PROMPT = b"\x1b[?2004h"  # zsh turns bracketed paste on each time it reads a line
@@ -53,13 +57,26 @@ class Guest:
         ]
         self.tmp = tmp
         self.lan = None
-        if args.test == "lan7800":
-            # port=1: QEMU's own hub is full speed and this chip is not
-            self.lan = Lan7800(os.path.join(tmp, "lan"))
-            command += ["-chardev", f"socket,id=lan,path={tmp}/lan",
-                        "-device", "usb-redir,chardev=lan,port=1"]
+        if args.ethernet:
+            # As on the board, everything hangs off one hub. QEMU's is full
+            # speed, so the chip is too, except where a test wants it alone.
+            alone = args.test == "ethernet"
+            self.lan = PiEthernet(os.path.join(tmp, "lan"), args.ethernet,
+                                  "high" if alone else "full")
+            command += ["-chardev", f"socket,id=lan,path={tmp}/lan"]
+            if alone:
+                command += ["-device", "usb-redir,chardev=lan,port=1"]
+            else:
+                command += ["-device", "usb-hub,port=1", "-device", "usb-redir,chardev=lan,port=1.1",
+                            "-device", "usb-kbd,port=1.2", "-device", "usb-mouse,port=1.3"]
         elif not args.no_usb:
             command += ["-device", "usb-kbd", "-device", "usb-mouse"]
+            if args.test == "boot":
+                stick = os.path.join(tmp, "stick.img")
+                with open(stick, "wb") as file:
+                    file.write(os.urandom(STICK_SIZE))
+                command += ["-drive", f"if=none,id=stick,file={stick},format=raw",
+                            "-device", "usb-storage,drive=stick"]
         self.process = subprocess.Popen(command)
         self.uart = socket.socket(socket.AF_UNIX)
         deadline = time.monotonic() + 20
@@ -153,6 +170,8 @@ class Guest:
         self.wait(f"{what}: prompt", PROMPT, timeout)
         return match
 
+STICK_SIZE = 4 << 20
+
 
 class Failure(Exception):
     pass
@@ -188,6 +207,14 @@ def test_boot(guest, args):
         raise Failure(f"checksum changed over the reboot: {written!r} -> {read!r}")
 
 
+    if not args.no_usb:
+        # The stick holds random bytes, so there is no volume to mount: read it whole.
+        digest = subprocess.run(["cksum", os.path.join(guest.tmp, "stick.img")],
+                                check=True, capture_output=True).stdout.split()[0]
+        guest.run("USB stick", "sudo dd if=/dev/rdisk1 bs=65536 2>/dev/null | cksum",
+                  re.compile(rb"\n" + digest + rb"\s"), 240)
+
+
 def test_desktop(guest, args):
     def shot(name):
         width, height, pixels = guest.screen()
@@ -199,33 +226,46 @@ def test_desktop(guest, args):
 
     def type_usb(text):
         for char in text:
-            guest.key({" ": "spc", "\n": "ret", "/": "slash", ".": "dot"}.get(char, char))
+            guest.key({" ": "spc", "\n": "ret", "/": "slash", ".": "dot", "-": "minus"}.get(char, char))
+
+    def settle(what, name, before=None):
+        """Wait for a picture that is not black, not `before`, and stays put."""
+        start = time.monotonic()
+        last = None
+        while time.monotonic() - start < args.timeout:
+            sample = guest.screen()[2][::3001]
+            if (sum(sample) / len(sample) > 30 and last is not None
+                    and differing(sample, last) < 0.01
+                    and (before is None or differing(sample, before) > 0.05)):
+                print(f"ok   {what} ({time.monotonic() - start:.0f}s)", flush=True)
+                shot(name)
+                return sample
+            last = sample
+            guest.idle(5)
+        shot(f"no-{name}")
+        raise Failure(f"{what}: not drawn in {args.timeout}s")
+
+    def differing(one, other):
+        return sum(abs(a - b) > 8 for a, b in zip(one, other)) / len(one)
 
     boot_to_shell(guest, args.timeout)
-    # The text console is black; the login window has a light background.
-    start = time.monotonic()
-    while True:
-        sample = guest.screen()[2][::3001]
-        if sum(sample) / len(sample) > 30:
-            break
-        if time.monotonic() - start > args.timeout:
-            shot("no-login-window")
-            raise Failure(f"login window: not drawn in {args.timeout}s")
-        guest.idle(5)
-    print(f"ok   login window ({time.monotonic() - start:.0f}s)", flush=True)
-    guest.idle(10)
-    shot("login")
+    # The text console is black; the login window and the desktop are not.
+    login = settle("login window", "login")
     # On the first boot it asks for the new password twice.
     type_usb("pure\n")
     guest.idle(8)
     type_usb("pure\n")
-    guest.idle(100)
-    before = shot("desktop")
-    for _ in range(30):
-        guest.move(-15, -8)
-    guest.idle(5)
-    changed = sum(a != b for a, b in zip(before, shot("mouse")))
-    if changed < 100:
+    settle("desktop", "desktop", login)
+    # The session is still starting, so allow the first reports to go unseen.
+    before = guest.screen()[2]
+    for attempt in range(12):
+        for _ in range(30):
+            guest.move(-15 if attempt % 2 == 0 else 15, -8 if attempt % 2 == 0 else 8)
+        guest.idle(5)
+        changed = sum(a != b for a, b in zip(before, shot("mouse")))
+        if changed >= 100:
+            break
+    else:
         raise Failure(f"USB mouse: only {changed} bytes of the screen changed")
     print("ok   USB mouse moves the pointer", flush=True)
     # Typed on the USB keyboard into Terminal, checked on the serial console.
@@ -235,9 +275,23 @@ def test_desktop(guest, args):
     guest.run("USB keyboard reaches Terminal", "ls -l /tmp/argon.t",
               re.compile(rb"\n-rw\S+ .*/tmp/argon\.t"))
     guest.run("compositor", "ps ax", b"loginwindow")
+    guest.run("sound server", "ps ax", b"coreaudiod")
+    if b"BCM2837PWMAudio: engine ready" not in guest.log:
+        raise Failure("the headphone jack's driver did not start")
+    if guest.lan:
+        guest.run("DHCP address on en0", "ifconfig en0", b"inet 192.168.7.2 ", args.timeout)
+        type_usb("ping -c 5 192.168.7.1\n")
+        type_usb("touch /tmp/both.t\n")
+        guest.idle(15)
+        shot("network")
+        guest.run("keyboard while the network runs", "ls -l /tmp/both.t",
+                  re.compile(rb"\n-rw\S+ .*/tmp/both\.t"))
+        print(f"     chip: {guest.lan.counts}", flush=True)
+        if guest.lan.errors or not guest.lan.counts["ping"]:
+            raise Failure(f"{args.ethernet}: {guest.lan.errors[:5] or 'no ping arrived'}")
 
 
-def test_lan7800(guest, args):
+def test_ethernet(guest, args):
     boot_to_shell(guest, args.timeout)
     guest.idle(30)
     guest.run("DHCP address on en0", "ifconfig en0", b"inet 192.168.7.2 ", args.timeout)
@@ -248,12 +302,12 @@ def test_lan7800(guest, args):
                   b"3 packets transmitted, 3 packets received")
     print(f"     chip: {guest.lan.counts}", flush=True)
     if guest.lan.errors:
-        raise Failure(f"LAN7800: {guest.lan.errors[:5]}")
+        raise Failure(f"{args.ethernet}: {guest.lan.errors[:5]}")
     if not guest.lan.counts["zlp"]:
-        raise Failure("LAN7800: no zero-length packet after a 512-byte transfer")
+        raise Failure(f"{args.ethernet}: no zero-length packet after a 512-byte transfer")
 
 
-TESTS = {"boot": test_boot, "desktop": test_desktop, "lan7800": test_lan7800}
+TESTS = {"boot": test_boot, "desktop": test_desktop, "ethernet": test_ethernet}
 
 
 def main():
@@ -265,9 +319,12 @@ def main():
     parser.add_argument("--log", default="qemu-boot.log")
     parser.add_argument("--timeout", type=int, default=240, help="seconds for each boot step")
     parser.add_argument("--test", choices=TESTS, default="boot")
+    parser.add_argument("--ethernet", choices=CHIPS, help="put this chip on the USB bus")
     parser.add_argument("--screenshots", help="directory for the desktop test's PPM files")
     parser.add_argument("--no-usb", action="store_true")
     args = parser.parse_args()
+    if args.test == "ethernet" and not args.ethernet:
+        parser.error("--test ethernet needs --ethernet")
 
     with tempfile.TemporaryDirectory() as tmp:
         # The image is an artifact and the guest writes to its card, so use a
@@ -276,6 +333,11 @@ def main():
         subprocess.run(["cp", "--sparse=always", args.image, card], check=True)
         os.chmod(card, 0o644)
         os.truncate(card, 4 << 30)
+        # QEMU maps no PWM block: tell the audio driver to keep it in RAM.
+        dtb = os.path.join(tmp, "board.dtb")
+        shutil.copy(args.dtb, dtb)
+        subprocess.run(["fdtput", "-t", "x", dtb, "/soc/pwm@7e20c000", "sim-only", "1"], check=True)
+        args.dtb = dtb
         guest = Guest(args, card, tmp)
         try:
             TESTS[args.test](guest, args)

@@ -1,206 +1,185 @@
-diff --git a/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h b/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
-index 9a0eac057ac4..4c5188934c5a 100644
---- a/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
-+++ b/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
-@@ -6,6 +6,7 @@
- #define NO_MONITOR 1
- #define NO_ECORE 1
+diff --git a/src/Kernel/Extensions/CMakeLists.txt b/src/Kernel/Extensions/CMakeLists.txt
+index 2f77240..f84daf5 100644
+--- a/src/Kernel/Extensions/CMakeLists.txt
++++ b/src/Kernel/Extensions/CMakeLists.txt
+@@ -15,6 +15,14 @@ if(PUREDARWIN_RISCV64)
+     add_compile_options(-march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany)
+ endif()
  
-+#undef USE_APPLEARMSMP
- #define BCM2837
- // the generic timer arrives as an FIQ through the SoC's per-core interrupt block, sleh_fiq() takes it as is.
- // Device interrupts go through the legacy controller, PDBcm2835IC in the platform expert
-diff --git a/src/Kernel/xnu/pexpert/pexpert/arm/protos.h b/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
-index a91fbee5fa1a..047bf3da24da 100644
---- a/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
-+++ b/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
-@@ -50,7 +50,8 @@ typedef enum serial_device {
- 	SERIAL_DCC_UART=0x8,
- 	SERIAL_DW_APB_UART=0x10,
- 	SERIAL_PD_RAMLOG=0x20,
--	SERIAL_PD_GENI=0x40
-+	SERIAL_PD_GENI=0x40,
-+	SERIAL_BCM2837_MINIUART=0x80
- } serial_device_t;
++# Without a build type CMake passes no -O flag at all, and the kexts came out as
++# -O0 next to a kernel built with -O2. The others are the kernel's own: its
++# type punning, no vector registers the compiler picks by itself, and printf left
++# alone: turned into puts, which the kernel lacks, it panics on the first call.
++if(PD_ENABLE_BCM2837)
++    add_compile_options(-O2 -fno-strict-aliasing -fno-builtin -mno-implicit-float)
++endif()
++
+ if(PUREDARWIN_ARCH STREQUAL "x86_64")
+     add_subdirectory(Platform/IOACPIFamily)
+     add_subdirectory(Platform/PDACPIPlatform)
+diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
+index e325867..d84157d 100644
+--- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
++++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
+@@ -8,6 +8,13 @@ target_sources(PDArmPlatformExpert PRIVATE
+     PDArmGICController.cpp
+     PDAppleAIC.cpp
+     PDBcm2835IC.cpp
++    BCM2837LocalIntc.cpp
++    BCM2837InterruptController.cpp
++    BCM2837ArmIO.cpp
++    BCM2837Mailbox.cpp
++    BCM2837SDHCI.cpp
++    BCM2837SDIODevice.cpp
++    BCM2837SDHost.cpp
+     PDSun50iUSB.cpp
+     PDSun50iWatchdog.cpp
+     PDTegraWatchdog.cpp
+@@ -16,5 +23,7 @@ target_sources(PDArmPlatformExpert PRIVATE
+     PDQcomEPSS.cpp
+     PDSun60iSDIO.cpp
+ )
++target_include_directories(PDArmPlatformExpert PRIVATE
++    ${CMAKE_CURRENT_SOURCE_DIR}/../../Storage/IOStorageFamily/include)
  
- kern_return_t serial_irq_enable(serial_device_t device);
-diff --git a/src/Kernel/xnu/pexpert/arm/pe_serial.c b/src/Kernel/xnu/pexpert/arm/pe_serial.c
-index f7b9616b953f..a9d892016655 100644
---- a/src/Kernel/xnu/pexpert/arm/pe_serial.c
-+++ b/src/Kernel/xnu/pexpert/arm/pe_serial.c
-@@ -731,6 +731,160 @@ pl011_uart_setup(const DeviceTreeNode *const devicetree_node)
- 
- #endif /* PL011_UART */
- 
-+#if defined(BCM2837)
-+#define BCM2837_PERIPHERAL_BUS_BASE 0x7e000000ULL
-+#define BCM2837_AUX_ENABLES       0x04
-+#define BCM2837_AUX_MU_IO         0x40
-+#define BCM2837_AUX_MU_IER        0x44
-+#define BCM2837_AUX_MU_IIR        0x48
-+#define BCM2837_AUX_MU_LCR        0x4c
-+#define BCM2837_AUX_MU_MCR        0x50
-+#define BCM2837_AUX_MU_LSR        0x54
-+#define BCM2837_AUX_MU_CNTL       0x60
-+#define BCM2837_AUX_MU_BAUD       0x68
-+#define BCM2837_AUX_LSR_DATA_READY (1u << 0)
-+#define BCM2837_AUX_LSR_TX_EMPTY   (1u << 5)
-+static vm_offset_t bcm2837_miniuart_base;
-+static uint32_t bcm2837_miniuart_clock_hz = 250000000u;
-+static uint32_t bcm2837_miniuart_baud = 115200u;
-+
-+static inline uint32_t
-+bcm2837_miniuart_read(uint32_t offset)
-+{
-+    return ml_io_read32((uintptr_t)(bcm2837_miniuart_base + offset));
-+}
-+
-+static inline void
-+bcm2837_miniuart_write(uint32_t offset, uint32_t value)
-+{
-+    ml_io_write32((uintptr_t)(bcm2837_miniuart_base + offset), value);
-+}
-+
-+static unsigned int
-+bcm2837_miniuart_transmit_ready(void)
-+{
-+    return (bcm2837_miniuart_read(BCM2837_AUX_MU_LSR) &
-+        BCM2837_AUX_LSR_TX_EMPTY) != 0;
-+}
-+
-+static void
-+bcm2837_miniuart_transmit_data(uint8_t c)
-+{
-+    bcm2837_miniuart_write(BCM2837_AUX_MU_IO, c);
-+}
-+
-+static unsigned int
-+bcm2837_miniuart_receive_ready(void)
-+{
-+    return (bcm2837_miniuart_read(BCM2837_AUX_MU_LSR) &
-+        BCM2837_AUX_LSR_DATA_READY) != 0;
-+}
-+
-+static uint8_t
-+bcm2837_miniuart_receive_data(void)
-+{
-+    return (uint8_t)bcm2837_miniuart_read(BCM2837_AUX_MU_IO);
-+}
-+
-+static void
-+bcm2837_miniuart_init(void)
-+{
-+    if (bcm2837_miniuart_base == 0 || bcm2837_miniuart_baud == 0 ||
-+        bcm2837_miniuart_clock_hz < 8u * bcm2837_miniuart_baud) {
-+        panic("BCM2837 mini-UART has invalid mapping or clock");
-+    }
-+
-+    /* Enable AUX mini-UART without disturbing the other AUX functions. */
-+    uint32_t enables = bcm2837_miniuart_read(BCM2837_AUX_ENABLES);
-+    bcm2837_miniuart_write(BCM2837_AUX_ENABLES, enables | 1u);
-+
-+    /* Polled early console: no UART interrupts, clear both FIFOs, 8-N-1. */
-+    bcm2837_miniuart_write(BCM2837_AUX_MU_IER, 0);
-+    bcm2837_miniuart_write(BCM2837_AUX_MU_IIR, 0xc6);
-+    bcm2837_miniuart_write(BCM2837_AUX_MU_LCR, 3);
-+    bcm2837_miniuart_write(BCM2837_AUX_MU_MCR, 0);
-+
-+    /* AUX mini-UART baud = core_clock / (8 * (baud_reg + 1)). */
-+    uint32_t divisor = (uint32_t)(((uint64_t)bcm2837_miniuart_clock_hz +
-+        (4ULL * bcm2837_miniuart_baud)) / (8ULL * bcm2837_miniuart_baud));
-+    if (divisor == 0 || divisor > 0x10000u) {
-+        panic("BCM2837 mini-UART baud divisor out of range");
-+    }
-+    bcm2837_miniuart_write(BCM2837_AUX_MU_BAUD, divisor - 1u);
-+    bcm2837_miniuart_write(BCM2837_AUX_MU_CNTL, 3);
-+}
-+
-+static SECURITY_READ_ONLY_LATE(struct pe_serial_functions) bcm2837_miniuart_serial_functions =
-+{
-+    .init = bcm2837_miniuart_init,
-+    .transmit_ready = bcm2837_miniuart_transmit_ready,
-+    .transmit_data = bcm2837_miniuart_transmit_data,
-+    .receive_ready = bcm2837_miniuart_receive_ready,
-+    .receive_data = bcm2837_miniuart_receive_data,
-+    .device = SERIAL_BCM2837_MINIUART
-+};
-+
-+static void
-+bcm2837_miniuart_setup(const DeviceTreeNode *const devicetree_node)
-+{
-+    const void *reg;
-+    unsigned int reg_size;
-+    uint64_t block_offset, block_size, aux_phys_offset;
-+    const uint32_t *property;
-+    unsigned int property_size;
-+
-+    if (SecureDTGetProperty(devicetree_node, "reg", (const void **)&reg,
-+        &reg_size) != kSuccess) {
-+        panic("Unable to find the reg property on the BCM2837 mini-UART node");
-+    }
-+    /* The loader's synthetic /arm-io/uart1 node uses two native-endian
-+     * uint64_t cells. The raw firmware /soc node uses two uint32_t cells. */
-+    if (reg_size == 2 * sizeof(uint64_t)) {
-+        const uint64_t *reg64 = (const uint64_t *)reg;
-+        block_offset = reg64[0];
-+        block_size = reg64[1];
-+        if (block_offset < BCM2837_AUX_MU_IO || block_size < 0x40) {
-+            panic("BCM2837 mini-UART has an invalid /arm-io register window");
-+        }
-+        aux_phys_offset = block_offset - BCM2837_AUX_MU_IO;
-+    } else if (reg_size == 2 * sizeof(uint32_t)) {
-+        const uint32_t *reg32 = (const uint32_t *)reg;
-+        block_offset = reg32[0];
-+        block_size = reg32[1];
-+        if (block_offset < BCM2837_PERIPHERAL_BUS_BASE + BCM2837_AUX_MU_IO ||
-+            block_size < 0x40) {
-+            panic("BCM2837 mini-UART has an invalid /soc register window");
-+        }
-+        aux_phys_offset = block_offset - BCM2837_PERIPHERAL_BUS_BASE -
-+            BCM2837_AUX_MU_IO;
-+    } else {
-+        panic("BCM2837 mini-UART reg must be 64-bit /arm-io or 32-bit /soc cells");
-+    }
-+
-+    if (SecureDTGetProperty(devicetree_node, "clock-frequency",
-+        (const void **)&property, &property_size) == kSuccess) {
-+        assert(property_size == sizeof(*property));
-+        bcm2837_miniuart_clock_hz = *property;
-+    }
-+    if (SecureDTGetProperty(devicetree_node, "current-speed",
-+        (const void **)&property, &property_size) == kSuccess) {
-+        assert(property_size == sizeof(*property));
-+        bcm2837_miniuart_baud = *property;
-+    }
-+
-+    const vm_offset_t soc_base_phys = pe_arm_get_soc_base_phys();
-+    bcm2837_miniuart_base = ml_io_map(soc_base_phys +
-+        (vm_offset_t)aux_phys_offset,
-+        (vm_size_t)(block_size + BCM2837_AUX_MU_IO));
-+    if (bcm2837_miniuart_base == 0) {
-+        panic("Unable to map the BCM2837 AUX mini-UART registers");
-+    }
-+
-+    register_serial_functions(&bcm2837_miniuart_serial_functions);
-+}
-+#endif
-+
-+
- #ifdef DW_APB_UART
- 
- // Synopsys DesignWare APB UART (Allwinner H6/H616/H618), 16550-compatible plus USR busy-detect.
-@@ -1244,6 +1398,9 @@ static const struct {
- #ifdef PL011_UART
- 	{ .compatible = "arm,pl011", .setup = pl011_uart_setup },
- #endif // PL011_UART
-+#if defined(BCM2837)
-+	{ .compatible = "brcm,bcm2835-aux-uart", .setup = bcm2837_miniuart_setup },
-+#endif
- #ifdef DW_APB_UART
- 	{ .compatible = "snps,dw-apb-uart", .setup = dw_apb_uart_setup },
- 	{ .compatible = "nvidia,tegra210-uart", .setup = tegra_uart_setup },
+ install(TARGETS PDArmPlatformExpert DESTINATION System/Library/Extensions COMPONENT BaseSystem)
+diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
+index 18bc4a8..54ec535 100644
+--- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
++++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
+@@ -18,63 +18,119 @@
+ 	<string>1.0</string>
+ 	<key>CFBundleVersion</key>
+ 	<string>1</string>
++	<key>OSBundleCompatibleVersion</key>
++	<string>1</string>
+ 	<key>IOKitPersonalities</key>
+ 	<dict>
+-		<key>PureDarwin Apple ARM platform</key>
++		<key>PureDarwin Raspberry Pi 3 platform</key>
+ 		<dict>
+ 			<key>CFBundleIdentifier</key>
+ 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
+ 			<key>IOClass</key>
+-			<string>PDAppleARMPlatformExpert</string>
++			<string>PDArmPlatformExpert</string>
+ 			<key>IONameMatch</key>
+-			<string>AppleARM</string>
++			<string>raspberrypi,3-model-b</string>
+ 			<key>IOProbeScore</key>
+ 			<string>10000</string>
+ 			<key>IOProviderClass</key>
+ 			<string>IOPlatformExpertDevice</string>
+ 		</dict>
+-		<key>PureDarwin ARM platform</key>
++		<key>PureDarwin Raspberry Pi 2 Model B v1.2 platform</key>
+ 		<dict>
+ 			<key>CFBundleIdentifier</key>
+ 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
+ 			<key>IOClass</key>
+ 			<string>PDArmPlatformExpert</string>
+ 			<key>IONameMatch</key>
+-			<string>ACPI</string>
++			<string>raspberrypi,2-model-b-rev2</string>
+ 			<key>IOProbeScore</key>
+ 			<string>10000</string>
+ 			<key>IOProviderClass</key>
+ 			<string>IOPlatformExpertDevice</string>
+ 		</dict>
+-		<key>PureDarwin Raspberry Pi 3 platform</key>
++		<key>PureDarwin Raspberry Pi 3 Model B+ platform</key>
+ 		<dict>
+ 			<key>CFBundleIdentifier</key>
+ 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
+ 			<key>IOClass</key>
+ 			<string>PDArmPlatformExpert</string>
+ 			<key>IONameMatch</key>
+-			<string>raspberrypi,3-model-b</string>
++			<string>raspberrypi,3-model-b-plus</string>
+ 			<key>IOProbeScore</key>
+ 			<string>10000</string>
+ 			<key>IOProviderClass</key>
+ 			<string>IOPlatformExpertDevice</string>
+ 		</dict>
+-		<key>PureDarwin Raspberry Pi Zero platform</key>
++		<key>PureDarwin BCM2837 QA7 local interrupt controller</key>
+ 		<dict>
+ 			<key>CFBundleIdentifier</key>
+ 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
+ 			<key>IOClass</key>
+-			<string>PDArmPlatformExpert</string>
++			<string>BCM2837LocalIntc</string>
+ 			<key>IONameMatch</key>
+-			<string>raspberrypi,model-zero</string>
++			<string>local-intc</string>
+ 			<key>IOProbeScore</key>
+ 			<string>10000</string>
+ 			<key>IOProviderClass</key>
+-			<string>IOPlatformExpertDevice</string>
++			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 ARMCTRL peripheral interrupt controller</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>BCM2837InterruptController</string>
++			<key>IONameMatch</key>
++			<string>intc</string>
++			<key>IOProbeScore</key>
++			<string>10000</string>
++			<key>IOProviderClass</key>
++			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 arm-io bus</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>BCM2837ArmIO</string>
++			<key>IONameMatch</key>
++			<string>arm-io</string>
++			<key>IOProbeScore</key>
++			<string>10000</string>
++			<key>IOProviderClass</key>
++			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 SDHOST</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>BCM2837SDHost</string>
++			<key>IONameMatch</key>
++			<string>sdhost</string>
++			<key>IOProbeScore</key>
++			<string>10000</string>
++			<key>IOProviderClass</key>
++			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 Arasan SDHCI</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>BCM2837SDHCI</string>
++			<key>IONameMatch</key>
++			<string>sdhci</string>
++			<key>IOProbeScore</key>
++			<string>10000</string>
++			<key>IOProviderClass</key>
++			<string>IOPlatformDevice</string>
+ 		</dict>
+ 	</dict>
+ 	<key>OSBundleLibraries</key>
+ 	<dict>
++		<key>com.apple.iokit.IOStorageFamily</key>
++		<string>2.1</string>
+ 		<key>com.apple.kpi.mach</key>
+ 		<string>8.0.0</string>
+ 		<key>com.apple.kpi.iokit</key>
 diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp
-index 0857f8b0e07d..032f4bdc5b2c 100644
+index 0857f8b..032f4bd 100644
 --- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp
 +++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp
 @@ -1,6 +1,7 @@
@@ -377,207 +356,21 @@ index 0857f8b0e07d..032f4bdc5b2c 100644
  	registerService();
  	return true;
  }
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
-index e32586743853..d84157d43682 100644
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
-@@ -8,6 +8,13 @@ target_sources(PDArmPlatformExpert PRIVATE
-     PDArmGICController.cpp
-     PDAppleAIC.cpp
-     PDBcm2835IC.cpp
-+    BCM2837LocalIntc.cpp
-+    BCM2837InterruptController.cpp
-+    BCM2837ArmIO.cpp
-+    BCM2837Mailbox.cpp
-+    BCM2837SDHCI.cpp
-+    BCM2837SDIODevice.cpp
-+    BCM2837SDHost.cpp
-     PDSun50iUSB.cpp
-     PDSun50iWatchdog.cpp
-     PDTegraWatchdog.cpp
-@@ -16,5 +23,7 @@ target_sources(PDArmPlatformExpert PRIVATE
-     PDQcomEPSS.cpp
-     PDSun60iSDIO.cpp
- )
-+target_include_directories(PDArmPlatformExpert PRIVATE
-+    ${CMAKE_CURRENT_SOURCE_DIR}/../../Storage/IOStorageFamily/include)
+diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
+index 00fead5..8d611e9 100644
+--- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
++++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
+@@ -36,6 +36,8 @@ class PDArmCPUInterruptController : public IOCPUInterruptController {
+ 	OSDeclareDefaultStructors(PDArmCPUInterruptController);
  
- install(TARGETS PDArmPlatformExpert DESTINATION System/Library/Extensions COMPONENT BaseSystem)
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
-index 18bc4a8bae34..54ec535eb3a0 100644
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
-@@ -18,63 +18,119 @@
- 	<string>1.0</string>
- 	<key>CFBundleVersion</key>
- 	<string>1</string>
-+	<key>OSBundleCompatibleVersion</key>
-+	<string>1</string>
- 	<key>IOKitPersonalities</key>
- 	<dict>
--		<key>PureDarwin Apple ARM platform</key>
-+		<key>PureDarwin Raspberry Pi 3 platform</key>
- 		<dict>
- 			<key>CFBundleIdentifier</key>
- 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
- 			<key>IOClass</key>
--			<string>PDAppleARMPlatformExpert</string>
-+			<string>PDArmPlatformExpert</string>
- 			<key>IONameMatch</key>
--			<string>AppleARM</string>
-+			<string>raspberrypi,3-model-b</string>
- 			<key>IOProbeScore</key>
- 			<string>10000</string>
- 			<key>IOProviderClass</key>
- 			<string>IOPlatformExpertDevice</string>
- 		</dict>
--		<key>PureDarwin ARM platform</key>
-+		<key>PureDarwin Raspberry Pi 2 Model B v1.2 platform</key>
- 		<dict>
- 			<key>CFBundleIdentifier</key>
- 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
- 			<key>IOClass</key>
- 			<string>PDArmPlatformExpert</string>
- 			<key>IONameMatch</key>
--			<string>ACPI</string>
-+			<string>raspberrypi,2-model-b-rev2</string>
- 			<key>IOProbeScore</key>
- 			<string>10000</string>
- 			<key>IOProviderClass</key>
- 			<string>IOPlatformExpertDevice</string>
- 		</dict>
--		<key>PureDarwin Raspberry Pi 3 platform</key>
-+		<key>PureDarwin Raspberry Pi 3 Model B+ platform</key>
- 		<dict>
- 			<key>CFBundleIdentifier</key>
- 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
- 			<key>IOClass</key>
- 			<string>PDArmPlatformExpert</string>
- 			<key>IONameMatch</key>
--			<string>raspberrypi,3-model-b</string>
-+			<string>raspberrypi,3-model-b-plus</string>
- 			<key>IOProbeScore</key>
- 			<string>10000</string>
- 			<key>IOProviderClass</key>
- 			<string>IOPlatformExpertDevice</string>
- 		</dict>
--		<key>PureDarwin Raspberry Pi Zero platform</key>
-+		<key>PureDarwin BCM2837 QA7 local interrupt controller</key>
- 		<dict>
- 			<key>CFBundleIdentifier</key>
- 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
- 			<key>IOClass</key>
--			<string>PDArmPlatformExpert</string>
-+			<string>BCM2837LocalIntc</string>
- 			<key>IONameMatch</key>
--			<string>raspberrypi,model-zero</string>
-+			<string>local-intc</string>
- 			<key>IOProbeScore</key>
- 			<string>10000</string>
- 			<key>IOProviderClass</key>
--			<string>IOPlatformExpertDevice</string>
-+			<string>IOPlatformDevice</string>
-+		</dict>
-+		<key>PureDarwin BCM2837 ARMCTRL peripheral interrupt controller</key>
-+		<dict>
-+			<key>CFBundleIdentifier</key>
-+			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
-+			<key>IOClass</key>
-+			<string>BCM2837InterruptController</string>
-+			<key>IONameMatch</key>
-+			<string>intc</string>
-+			<key>IOProbeScore</key>
-+			<string>10000</string>
-+			<key>IOProviderClass</key>
-+			<string>IOPlatformDevice</string>
-+		</dict>
-+		<key>PureDarwin BCM2837 arm-io bus</key>
-+		<dict>
-+			<key>CFBundleIdentifier</key>
-+			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
-+			<key>IOClass</key>
-+			<string>BCM2837ArmIO</string>
-+			<key>IONameMatch</key>
-+			<string>arm-io</string>
-+			<key>IOProbeScore</key>
-+			<string>10000</string>
-+			<key>IOProviderClass</key>
-+			<string>IOPlatformDevice</string>
-+		</dict>
-+		<key>PureDarwin BCM2837 SDHOST</key>
-+		<dict>
-+			<key>CFBundleIdentifier</key>
-+			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
-+			<key>IOClass</key>
-+			<string>BCM2837SDHost</string>
-+			<key>IONameMatch</key>
-+			<string>sdhost</string>
-+			<key>IOProbeScore</key>
-+			<string>10000</string>
-+			<key>IOProviderClass</key>
-+			<string>IOPlatformDevice</string>
-+		</dict>
-+		<key>PureDarwin BCM2837 Arasan SDHCI</key>
-+		<dict>
-+			<key>CFBundleIdentifier</key>
-+			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
-+			<key>IOClass</key>
-+			<string>BCM2837SDHCI</string>
-+			<key>IONameMatch</key>
-+			<string>sdhci</string>
-+			<key>IOProbeScore</key>
-+			<string>10000</string>
-+			<key>IOProviderClass</key>
-+			<string>IOPlatformDevice</string>
- 		</dict>
- 	</dict>
- 	<key>OSBundleLibraries</key>
- 	<dict>
-+		<key>com.apple.iokit.IOStorageFamily</key>
-+		<string>2.1</string>
- 		<key>com.apple.kpi.mach</key>
- 		<string>8.0.0</string>
- 		<key>com.apple.kpi.iokit</key>
-diff --git a/src/Kernel/xnu/osfmk/arm64/start.s b/src/Kernel/xnu/osfmk/arm64/start.s
-index f51a871674b7..498727f6f445 100644
---- a/src/Kernel/xnu/osfmk/arm64/start.s
-+++ b/src/Kernel/xnu/osfmk/arm64/start.s
-@@ -105,6 +105,17 @@
- .macro PD_EARLY_PUTC
- .endmacro
- #endif
-+.macro PD_BCM2837_ENABLE_TIMER_FIQ
-+#if defined(BCM2837)
-+	mrs		x9, MPIDR_EL1
-+	and		x9, x9, #0x3
-+	MOV64	x10, 0x40000040
-+	add		x10, x10, x9, lsl #2
-+	mov		w11, #0xF0
-+	str		w11, [x10]
-+	dsb		sy
-+#endif
-+.endmacro
- .macro MSR_SCTLR_EL1_X0
- #if defined(KERNEL_INTEGRITY_KTRR)
- 	mov		x1, lr
-@@ -262,6 +273,7 @@ LEXT(ResetHandlerData)
- 	.globl EXT(_start)
- LEXT(_start)
- 	ARM64_PROLOG
-+	PD_BCM2837_ENABLE_TIMER_FIQ
- #if defined(ARM64_BOARD_CONFIG_T8103)
- 	// entered at EL2 (darwin-vm, like iBoot): run there as a VHE host, so the _EL1
- 	// registers this kernel uses (TTBR1, SCTLR, VBAR, the CNTV timer) are the EL2 ones
-@@ -351,6 +363,7 @@ LEXT(start_cpu)
+ public:
++	virtual IOReturn registerInterrupt(IOService *nub, int source, void *target, IOInterruptHandler handler, void *refCon) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn unregisterInterrupt(IOService *nub, int source) APPLE_KEXT_OVERRIDE;
+ 	virtual IOReturn handleInterrupt(void *refCon, IOService *nub, int source) APPLE_KEXT_OVERRIDE;
+ };
  
- 	.align 2
- start_cpu:
-+	PD_BCM2837_ENABLE_TIMER_FIQ
- #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
- 	// This is done right away in reset vector for pre-KTRR devices
- 	// Set low reset vector now that we are in the KTRR-free zone
 diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
-index 20f3c2b16b0c..94faa76f842b 100644
+index 20f3c2b..94faa76 100644
 --- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
 +++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
 @@ -57,8 +57,44 @@ protected:
@@ -697,21 +490,650 @@ index 20f3c2b16b0c..94faa76f842b 100644
  	if (pd_platform_is_bcm283x()) {
  		if (!PDBcm2835IC_init()) {
  			IOLog("PDArmPlatformExpert: BCM2835 interrupt controller unavailable; "
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
-index 00fead523551..8d611e916ad5 100644
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
-@@ -36,6 +36,8 @@ class PDArmCPUInterruptController : public IOCPUInterruptController {
- 	OSDeclareDefaultStructors(PDArmCPUInterruptController);
+diff --git a/src/Kernel/xnu/bsd/dev/arm/km.c b/src/Kernel/xnu/bsd/dev/arm/km.c
+index c7a47b7..c671396 100644
+--- a/src/Kernel/xnu/bsd/dev/arm/km.c
++++ b/src/Kernel/xnu/bsd/dev/arm/km.c
+@@ -24,6 +24,8 @@
+ #include <pexpert/pexpert.h>
+ #include <console/serial_protos.h>
  
- public:
-+	virtual IOReturn registerInterrupt(IOService *nub, int source, void *target, IOInterruptHandler handler, void *refCon) APPLE_KEXT_OVERRIDE;
-+	virtual IOReturn unregisterInterrupt(IOService *nub, int source) APPLE_KEXT_OVERRIDE;
- 	virtual IOReturn handleInterrupt(void *refCon, IOService *nub, int source) APPLE_KEXT_OVERRIDE;
- };
++extern void vc_console_size(unsigned short *columns, unsigned short *rows);
++
+ extern int      hz;
  
+ extern void     console_write_char(char);
+@@ -121,13 +123,7 @@ kmopen(dev_t dev, __unused int flag, __unused int devtype, proc_t pp)
+ 			wp->ws_col = 80;
+ 			wp->ws_row = 24;
+ 		} else if (video.v_width != 0 && video.v_height != 0) {
+-			unsigned long ws_col = video.v_width / wp->ws_xpixel;
+-			unsigned long ws_row = video.v_height / wp->ws_ypixel;
+-
+-			assert((ws_col <= USHRT_MAX) && (ws_row <= USHRT_MAX));
+-
+-			wp->ws_col = (unsigned short)ws_col;
+-			wp->ws_row = (unsigned short)ws_row;
++			vc_console_size(&wp->ws_col, &wp->ws_row);
+ 		} else {
+ 			wp->ws_col = 100;
+ 			wp->ws_row = 36;
+diff --git a/src/Kernel/xnu/config/Private.arm64.exports b/src/Kernel/xnu/config/Private.arm64.exports
+index 5acd4a3..bafe5e1 100644
+--- a/src/Kernel/xnu/config/Private.arm64.exports
++++ b/src/Kernel/xnu/config/Private.arm64.exports
+@@ -110,3 +110,4 @@ __ZN27IOGuardPageMemoryDescriptor8withSizeEm
+ _serial_irq_enable
+ _serial_irq_action
+ _serial_irq_filter
++_vc_boot_header_set
+diff --git a/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp b/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
+index 791248c..e7a2d59 100644
+--- a/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
++++ b/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
+@@ -1150,7 +1150,9 @@ DefaultCompare( UInt32 cellCount, UInt32 left[], UInt32 right[] )
+ 	if (cellCount == 2) {
+ 		diff = IOPhysical32(left[1], left[0]) - IOPhysical32(right[1], right[0]);
+ 	} else if (cellCount == 1) {
+-		diff = (left[0] - right[0]);
++		// widen first: the UInt32 difference never went below zero, so no
++		// address on a one-cell bus was ever found inside a range
++		diff = (SInt64)left[0] - (SInt64)right[0];
+ 	} else {
+ 		panic("DefaultCompare only knows how to handle 1 or 2 cells.");
+ 	}
+diff --git a/src/Kernel/xnu/osfmk/arm/pmap/pmap.c b/src/Kernel/xnu/osfmk/arm/pmap/pmap.c
+index 8fce349..c1b90fe 100644
+--- a/src/Kernel/xnu/osfmk/arm/pmap/pmap.c
++++ b/src/Kernel/xnu/osfmk/arm/pmap/pmap.c
+@@ -1931,7 +1931,8 @@ pmap_map_bd_with_options(
+ 		panic("%s: end 0x%lx is not page aligned", __func__, end);
+ 	}
+ 
+-	if (__improbable(!gDramBase || !gDramSize)) {
++	/* DRAM may start at physical 0 (BCM283x), so only the size tells whether it is known. */
++	if (__improbable(!gDramSize)) {
+ 		panic("%s: gDramBase/gDramSize not initialized", __func__);
+ 	}
+ 
+diff --git a/src/Kernel/xnu/osfmk/arm64/start.s b/src/Kernel/xnu/osfmk/arm64/start.s
+index f51a871..498727f 100644
+--- a/src/Kernel/xnu/osfmk/arm64/start.s
++++ b/src/Kernel/xnu/osfmk/arm64/start.s
+@@ -105,6 +105,17 @@
+ .macro PD_EARLY_PUTC
+ .endmacro
+ #endif
++.macro PD_BCM2837_ENABLE_TIMER_FIQ
++#if defined(BCM2837)
++	mrs		x9, MPIDR_EL1
++	and		x9, x9, #0x3
++	MOV64	x10, 0x40000040
++	add		x10, x10, x9, lsl #2
++	mov		w11, #0xF0
++	str		w11, [x10]
++	dsb		sy
++#endif
++.endmacro
+ .macro MSR_SCTLR_EL1_X0
+ #if defined(KERNEL_INTEGRITY_KTRR)
+ 	mov		x1, lr
+@@ -262,6 +273,7 @@ LEXT(ResetHandlerData)
+ 	.globl EXT(_start)
+ LEXT(_start)
+ 	ARM64_PROLOG
++	PD_BCM2837_ENABLE_TIMER_FIQ
+ #if defined(ARM64_BOARD_CONFIG_T8103)
+ 	// entered at EL2 (darwin-vm, like iBoot): run there as a VHE host, so the _EL1
+ 	// registers this kernel uses (TTBR1, SCTLR, VBAR, the CNTV timer) are the EL2 ones
+@@ -351,6 +363,7 @@ LEXT(start_cpu)
+ 
+ 	.align 2
+ start_cpu:
++	PD_BCM2837_ENABLE_TIMER_FIQ
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
+ 	// This is done right away in reset vector for pre-KTRR devices
+ 	// Set low reset vector now that we are in the KTRR-free zone
+diff --git a/src/Kernel/xnu/osfmk/console/video_console.c b/src/Kernel/xnu/osfmk/console/video_console.c
+index aa4109b..d0da78c 100644
+--- a/src/Kernel/xnu/osfmk/console/video_console.c
++++ b/src/Kernel/xnu/osfmk/console/video_console.c
+@@ -102,6 +102,10 @@
+ #include <machine/machine_cpu.h>
+ 
+ #include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <arm/machine_routines.h>
++#include <libkern/version.h>
++#include <mach/machine.h>
+ #include <sys/kdebug.h>
+ 
+ #include "iso_font.c"
+@@ -210,6 +214,37 @@ static unsigned int gc_par[MAXPARS], gc_numpars, gc_hanging_cursor, gc_attr, gc_
+ /* VT100 scroll region */
+ static unsigned int gc_scrreg_top, gc_scrreg_bottom;
+ 
++/* Lines of the boot header; kexts name them by number, so only ever append */
++enum {
++	VC_BOOT_HEADER_SYSTEM,
++	VC_BOOT_HEADER_KERNEL,
++	VC_BOOT_HEADER_BUILD,
++	VC_BOOT_HEADER_CONFIG,
++	VC_BOOT_HEADER_BOARD,
++	VC_BOOT_HEADER_CPU,
++	VC_BOOT_HEADER_MEMORY,
++	VC_BOOT_HEADER_DISPLAY,
++	VC_BOOT_HEADER_CARD,
++	VC_BOOT_HEADER_ROOT,
++	VC_BOOT_HEADER_USB,
++	VC_BOOT_HEADER_NETWORK,
++	VC_BOOT_HEADER_COUNT
++};
++
++/*
++ * Declared here and not in video_console.h: every userland package is built
++ * against osfmk's headers, and would be rebuilt for them.
++ */
++extern void vc_boot_header_set(unsigned int line, const char *text);
++extern void vc_console_size(unsigned short *columns, unsigned short *rows);
++extern char rootdevice[];       /* bsd_init.c */
++
++/* Rows at the top of the screen that belong to the boot header, not to the terminal */
++static unsigned int gc_header_rows;
++static void gc_header_draw(void);
++static void gc_header_setup(void);
++static void gc_header_save_picture(void);
++
+ enum vt100state_e {
+ 	ESnormal,               /* Nothing yet                             */
+ 	ESesc,                  /* Got ESC                                 */
+@@ -461,8 +496,10 @@ gc_enable( boolean_t enable )
+ 		VCPUTC_LOCK_UNLOCK();
+ 		splx( s );
+ 
+-		gc_ops.clear_screen(gc_x, gc_y, 0, vinfo.v_rows, 2);
++		gc_header_save_picture();
++		gc_ops.clear_screen(gc_x, gc_y, gc_header_rows, vinfo.v_rows, 2);
+ 		gc_ops.show_cursor(gc_x, gc_y);
++		gc_header_draw();
+ 
+ 		gc_ops.enable(TRUE);
+ 		gc_enabled           = TRUE;
+@@ -504,8 +541,10 @@ gc_initialize(struct vc_info * info)
+ 
+ 	gc_ops.initialize(info);
+ 
++	gc_header_setup();
+ 	gc_reset_vt100();
+-	gc_x = gc_y = 0;
++	gc_x = 0;
++	gc_y = gc_header_rows;
+ }
+ 
+ static void
+@@ -651,8 +690,9 @@ gc_putc_esc(unsigned char ch)
+ 		break;
+ 	case 'c':               /* Reset terminal        */
+ 		gc_reset_vt100();
+-		gc_clear_screen(gc_x, gc_y, 0, vinfo.v_rows, 2);
+-		gc_x = gc_y = 0;
++		gc_clear_screen(gc_x, gc_y, gc_header_rows, vinfo.v_rows, 2);
++		gc_x = 0;
++		gc_y = gc_header_rows;
+ 		break;
+ 	case 'D':               /* Line feed		 */
+ 	case 'E':
+@@ -786,6 +826,8 @@ gc_putc_gotpars(unsigned char ch)
+ 		gc_y = gc_par[0] ? gc_par[0] - 1 : 0;
+ 		if (gc_relative_origin) {
+ 			gc_y += gc_scrreg_top;
++		} else {
++			gc_y += gc_header_rows;
+ 		}
+ 		gc_hanging_cursor = 0;
+ 		break;
+@@ -797,7 +839,7 @@ gc_putc_gotpars(unsigned char ch)
+ 		}
+ 		break;
+ 	case 'J':               /* Clear part of screen	 */
+-		gc_clear_screen(gc_x, gc_y, 0, vinfo.v_rows, gc_par[0]);
++		gc_clear_screen(gc_x, gc_y, gc_header_rows, vinfo.v_rows, gc_par[0]);
+ 		break;
+ 	case 'K':               /* Clear part of line	 */
+ 		gc_clear_line(gc_x, gc_y, gc_par[0]);
+@@ -861,26 +903,30 @@ gc_putc_gotpars(unsigned char ch)
+ 		}
+ 		break;
+ 	case 'r':               /* Set scroll region	 */
+-		gc_x = gc_y = 0;
++	{
++		unsigned int rows = vinfo.v_rows - gc_header_rows;
++
++		gc_x = 0;
++		gc_y = gc_header_rows;
+ 		/* ensure top < bottom, and both within limits */
+-		if ((gc_numpars > 0) && (gc_par[0] < vinfo.v_rows)) {
++		if ((gc_numpars > 0) && (gc_par[0] < rows)) {
+ 			gc_scrreg_top = gc_par[0] ? gc_par[0] - 1 : 0;
+ 		} else {
+ 			gc_scrreg_top = 0;
+ 		}
+-		if ((gc_numpars > 1) && (gc_par[1] <= vinfo.v_rows) && (gc_par[1] > gc_par[0])) {
++		if ((gc_numpars > 1) && (gc_par[1] <= rows) && (gc_par[1] > gc_par[0])) {
+ 			gc_scrreg_bottom = gc_par[1];
+-			if (gc_scrreg_bottom > vinfo.v_rows) {
+-				gc_scrreg_bottom = vinfo.v_rows;
+-			}
+ 		} else {
+-			gc_scrreg_bottom = vinfo.v_rows;
++			gc_scrreg_bottom = rows;
+ 		}
++		gc_scrreg_top += gc_header_rows;
++		gc_scrreg_bottom += gc_header_rows;
+ 		if (gc_relative_origin) {
+ 			gc_y = gc_scrreg_top;
+ 		}
+ 		break;
+ 	}
++	}
+ }
+ 
+ static void
+@@ -979,7 +1025,8 @@ static void
+ gc_reset_screen(void)
+ {
+ 	gc_reset_vt100();
+-	gc_x = gc_y = 0;
++	gc_x = 0;
++	gc_y = gc_header_rows;
+ }
+ 
+ static void
+@@ -1021,7 +1068,7 @@ static void
+ gc_reset_vt100(void)
+ {
+ 	gc_reset_tabs();
+-	gc_scrreg_top    = 0;
++	gc_scrreg_top    = gc_header_rows;
+ 	gc_scrreg_bottom = vinfo.v_rows;
+ 	gc_attr = ATTR_NONE;
+ 	gc_charset[0] = gc_charset[1] = 0;
+@@ -1252,6 +1299,293 @@ gc_update_color(int color, boolean_t fore)
+ 	gc_ops.update_color(color, fore);
+ }
+ 
++/*
++ * Boot header
++ * -----------
++ * The boot loader leaves the mascot at the top right of the screen.  The rows
++ * beside it hold what uname and the boot messages say about this machine, and
++ * the terminal starts below them.  The layout is shared with U-Boot, see
++ * patches/u-boot-boot-screen.patch.
++ */
++#define GC_HEADER_ROWS          20
++#define GC_HEADER_MIN_WIDTH     1024
++#define GC_HEADER_MIN_HEIGHT    600
++#define GC_HEADER_PICTURE       280             /* pixels, from the right edge */
++#define GC_HEADER_RULE          4               /* pixels, the seven stripes under the header; a blank row follows */
++#define GC_HEADER_MARGIN        320             /* pixels, from the right edge: where text must end */
++#define GC_HEADER_TITLES        2               /* System and Kernel: centred, large */
++#define GC_HEADER_TITLE_Y       24
++#define GC_HEADER_TITLE_STEP    40
++#define GC_HEADER_LEFT          32              /* pixels, as U-Boot's PD_MARGIN */
++#define GC_HEADER_ITEMS_Y       120             /* the other lines: two columns of five */
++#define GC_HEADER_ITEM_STEP     34              /* two lines of text */
++#define GC_HEADER_ITEM_ROWS     5
++#define GC_HEADER_COLUMN        480             /* widest column, in pixels */
++#define GC_HEADER_LABEL         80              /* pixels */
++#define GC_HEADER_TEXT          96
++
++static const uint32_t gc_header_stripes[] = {
++	0x00FFFFFF, 0x00FCEF70, 0x008ADFF9, 0x0084D45A, 0x00C2A6F2, 0x00D64A30, 0x004668EC
++};
++
++static const char *const gc_header_labels[VC_BOOT_HEADER_COUNT] = {
++	[VC_BOOT_HEADER_SYSTEM]  = "System",
++	[VC_BOOT_HEADER_KERNEL]  = "Kernel",
++	[VC_BOOT_HEADER_BUILD]   = "Build",
++	[VC_BOOT_HEADER_CONFIG]  = "Config",
++	[VC_BOOT_HEADER_BOARD]   = "Board",
++	[VC_BOOT_HEADER_CPU]     = "CPU",
++	[VC_BOOT_HEADER_MEMORY]  = "Memory",
++	[VC_BOOT_HEADER_DISPLAY] = "Display",
++	[VC_BOOT_HEADER_CARD]    = "SD card",
++	[VC_BOOT_HEADER_ROOT]    = "Root",
++	[VC_BOOT_HEADER_USB]     = "USB",
++	[VC_BOOT_HEADER_NETWORK] = "Network",
++};
++
++static char gc_header_text[VC_BOOT_HEADER_COUNT][GC_HEADER_TEXT];
++static uint32_t *gc_header_picture;
++
++static void
++gc_header_setup(void)
++{
++	uint32_t want = 1;
++
++	PE_parse_boot_argn("pdheader", &want, sizeof(want));
++	gc_header_rows = (want && vinfo.v_depth == 32 &&
++	    vinfo.v_width >= GC_HEADER_MIN_WIDTH &&
++	    vinfo.v_height >= GC_HEADER_MIN_HEIGHT) ? GC_HEADER_ROWS : 0;
++}
++
++static uint32_t *
++gc_header_pixel(unsigned int x, unsigned int y)
++{
++	return (uint32_t *)(vinfo.v_baseaddr + y * vinfo.v_rowbytes) + x;
++}
++
++/* The loader's picture is only in the framebuffer: keep it for when the screen comes back from a client */
++static void
++gc_header_save_picture(void)
++{
++	const unsigned int height = (GC_HEADER_ROWS - 1) * ISO_CHAR_HEIGHT - GC_HEADER_RULE;
++	uint32_t *picture;
++
++	if (gc_header_picture || !gc_header_rows || !vm_initialized) {
++		return;
++	}
++	picture = kalloc_data(GC_HEADER_PICTURE * height * sizeof(uint32_t), Z_WAITOK);
++	if (picture == NULL) {
++		return;
++	}
++	for (unsigned int y = 0; y < height; y++) {
++		memcpy(picture + y * GC_HEADER_PICTURE,
++		    gc_header_pixel(vinfo.v_width - GC_HEADER_PICTURE, y),
++		    GC_HEADER_PICTURE * sizeof(uint32_t));
++	}
++	gc_header_picture = picture;
++}
++
++/* Everything the kernel knows by itself; drivers report the rest */
++static void
++gc_header_refresh(void)
++{
++	const char *build = strnstr(version, ": ", sizeof(gc_header_text[0]));
++	const char *config = strrchr(version, '/');
++	DTEntry root;
++	void const *model;
++	unsigned int size;
++
++	strlcpy(gc_header_text[VC_BOOT_HEADER_SYSTEM], "PureDarwin 2026.12.1", GC_HEADER_TEXT);
++	if (build != NULL) {
++		const char *xnu = strnstr(build, "xnu-", 128);
++		const char *end = strchr(build, ';');
++		int length = 0;
++
++		/* "xnu-12377.121.6~1/RELEASE_ARM64_BCM2837", without the build's ~1 */
++		while (xnu != NULL && xnu + length < config && xnu[length] != '~') {
++			length++;
++		}
++		snprintf(gc_header_text[VC_BOOT_HEADER_KERNEL], GC_HEADER_TEXT, "Darwin %s  %.*s",
++		    osrelease, length, xnu ? xnu : "");
++		snprintf(gc_header_text[VC_BOOT_HEADER_BUILD], GC_HEADER_TEXT, "%.*s",
++		    end ? (int)(end - build - 2) : 0, build + 2);
++	}
++	if (config != NULL) {
++		snprintf(gc_header_text[VC_BOOT_HEADER_CONFIG], GC_HEADER_TEXT, "%s  arm64", config + 1);
++	}
++	if (SecureDTLookupEntry(NULL, "/", &root) == kSuccess &&
++	    SecureDTGetProperty(root, "model", &model, &size) == kSuccess && size != 0) {
++		snprintf(gc_header_text[VC_BOOT_HEADER_BOARD], GC_HEADER_TEXT, "%.*s", (int)size, (const char *)model);
++	}
++	snprintf(gc_header_text[VC_BOOT_HEADER_CPU], GC_HEADER_TEXT, "Cortex-A53  %d of %d cores running",
++	    MAX(machine_info.logical_cpu, 1), ml_get_cpu_count());
++	if (max_mem != 0) {
++		snprintf(gc_header_text[VC_BOOT_HEADER_MEMORY], GC_HEADER_TEXT, "%llu MB", max_mem >> 20);
++	}
++	if (rootdevice[0] != 0) {
++		strlcpy(gc_header_text[VC_BOOT_HEADER_ROOT], rootdevice, GC_HEADER_TEXT);
++	}
++	snprintf(gc_header_text[VC_BOOT_HEADER_DISPLAY], GC_HEADER_TEXT, "%u x %u, %u bits",
++	    vinfo.v_width, vinfo.v_height, vinfo.v_depth);
++}
++
++/* How much of the text goes on its first line: up to a space, if it has one */
++static unsigned int
++gc_header_break(const char *text, unsigned int columns)
++{
++	unsigned int length = (unsigned int)strlen(text);
++
++	if (length <= columns) {
++		return length;
++	}
++	for (unsigned int i = columns; i > 0; i--) {
++		if (text[i] == ' ') {
++			return i;
++		}
++	}
++	return columns;
++}
++
++/* Draws length characters in the 8x16 font, scaled, and blanks what is left up to the end */
++static void
++gc_header_puts(unsigned int x, unsigned int end, unsigned int y, unsigned int scale,
++    uint32_t color, boolean_t bold, const char *text, unsigned int length)
++{
++	for (; x + ISO_CHAR_WIDTH * scale <= end; x += ISO_CHAR_WIDTH * scale) {
++		const unsigned char *glyph = iso_font + ' ' * ISO_CHAR_HEIGHT;
++
++		if (length != 0 && *text != 0) {
++			glyph = iso_font + (unsigned char)*text++ * ISO_CHAR_HEIGHT;
++			length--;
++		}
++
++		for (unsigned int row = 0; row < ISO_CHAR_HEIGHT * scale; row++) {
++			uint32_t *pixel = gc_header_pixel(x, y + row);
++			unsigned int bits = glyph[row / scale];
++
++			if (bold) {
++				bits |= bits << 1;
++			}
++			for (unsigned int column = 0; column < ISO_CHAR_WIDTH * scale; column++) {
++				pixel[column] = (bits >> (column / scale)) & 1 ? color : 0;
++			}
++		}
++	}
++}
++
++static void
++gc_header_line(unsigned int line)
++{
++	/* the order of the two columns: the machine, then the system running on it */
++	static const uint8_t places[VC_BOOT_HEADER_COUNT] = {
++		[VC_BOOT_HEADER_BOARD] = 0, [VC_BOOT_HEADER_CPU] = 1, [VC_BOOT_HEADER_MEMORY] = 2,
++		[VC_BOOT_HEADER_DISPLAY] = 3, [VC_BOOT_HEADER_CARD] = 4, [VC_BOOT_HEADER_BUILD] = 5,
++		[VC_BOOT_HEADER_CONFIG] = 6, [VC_BOOT_HEADER_ROOT] = 7, [VC_BOOT_HEADER_USB] = 8,
++		[VC_BOOT_HEADER_NETWORK] = 9,
++	};
++	const unsigned int end = (unsigned int)vinfo.v_width - GC_HEADER_MARGIN;
++	const unsigned int area = end - GC_HEADER_LEFT;
++	const unsigned int column = MIN(area / 2, GC_HEADER_COLUMN);
++	const char *text = gc_header_text[line][0] ? gc_header_text[line] : "...";
++	unsigned int x, y, length;
++	uint32_t color;
++
++	if (line < GC_HEADER_TITLES) {
++		char title[GC_HEADER_TEXT];
++		unsigned int scale;
++
++		snprintf(title, sizeof(title), "%s  %s", gc_header_labels[line], text);
++		length = (unsigned int)strlen(title);
++		scale = length * ISO_CHAR_WIDTH * 2 <= area ? 2 : 1;
++		x = GC_HEADER_LEFT + (area - MIN(length * ISO_CHAR_WIDTH * scale, area)) / 2;
++		y = GC_HEADER_TITLE_Y + line * GC_HEADER_TITLE_STEP;
++		gc_header_puts(0, x, y, 2, 0, FALSE, "", 0);
++		gc_header_puts(x, end, y, scale, gc_header_stripes[line], FALSE, title, length);
++		return;
++	}
++	color = gc_header_stripes[(places[line] + GC_HEADER_TITLES) % ARRAY_COUNT(gc_header_stripes)];
++	x = GC_HEADER_LEFT + area / 2 + (places[line] / GC_HEADER_ITEM_ROWS) * column - column;
++	y = GC_HEADER_ITEMS_Y + places[line] % GC_HEADER_ITEM_ROWS * GC_HEADER_ITEM_STEP;
++	gc_header_puts(x, x + GC_HEADER_LABEL, y, 1, color, TRUE, gc_header_labels[line], GC_HEADER_LABEL);
++	/* a long text goes on below, where every line has room for it */
++	length = gc_header_break(text, (column - GC_HEADER_LABEL - 16) / ISO_CHAR_WIDTH);
++	gc_header_puts(x + GC_HEADER_LABEL, x + column - 16, y, 1, color, FALSE, text, length);
++	text += length;
++	text += *text == ' ';
++	gc_header_puts(x + GC_HEADER_LABEL, x + column - 16, y + ISO_CHAR_HEIGHT, 1, color, FALSE,
++	    text, GC_HEADER_TEXT);
++}
++
++static void
++gc_header_draw(void)
++{
++	const unsigned int height = (GC_HEADER_ROWS - 1) * ISO_CHAR_HEIGHT;
++	spl_t s;
++
++	if (!gc_header_rows) {
++		return;
++	}
++	gc_header_refresh();
++	s = splhigh();
++	VCPUTC_LOCK_LOCK();
++	if (gc_header_picture) {
++		for (unsigned int y = 0; y < height - GC_HEADER_RULE; y++) {
++			memset(gc_header_pixel(0, y), 0, (vinfo.v_width - GC_HEADER_PICTURE) * sizeof(uint32_t));
++			memcpy(gc_header_pixel(vinfo.v_width - GC_HEADER_PICTURE, y),
++			    gc_header_picture + y * GC_HEADER_PICTURE, GC_HEADER_PICTURE * sizeof(uint32_t));
++		}
++	}
++	for (unsigned int y = height - GC_HEADER_RULE; y < height; y++) {
++		uint32_t *pixel = gc_header_pixel(0, y);
++
++		for (unsigned int x = 0; x < vinfo.v_width; x++) {
++			pixel[x] = gc_header_stripes[x * ARRAY_COUNT(gc_header_stripes) / vinfo.v_width];
++		}
++	}
++	for (unsigned int line = 0; line < VC_BOOT_HEADER_COUNT; line++) {
++		gc_header_line(line);
++	}
++	VCPUTC_LOCK_UNLOCK();
++	splx(s);
++}
++
++/* For the drivers: what was found on one of the header's lines */
++void
++vc_boot_header_set(unsigned int line, const char *text)
++{
++	spl_t s;
++
++	if (line >= VC_BOOT_HEADER_COUNT || !gc_initialized) {
++		return;
++	}
++	gc_header_refresh();
++	s = splhigh();
++	VCPUTC_LOCK_LOCK();
++	strlcpy(gc_header_text[line], text, GC_HEADER_TEXT);
++	if (gc_enabled && gc_header_rows && !gc_panic_muted) {
++		gc_header_line(line);
++		gc_header_line(VC_BOOT_HEADER_CPU);
++		gc_header_line(VC_BOOT_HEADER_MEMORY);
++		gc_header_line(VC_BOOT_HEADER_ROOT);
++	}
++	VCPUTC_LOCK_UNLOCK();
++	splx(s);
++}
++
++/*
++ * The size of the terminal: the screen without its margins and the header. The
++ * first to ask is the console's first open, when the root is already mounted.
++ */
++void
++vc_console_size(unsigned short *columns, unsigned short *rows)
++{
++	if (rootdevice[0] != 0) {
++		vc_boot_header_set(VC_BOOT_HEADER_ROOT, rootdevice);
++	}
++	*columns = (unsigned short)vinfo.v_columns;
++	*rows = (unsigned short)(vinfo.v_rows - gc_header_rows);
++}
++
+ extern void serial_putc(char);
+ 
+ // draws without the uart mirror, for text the uart already printed
+@@ -1329,6 +1663,11 @@ static uint32_t vc_colors[8][4] = {
+ static uint32_t vc_color_fore = 0;
+ static uint32_t vc_color_back = 0;
+ 
++/* Columns left free at each side, and as many pixels below the last row: displays may crop the edges */
++#define VC_MARGIN               4
++#define VC_MARGIN_MIN_WIDTH     640
++static unsigned int vc_margin;
++
+ /*
+  * New Rendering code from Michel Pollet
+  */
+@@ -1479,7 +1818,7 @@ vc_paint_char_8(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+ 	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH));
++	    ((vc_margin + xx) * ISO_CHAR_WIDTH));
+ 
+ 	if (!attrs) {
+ 		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attr? FLY !*/
+@@ -1547,7 +1886,7 @@ vc_paint_char_16(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+ 	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH * 2));
++	    ((vc_margin + xx) * ISO_CHAR_WIDTH * 2));
+ 
+ 	if (!attrs) {
+ 		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
+@@ -1617,7 +1956,7 @@ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+ 	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH * 4));
++	    ((vc_margin + xx) * ISO_CHAR_WIDTH * 4));
+ 
+ 	if (!attrs) {
+ 		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
+@@ -1769,7 +2108,7 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
+ 
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+ 	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx /** ISO_CHAR_WIDTH*/ * vinfo.v_depth));
++	    ((vc_margin + xx) /** ISO_CHAR_WIDTH*/ * vinfo.v_depth));
+ 	for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
+ 		switch (vinfo.v_depth) {
+ 		case 8:
+@@ -2863,8 +3202,9 @@ gc_pause( boolean_t pause, boolean_t graphics_now )
+ static void
+ vc_initialize(__unused struct vc_info * vinfo_p)
+ {
+-	vinfo.v_rows = vinfo.v_height / ISO_CHAR_HEIGHT;
+-	vinfo.v_columns = vinfo.v_width / ISO_CHAR_WIDTH;
++	vc_margin = vinfo.v_width >= VC_MARGIN_MIN_WIDTH ? VC_MARGIN : 0;
++	vinfo.v_rows = vinfo.v_height / ISO_CHAR_HEIGHT - vc_margin * ISO_CHAR_WIDTH / ISO_CHAR_HEIGHT;
++	vinfo.v_columns = vinfo.v_width / ISO_CHAR_WIDTH - 2 * vc_margin;
+ 	vinfo.v_rowscanbytes = ((vinfo.v_depth + 7) / 8) * vinfo.v_width;
+ 	vc_uiscale = vinfo.v_scale;
+ 	if (vc_uiscale > kMaxProgressData) {
+@@ -2947,6 +3287,7 @@ vc_panic_takeover(void)
+ 	gc_ops.show_cursor  = vc_reverse_cursor;
+ 	gc_ops.update_color = vc_update_color;
+ 	gc_ops.initialize(&vinfo);
++	gc_header_rows = 0;     // the report needs every row
+ 
+ 	// the old text buffer has the firmware console's size, leak it rather than free it here
+ 	gc_buffer_attributes = NULL;
+@@ -2960,6 +3301,11 @@ vc_panic_takeover(void)
+ 	gc_reset_vt100();
+ 	gc_x = gc_y = 0;
+ 	gc_ops.clear_screen(0, 0, 0, vinfo.v_rows, 2);
++	if (vc_margin != 0) {   // the same margin above the first row
++		vinfo.v_baseaddr += vc_margin * ISO_CHAR_WIDTH * vinfo.v_rowbytes;
++		vinfo.v_rows -= vc_margin * ISO_CHAR_WIDTH / ISO_CHAR_HEIGHT;
++		gc_reset_vt100();
++	}
+ 	gc_enabled = TRUE;
+ 	disableConsoleOutput = FALSE;
+ 	// serial=3 leaves the console on the uart, vcputc mirrors to it anyway
 diff --git a/src/Kernel/xnu/osfmk/vm/vm_compressor.c b/src/Kernel/xnu/osfmk/vm/vm_compressor.c
-index e9a562ad13e2..11e73a9663cd 100644
+index e9a562a..11e73a9 100644
 --- a/src/Kernel/xnu/osfmk/vm/vm_compressor.c
 +++ b/src/Kernel/xnu/osfmk/vm/vm_compressor.c
 @@ -2858,13 +2858,14 @@ compressor_needs_to_swap()
@@ -730,32 +1152,204 @@ index e9a562ad13e2..11e73a9663cd 100644
  	if (compressor_is_thrashing) {
  		should_swap = true;
  		vmcs_stats.thrashing_detected++;
-diff --git a/src/Kernel/xnu/osfmk/arm/pmap/pmap.c b/src/Kernel/xnu/osfmk/arm/pmap/pmap.c
-index 8fce34954632..c1b90fe218dd 100644
---- a/src/Kernel/xnu/osfmk/arm/pmap/pmap.c
-+++ b/src/Kernel/xnu/osfmk/arm/pmap/pmap.c
-@@ -1931,7 +1931,8 @@ pmap_map_bd_with_options(
- 		panic("%s: end 0x%lx is not page aligned", __func__, end);
- 	}
+diff --git a/src/Kernel/xnu/pexpert/arm/pe_serial.c b/src/Kernel/xnu/pexpert/arm/pe_serial.c
+index f7b9616..a9d8920 100644
+--- a/src/Kernel/xnu/pexpert/arm/pe_serial.c
++++ b/src/Kernel/xnu/pexpert/arm/pe_serial.c
+@@ -731,6 +731,160 @@ pl011_uart_setup(const DeviceTreeNode *const devicetree_node)
  
--	if (__improbable(!gDramBase || !gDramSize)) {
-+	/* DRAM may start at physical 0 (BCM283x), so only the size tells whether it is known. */
-+	if (__improbable(!gDramSize)) {
- 		panic("%s: gDramBase/gDramSize not initialized", __func__);
- 	}
+ #endif /* PL011_UART */
  
-diff --git a/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp b/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
-index 791248c23200..e7a2d59035b2 100644
---- a/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
-+++ b/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
-@@ -1150,7 +1150,9 @@ DefaultCompare( UInt32 cellCount, UInt32 left[], UInt32 right[] )
- 	if (cellCount == 2) {
- 		diff = IOPhysical32(left[1], left[0]) - IOPhysical32(right[1], right[0]);
- 	} else if (cellCount == 1) {
--		diff = (left[0] - right[0]);
-+		// widen first: the UInt32 difference never went below zero, so no
-+		// address on a one-cell bus was ever found inside a range
-+		diff = (SInt64)left[0] - (SInt64)right[0];
- 	} else {
- 		panic("DefaultCompare only knows how to handle 1 or 2 cells.");
- 	}
++#if defined(BCM2837)
++#define BCM2837_PERIPHERAL_BUS_BASE 0x7e000000ULL
++#define BCM2837_AUX_ENABLES       0x04
++#define BCM2837_AUX_MU_IO         0x40
++#define BCM2837_AUX_MU_IER        0x44
++#define BCM2837_AUX_MU_IIR        0x48
++#define BCM2837_AUX_MU_LCR        0x4c
++#define BCM2837_AUX_MU_MCR        0x50
++#define BCM2837_AUX_MU_LSR        0x54
++#define BCM2837_AUX_MU_CNTL       0x60
++#define BCM2837_AUX_MU_BAUD       0x68
++#define BCM2837_AUX_LSR_DATA_READY (1u << 0)
++#define BCM2837_AUX_LSR_TX_EMPTY   (1u << 5)
++static vm_offset_t bcm2837_miniuart_base;
++static uint32_t bcm2837_miniuart_clock_hz = 250000000u;
++static uint32_t bcm2837_miniuart_baud = 115200u;
++
++static inline uint32_t
++bcm2837_miniuart_read(uint32_t offset)
++{
++    return ml_io_read32((uintptr_t)(bcm2837_miniuart_base + offset));
++}
++
++static inline void
++bcm2837_miniuart_write(uint32_t offset, uint32_t value)
++{
++    ml_io_write32((uintptr_t)(bcm2837_miniuart_base + offset), value);
++}
++
++static unsigned int
++bcm2837_miniuart_transmit_ready(void)
++{
++    return (bcm2837_miniuart_read(BCM2837_AUX_MU_LSR) &
++        BCM2837_AUX_LSR_TX_EMPTY) != 0;
++}
++
++static void
++bcm2837_miniuart_transmit_data(uint8_t c)
++{
++    bcm2837_miniuart_write(BCM2837_AUX_MU_IO, c);
++}
++
++static unsigned int
++bcm2837_miniuart_receive_ready(void)
++{
++    return (bcm2837_miniuart_read(BCM2837_AUX_MU_LSR) &
++        BCM2837_AUX_LSR_DATA_READY) != 0;
++}
++
++static uint8_t
++bcm2837_miniuart_receive_data(void)
++{
++    return (uint8_t)bcm2837_miniuart_read(BCM2837_AUX_MU_IO);
++}
++
++static void
++bcm2837_miniuart_init(void)
++{
++    if (bcm2837_miniuart_base == 0 || bcm2837_miniuart_baud == 0 ||
++        bcm2837_miniuart_clock_hz < 8u * bcm2837_miniuart_baud) {
++        panic("BCM2837 mini-UART has invalid mapping or clock");
++    }
++
++    /* Enable AUX mini-UART without disturbing the other AUX functions. */
++    uint32_t enables = bcm2837_miniuart_read(BCM2837_AUX_ENABLES);
++    bcm2837_miniuart_write(BCM2837_AUX_ENABLES, enables | 1u);
++
++    /* Polled early console: no UART interrupts, clear both FIFOs, 8-N-1. */
++    bcm2837_miniuart_write(BCM2837_AUX_MU_IER, 0);
++    bcm2837_miniuart_write(BCM2837_AUX_MU_IIR, 0xc6);
++    bcm2837_miniuart_write(BCM2837_AUX_MU_LCR, 3);
++    bcm2837_miniuart_write(BCM2837_AUX_MU_MCR, 0);
++
++    /* AUX mini-UART baud = core_clock / (8 * (baud_reg + 1)). */
++    uint32_t divisor = (uint32_t)(((uint64_t)bcm2837_miniuart_clock_hz +
++        (4ULL * bcm2837_miniuart_baud)) / (8ULL * bcm2837_miniuart_baud));
++    if (divisor == 0 || divisor > 0x10000u) {
++        panic("BCM2837 mini-UART baud divisor out of range");
++    }
++    bcm2837_miniuart_write(BCM2837_AUX_MU_BAUD, divisor - 1u);
++    bcm2837_miniuart_write(BCM2837_AUX_MU_CNTL, 3);
++}
++
++static SECURITY_READ_ONLY_LATE(struct pe_serial_functions) bcm2837_miniuart_serial_functions =
++{
++    .init = bcm2837_miniuart_init,
++    .transmit_ready = bcm2837_miniuart_transmit_ready,
++    .transmit_data = bcm2837_miniuart_transmit_data,
++    .receive_ready = bcm2837_miniuart_receive_ready,
++    .receive_data = bcm2837_miniuart_receive_data,
++    .device = SERIAL_BCM2837_MINIUART
++};
++
++static void
++bcm2837_miniuart_setup(const DeviceTreeNode *const devicetree_node)
++{
++    const void *reg;
++    unsigned int reg_size;
++    uint64_t block_offset, block_size, aux_phys_offset;
++    const uint32_t *property;
++    unsigned int property_size;
++
++    if (SecureDTGetProperty(devicetree_node, "reg", (const void **)&reg,
++        &reg_size) != kSuccess) {
++        panic("Unable to find the reg property on the BCM2837 mini-UART node");
++    }
++    /* The loader's synthetic /arm-io/uart1 node uses two native-endian
++     * uint64_t cells. The raw firmware /soc node uses two uint32_t cells. */
++    if (reg_size == 2 * sizeof(uint64_t)) {
++        const uint64_t *reg64 = (const uint64_t *)reg;
++        block_offset = reg64[0];
++        block_size = reg64[1];
++        if (block_offset < BCM2837_AUX_MU_IO || block_size < 0x40) {
++            panic("BCM2837 mini-UART has an invalid /arm-io register window");
++        }
++        aux_phys_offset = block_offset - BCM2837_AUX_MU_IO;
++    } else if (reg_size == 2 * sizeof(uint32_t)) {
++        const uint32_t *reg32 = (const uint32_t *)reg;
++        block_offset = reg32[0];
++        block_size = reg32[1];
++        if (block_offset < BCM2837_PERIPHERAL_BUS_BASE + BCM2837_AUX_MU_IO ||
++            block_size < 0x40) {
++            panic("BCM2837 mini-UART has an invalid /soc register window");
++        }
++        aux_phys_offset = block_offset - BCM2837_PERIPHERAL_BUS_BASE -
++            BCM2837_AUX_MU_IO;
++    } else {
++        panic("BCM2837 mini-UART reg must be 64-bit /arm-io or 32-bit /soc cells");
++    }
++
++    if (SecureDTGetProperty(devicetree_node, "clock-frequency",
++        (const void **)&property, &property_size) == kSuccess) {
++        assert(property_size == sizeof(*property));
++        bcm2837_miniuart_clock_hz = *property;
++    }
++    if (SecureDTGetProperty(devicetree_node, "current-speed",
++        (const void **)&property, &property_size) == kSuccess) {
++        assert(property_size == sizeof(*property));
++        bcm2837_miniuart_baud = *property;
++    }
++
++    const vm_offset_t soc_base_phys = pe_arm_get_soc_base_phys();
++    bcm2837_miniuart_base = ml_io_map(soc_base_phys +
++        (vm_offset_t)aux_phys_offset,
++        (vm_size_t)(block_size + BCM2837_AUX_MU_IO));
++    if (bcm2837_miniuart_base == 0) {
++        panic("Unable to map the BCM2837 AUX mini-UART registers");
++    }
++
++    register_serial_functions(&bcm2837_miniuart_serial_functions);
++}
++#endif
++
++
+ #ifdef DW_APB_UART
+ 
+ // Synopsys DesignWare APB UART (Allwinner H6/H616/H618), 16550-compatible plus USR busy-detect.
+@@ -1244,6 +1398,9 @@ static const struct {
+ #ifdef PL011_UART
+ 	{ .compatible = "arm,pl011", .setup = pl011_uart_setup },
+ #endif // PL011_UART
++#if defined(BCM2837)
++	{ .compatible = "brcm,bcm2835-aux-uart", .setup = bcm2837_miniuart_setup },
++#endif
+ #ifdef DW_APB_UART
+ 	{ .compatible = "snps,dw-apb-uart", .setup = dw_apb_uart_setup },
+ 	{ .compatible = "nvidia,tegra210-uart", .setup = tegra_uart_setup },
+diff --git a/src/Kernel/xnu/pexpert/pexpert/arm/protos.h b/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
+index a91fbee..047bf3d 100644
+--- a/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
++++ b/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
+@@ -50,7 +50,8 @@ typedef enum serial_device {
+ 	SERIAL_DCC_UART=0x8,
+ 	SERIAL_DW_APB_UART=0x10,
+ 	SERIAL_PD_RAMLOG=0x20,
+-	SERIAL_PD_GENI=0x40
++	SERIAL_PD_GENI=0x40,
++	SERIAL_BCM2837_MINIUART=0x80
+ } serial_device_t;
+ 
+ kern_return_t serial_irq_enable(serial_device_t device);
+diff --git a/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h b/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
+index 9a0eac0..4c51889 100644
+--- a/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
++++ b/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
+@@ -6,6 +6,7 @@
+ #define NO_MONITOR 1
+ #define NO_ECORE 1
+ 
++#undef USE_APPLEARMSMP
+ #define BCM2837
+ // the generic timer arrives as an FIQ through the SoC's per-core interrupt block, sleh_fiq() takes it as is.
+ // Device interrupts go through the legacy controller, PDBcm2835IC in the platform expert

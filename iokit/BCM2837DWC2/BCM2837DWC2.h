@@ -12,12 +12,8 @@
  * PureDarwin IOUSBFamily and publishes
  * IOUSBDevice nubs for eligible enumerated devices.
  *
- * Ethernet remains a separate integration concern: the LAN9514 path has a
- * dedicated SMSC9514USBTransport and SMSC9514Ethernet consumer, while the
- * Pi 3B+'s LAN7800 path has its own USB driver. These source files are not
- * automatically part of the production image merely because they exist.
- * The exact source/bundle/dependency and hardware-test status is tracked in
- * docs/usb-support-plan.md and docs/implementation-audit.md.
+ * The LAN9514 (Pi 2B, 3B) and the LAN7515 (Pi 3B+) are ordinary published
+ * devices, matched by SMSC9514USBDriver and LAN7800USBDriver.
  *
  * ============================= REFERENCES ===============================
  *
@@ -58,37 +54,13 @@
  *     corrected rather than deleted, because DAR-351 found
  *     SMSC9514Ethernet.h still citing the old version of this section by
  *     name; don't let that happen to *this* correction too.
- *   - What DAR-136 did NOT change, and what still bounds real RX latency
- *     (DAR-351): this driver still drives exactly ONE host channel
- *     (kDWC2Channel) for every transfer, RX and TX alike (see the
- *     "Divergences from u-boot" note above). A bulk-IN endpoint has no way
- *     to tell the host "data is ready" other than the host asking via an
- *     IN token, so SMSC9514Ethernet's RX side still has to periodically
- *     re-arm a new bulk-IN listen (fRxTimer) rather than sit on one
- *     already-armed request forever - continuous back-to-back re-arming
- *     would starve TX and link-status polling of the same shared channel
- *     for as long as RX held it. DAR-136 made each individual transaction's
- *     completion wait fast (sub-millisecond once armed, real interrupt
- *     latency rather than a register-poll loop); it did not and could not
- *     remove the RX-vs-TX channel-sharing gap between arms, since that is
- *     a single-channel design choice, not a completion-detection one. The
- *     real fix for that remaining gap is a second host channel dedicated
- *     to RX (the silicon has up to 8 - see fNumChannels), so TX/link-status
- *     can use channel 0 without waiting on an outstanding RX listen. Not
- *     done: unverifiable in QEMU (LAN9514 is never emulated - see
- *     reference_qemu_lan9514_never_emulated) and real-hardware time was not
- *     available this session (DAR-351).
  *   - Isochronous transfers are unimplemented and will not be: no consumer.
- *   - UPDATE (DAR-370): no longer strictly one channel. Channel 0 is still
- *     the synchronous path for everything above (control, OUT, interrupt,
- *     split, and all of SMSC9514Ethernet's traffic). But channels
- *     1..kDWC2AsyncChannels can now each hold one parked, non-split bulk
- *     IN transfer for the IOUSBFamily UIM, with completion by interrupt
- *     (asyncStart() and friends, see the public header section). That is
- *     the mechanism DAR-351's "second channel dedicated to RX" needs, but
- *     SMSC9514Ethernet does not use it yet: its RX still polls channel 0.
- *     Not done: periodic (interrupt-endpoint) scheduling in hardware, and
- *     split transactions on a parked channel.
+ *   - Channel 0 is the synchronous path: control, OUT, interrupt and split
+ *     transfers. Channels 1..kDWC2AsyncChannels each hold one parked,
+ *     non-split bulk IN (asyncStart()), which BCM2837USBController uses for
+ *     every such read, so that a device with nothing to say never has a
+ *     channel halted under it. Not done: hardware scheduling of periodic
+ *     endpoints, and splits on a parked channel.
  */
 
 #ifndef _BCM2837_DWC2_H
@@ -262,9 +234,7 @@ enum {
 };
 
 // USB-spec constants (hand-rolled rather than pulled from IOUSBFamily's
-// headers, which drag in the IOTypes.h -> mach_interface.h SDK header skew
-// documented in docs/usb-support-plan.md's "Compile/test verification
-// caveat"). Values are from the USB 2.0 specification, chapter 9.
+// headers, which drag in IOTypes.h -> mach_interface.h). Values are from the USB 2.0 specification, chapter 9.
 enum {
 	kUSBReqDirIn  = 0x80,
 	kUSBReqDirOut = 0x00,
@@ -425,7 +395,7 @@ enum {
  * low-speed device sitting behind a high-speed hub needs its transactions
  * wrapped in SPLIT/CSPLIT, addressed to the hub's own address and downstream
  * port number. This is not optional on this board - the LAN9514's Ethernet
- * function is exactly such a device (docs/usb-support-plan.md).
+ * function is exactly such a device.
  */
 struct DWC2Endpoint {
 	uint8_t  devAddr;
@@ -454,6 +424,7 @@ struct DWC2USBDevice {
 	uint16_t idProduct;
 	uint8_t  deviceClass;
 	uint8_t  interfaceClass;
+	uint8_t  bootProtocols;   // bit n: an HID interface with bInterfaceProtocol n (1 keyboard, 2 mouse)
 	uint8_t  configValue;
 	// Set when this device sits behind a high-speed hub and therefore
 	// needs SPLIT transactions; 0 means directly on the root port.
@@ -491,8 +462,6 @@ struct DWC2USBDevice {
 // chip-agnostic host controller header - does not pull in the SMSC-specific
 // classes just to hold two owned pointers to them. Both are only ever
 // dereferenced from BCM2837DWC2.cpp, which does include their real headers.
-class SMSC9514USBTransport;
-class SMSC9514Ethernet;
 class IONetworkStack;
 class BCM2837USBController;
 class IOInterruptEventSource;
@@ -675,11 +644,8 @@ private:
 
 	/*
 	 * DAR-297: registerInterfaceWithBSD() can be reached from two
-	 * independent paths -- the direct call in start()'s real-hardware
-	 * SMSC9514Ethernet branch, and interfacePublished(), an IOKit publish
-	 * notification callback that this same start() call installs and
-	 * that the class header comment on registerInterfaceWithBSD() itself
-	 * documents as asynchronous relative to it. Its own getProperty(
+	 * independent paths -- interfacePublished(), an IOKit publish
+	 * notification callback, and the retry in fBSDRetryCall. Its own getProperty(
 	 * gIOBSDNameKey) check-then-IORegisterNetworkInterface() sequence is
 	 * idempotent against a second SEQUENTIAL call, but not against two
 	 * CONCURRENT ones -- both can observe the property unset before
@@ -702,13 +668,6 @@ private:
 	// Serializes reenumerateDevice() (DAR-373): at most one device at
 	// address 0 at a time.
 	IOLock                  *fEnumLock;
-
-	// Bring-up scaffolding (see the long comment at the call site in
-	// start()): owned for as long as this controller is, so the Ethernet
-	// driver they back has a live transport past start() returning. NULL
-	// on any board/boot where no SMSC part enumerated (every QEMU run).
-	SMSC9514USBTransport     *fEthernetTransport;
-	SMSC9514Ethernet         *fEthernetDriver;
 
 	/*
 	 * The real IOUSBFamily controller layered over this driver, and the
@@ -920,8 +879,8 @@ public:
 	 * need the SSPLIT/CSPLIT state machine in doTransfer(). Both stay on
 	 * channel 0.
 	 *
-	 * Serialization: every call here must come from one thread at a time.
-	 * The UIM makes all of them from its workloop. None of them take
+	 * Serialization: every call here must come from one thread at a time;
+	 * BCM2837USBController makes them under its endpoint lock. None of them take
 	 * fTransferLock, because they touch only their own channel's
 	 * registers, their own slice of fAsyncDMAVirt and HAINTMSK, and
 	 * nothing on channel 0 touches those.
@@ -1018,8 +977,7 @@ public:
 	// The in-use table entry at `address`, or NULL.
 	const DWC2USBDevice *findDevice(uint8_t address) const;
 
-	// Whether startUSBHostController()'s rules publish this device (not a
-	// hub, not claimed by SMSC9514Ethernet).
+	// Whether startUSBHostController()'s rules publish this device (not a hub).
 	bool     publishable(const DWC2USBDevice *dev) const;
 	uint32_t deviceCount(void) const { return fNumDevices; }
 

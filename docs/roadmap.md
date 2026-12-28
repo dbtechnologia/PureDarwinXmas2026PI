@@ -15,4 +15,4 @@ Ordem de execução:
 
 Cada etapa deve fechar as correlações entre fonte, header, configuração, build manifest, símbolos, FDT, provider IOKit e consumidor antes de avançar. Não repetir builds integrais para falhas estáticas já conhecidas.
 
-A sequência com dependências, gates de aceitação e ordem de validação está detalhada em [rota de implementação](implementation-route.md).
+A sequência com dependências, gates de aceitação e ordem de validação está em [auditoria](implementation-audit.md).

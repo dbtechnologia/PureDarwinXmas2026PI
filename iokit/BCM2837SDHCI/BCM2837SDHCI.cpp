@@ -1,5 +1,6 @@
 #include "BCM2837SDHCI.h"
 #include "BCM2837Mailbox.h"
+#include "BCM2837BootHeader.h"
 #include "BCM2837SDCardOwner.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -1374,6 +1375,10 @@ BCM2837SDHCI::cardIdentify(void)
 	fCardPresent = true;
 	IOLog("BCM2837SDHCI: card ready, RCA=%#x SDHC=%d blocks=%llu (%llu MB)\n",
 	    fRCA, fCardIsSDHC, fBlockCount, (fBlockCount * 512) / (1024 * 1024));
+	char text[64];
+	snprintf(text, sizeof(text), "%llu MB SD%s card on SDHCI",
+	    (fBlockCount * 512) / (1024 * 1024), fCardIsSDHC ? "HC/XC" : "");
+	vc_boot_header_set(kBootHeaderCard, text);
 	return true;
 }
 

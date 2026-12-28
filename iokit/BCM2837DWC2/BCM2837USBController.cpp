@@ -4,6 +4,7 @@
  */
 
 #include "BCM2837USBController.h"
+#include "BCM2837BootHeader.h"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOKitKeys.h>
@@ -232,6 +233,7 @@ BCM2837USBController::UIMClosePipe(USBDeviceAddress address, Endpoint *endpoint)
             if (entry->openCount > 1) {
                 entry->openCount--;
             } else {
+                unparkLocked(entry);
                 *cursor = entry->next;
                 IOFree(entry, sizeof(*entry));
             }
@@ -253,9 +255,9 @@ BCM2837USBController::UIMAbortPipe(USBDeviceAddress address, Endpoint *endpoint)
 
     /*
      * The pinned IOUSBController implementation dispatches transfers
-     * synchronously. A bulk or control request holds fEndpointLock until it
-     * completes, so there is nothing left to abort once we have the lock. An
-     * interrupt IN read drops it between polls: the new generation ends it.
+     * synchronously. A bulk OUT or control request holds fEndpointLock until
+     * it completes, so there is nothing left to abort once we have the lock.
+     * An IN read drops it between polls: the new generation ends it.
      */
     const UInt8 number = (UInt8)(endpoint->number & 0x0f);
     const UInt8 direction = endpoint->transferType == kUSBControl
@@ -265,6 +267,7 @@ BCM2837USBController::UIMAbortPipe(USBDeviceAddress address, Endpoint *endpoint)
     const bool exists = entry != NULL;
     if (exists) {
         entry->abortGeneration = ++fLastGeneration;
+        unparkLocked(entry);
     }
     IOLockUnlock(fEndpointLock);
     return exists ? kIOReturnSuccess : kIOReturnNoDevice;
@@ -296,6 +299,10 @@ BCM2837USBController::UIMClearPipeStall(USBDeviceAddress address,
         IOLockUnlock(fEndpointLock);
         return kIOReturnNoDevice;
     }
+
+    // The halt and the toggle reset below also end whatever is parked.
+    entry->abortGeneration = ++fLastGeneration;
+    unparkLocked(entry);
 
     const UInt8 endpointAddr = (UInt8)(number |
         (direction == kUSBIn ? 0x80 : 0));
@@ -415,6 +422,130 @@ BCM2837USBController::Write(IOMemoryDescriptor *buffer, USBDeviceAddress address
     return ret;
 }
 
+// Take back a bulk IN that is still parked. What it had received is dropped, as
+// for any aborted read; the data toggle stays right.
+void
+BCM2837USBController::unparkLocked(EndpointEntry *entry)
+{
+    if (entry->parkedChannel != 0) {
+        UInt32 dropped = 0;
+        fDWC2->asyncAbort(entry->parkedChannel, &entry->hardware, fStaging,
+                          fStagingSize, &dropped);
+        entry->parkedChannel = 0;
+    }
+}
+
+/*
+ * Bulk IN on a channel of its own. The core repeats a NAKed IN by itself for as
+ * long as the channel stays enabled, so a read that times out leaves it there
+ * and the next read picks it up. Halting it instead, once per idle read, is
+ * what hung channel 0, and every other device with it, on the Pi 3B+. The lock
+ * is dropped between looks: a slow disk does not hold up the keyboard.
+ *
+ * Returns false if the endpoint cannot be parked (split transactions) or no
+ * channel is free; the caller then uses channel 0. On return *entryRef is NULL
+ * if the pipe closed meanwhile.
+ */
+bool
+BCM2837USBController::readParkedLocked(EndpointEntry **entryRef,
+                                       IOMemoryDescriptor *buffer,
+                                       UInt32 totalLength, UInt32 timeoutMS,
+                                       UInt32 *completed, IOReturn *result)
+{
+    static const UInt32 kSpins = 20, kSpinUS = 25, kErrorRetries = 3;
+    EndpointEntry *entry = *entryRef;
+    const UInt8 address = entry->address;
+    const UInt8 number = entry->endpointNumber;
+    const UInt32 generation = entry->abortGeneration;
+    UInt32 errors = 0;
+
+    if (!fDWC2->asyncEligible(&entry->hardware, true)) {
+        return false;
+    }
+    if (entry->reading) {
+        *result = kIOReturnBusy;
+        return true;
+    }
+
+    while (*completed < totalLength) {
+        const UInt32 remaining = totalLength - *completed;
+        if (entry->parkedChannel == 0) {
+            const int channel = fDWC2->asyncStart(&entry->hardware, remaining,
+                                                  &entry->parkedLength);
+            if (channel < 0) {
+                return false;
+            }
+            entry->parkedChannel = channel;
+        }
+
+        UInt32 moved = 0, hcint = 0, looks = 0, waited = 0;
+        IOReturn status = kIOReturnSuccess;
+        while (!fDWC2->asyncCollect(entry->parkedChannel, &entry->hardware,
+                                    fStaging, fStagingSize, &moved, &status,
+                                    &hcint)) {
+            if (looks >= kSpins && waited >= timeoutMS) {
+                *result = kIOReturnTimeout;
+                return true;            // still parked, for the next read
+            }
+            entry->reading = true;
+            IOLockUnlock(fEndpointLock);
+            if (looks < kSpins) {
+                looks++;
+                IODelay(kSpinUS);
+            } else {
+                waited++;
+                IOSleep(1);
+            }
+            IOLockLock(fEndpointLock);
+            entry = *entryRef = findEndpointLocked(address, number, kUSBIn);
+            if (entry == NULL) {
+                *result = isInactive() ? kIOReturnNotAttached : kIOReturnNoDevice;
+                return true;
+            }
+            if (entry->abortGeneration != generation) {
+                // Aborted, or the pipe was closed and opened again.
+                entry->reading = false;
+                *result = kIOReturnAborted;
+                return true;
+            }
+            entry->reading = false;
+        }
+
+        const UInt32 armed = entry->parkedLength;
+        entry->parkedChannel = 0;
+        // A transfer parked by an earlier, longer read can hold more than this
+        // one asked for.
+        const UInt32 wanted = moved < remaining ? moved : remaining;
+        if (wanted != 0) {
+            const UInt32 copied = (UInt32)buffer->writeBytes(*completed, fStaging,
+                                                              wanted);
+            *completed += copied;
+            if (copied != wanted) {
+                *result = kIOReturnUnderrun;
+                return true;
+            }
+        }
+        if (moved > remaining) {
+            *result = kIOReturnOverrun;
+            return true;
+        }
+        if (status != kIOReturnSuccess) {
+            // Bus errors are worth another try, a STALL is an answer.
+            if (status == kIOReturnIOError && ++errors < kErrorRetries) {
+                continue;
+            }
+            *result = status;
+            return true;
+        }
+        errors = 0;
+        if (moved < armed) {
+            break;                      // a short packet ends the transfer
+        }
+    }
+    *result = kIOReturnSuccess;
+    return true;
+}
+
 IOReturn
 BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
                                    USBDeviceAddress address,
@@ -502,7 +633,9 @@ BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
                                    timeoutMS);
             completed = moved;
         }
-    } else {
+    } else if (isWrite || entry->geometry.transferType != kUSBBulk ||
+               !readParkedLocked(&entry, buffer, (UInt32)totalLength, timeoutMS,
+                                 &completed, &ret)) {
         while ((IOByteCount)completed < totalLength) {
             UInt32 remaining = (UInt32)(totalLength - completed);
             UInt32 chunk = remaining > fStagingSize ? fStagingSize : remaining;
@@ -545,7 +678,7 @@ BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
 
     // BCM2837DWC2 reports a STALL as kIOReturnNotResponding; the family's bulk
     // clients recover from kIOUSBPipeStalled.
-    if (ret == kIOReturnNotResponding && entry->geometry.transferType == kUSBBulk) {
+    if (ret == kIOReturnNotResponding && entry != NULL && entry->geometry.transferType == kUSBBulk) {
         ret = kIOUSBPipeStalled;
     }
     if (actualLength != NULL) {
@@ -553,6 +686,40 @@ BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
     }
     IOLockUnlock(fEndpointLock);
     return ret;
+}
+
+void
+BCM2837USBController::UpdateBootHeader(void)
+{
+    char text[96] = "";
+
+    for (UInt32 i = 0; i < kDWC2MaxDevices; i++) {
+        const DWC2USBDevice *dev = fDWC2->deviceAt(i);
+        char other[12];
+        const char *name = other;
+
+        if (dev == NULL || !dev->inUse || dev->deviceClass == 9 || dev->interfaceClass == 9) {
+            continue;
+        }
+        if (dev->idVendor == 0x0424 && (dev->idProduct == 0x7800 || dev->idProduct == 0xEC00)) {
+            name = "Ethernet";
+        } else if ((dev->bootProtocols & 0x06) == 0x06) {
+            name = "keyboard+mouse";
+        } else if (dev->bootProtocols & 0x02) {
+            name = "keyboard";
+        } else if (dev->bootProtocols & 0x04) {
+            name = "mouse";
+        } else if (dev->interfaceClass == 8) {
+            name = "storage";
+        } else {
+            snprintf(other, sizeof(other), "%04x:%04x", dev->idVendor, dev->idProduct);
+        }
+        if (text[0] != '\0') {
+            strlcat(text, ", ", sizeof(text));
+        }
+        strlcat(text, name, sizeof(text));
+    }
+    vc_boot_header_set(kBootHeaderUSB, text[0] != '\0' ? text : "no devices");
 }
 
 IOReturn
@@ -594,6 +761,7 @@ BCM2837USBController::PublishEnumeratedDevice(const DWC2USBDevice *dev)
           dev->deviceClass);
     nub->registerService();
     nub->release();
+    UpdateBootHeader();
     return kIOReturnSuccess;
 }
 
@@ -608,6 +776,7 @@ BCM2837USBController::PurgeAllEndpoints(void)
     while (fEndpoints != NULL) {
         EndpointEntry *entry = fEndpoints;
         fEndpoints = entry->next;
+        unparkLocked(entry);
         IOFree(entry, sizeof(*entry));
     }
     IOLockUnlock(fEndpointLock);

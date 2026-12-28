@@ -6,8 +6,8 @@ on:
     branches: [gpt/puredarwin-2026-migration, master]
     paths:
       - "tools/**"
+      - "assets/**"
       - "compat/**"
-      - "coreaudio/**"
       - "generated/**"
       - "sdcard/**"
       - "CLAUDE.md"
@@ -23,8 +23,8 @@ on:
     branches: [master]
     paths:
       - "tools/**"
+      - "assets/**"
       - "compat/**"
-      - "coreaudio/**"
       - "generated/**"
       - "sdcard/**"
       - "CLAUDE.md"
@@ -250,13 +250,10 @@ jobs:
 
           patch = pathlib.Path("patches/puredarwin-bcm2837-xnu-usb.patch").read_text()
           script = pathlib.Path("tools/build_puredarwin2026_rpi3_boot.sh").read_text()
-          if "BCM2837USBHostController.cpp" in patch:
-              raise SystemExit("legacy IOUSBControllerV2 source must not be in the active DWC2 KEXT")
           for fragment in (
               "BCM2837DWC2.cpp",
               "BCM2837USBEnum.cpp",
               "BCM2837USBController.cpp",
-              "SMSC9514USBTransport.cpp",
               "SMSC9514Ethernet.cpp",
               "SMSC9514USBDriver.cpp",
               "LAN7800USBDriver.cpp",
@@ -264,6 +261,7 @@ jobs:
               "idVendor",
               "idProduct",
               "<integer>30720</integer>",
+              "<integer>60416</integer>",
               "IOUSBFamily/include",
               "IONetworkingFamily/shim-include",
               "PureDarwin BCM2837 DWC2 USB host controller",
@@ -472,7 +470,7 @@ jobs:
             echo "non-Raspberry KEXT added to the BCM2837 image patch" >&2
             exit 1
           fi
-          if grep -nE 'xnu-7195|iPhoneOS' compile_flags.txt coreaudio/PLAN.md devicetrees/rpi3.dts; then
+          if grep -nE 'xnu-7195|iPhoneOS' compile_flags.txt devicetrees/rpi3.dts; then
             echo "legacy XNU 7195 or iPhoneOS target reference remains" >&2
             exit 1
           fi
@@ -684,20 +682,27 @@ jobs:
             python3 tools/qemu_boot_test.py \
               --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
               --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
-              --dtb "build/raspberrypi-firmware/$dtb.dtb" \
+              --dtb "build/puredarwin-2026-rpi3-boot/dtb/$dtb.dtb" \
               --log "qemu-$dtb.log"
           done
 
-      - name: Use the desktop and the LAN7800 driver in QEMU
+      # The Pi 3B+ has a LAN7800, the other two a LAN9514. The desktop runs with
+      # the chip on the same hub as the keyboard and the mouse, as on the boards.
+      - name: Use the desktop and the Ethernet drivers in QEMU
         run: |
-          for mode in desktop lan7800; do
-            echo "== $mode"
-            python3 tools/qemu_boot_test.py --test "$mode" \
+          while read -r mode dtb chip; do
+            echo "== $mode $dtb $chip"
+            python3 tools/qemu_boot_test.py --test "$mode" --ethernet "$chip" \
               --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
               --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
-              --dtb build/raspberrypi-firmware/bcm2710-rpi-3-b-plus.dtb \
-              --screenshots qemu-screens --log "qemu-$mode.log" --timeout 600
-          done
+              --dtb "build/puredarwin-2026-rpi3-boot/dtb/$dtb.dtb" \
+              --screenshots "qemu-screens/$chip" --log "qemu-$mode-$chip.log" --timeout 600 </dev/null
+          done <<'TESTS'
+          ethernet bcm2710-rpi-3-b-plus lan7800
+          ethernet bcm2710-rpi-2-b lan9514
+          desktop bcm2710-rpi-3-b-plus lan7800
+          desktop bcm2710-rpi-3-b lan9514
+          TESTS
 
       - name: Upload QEMU console logs
         if: always()
@@ -706,7 +711,7 @@ jobs:
           name: qemu-console-logs
           path: |
             qemu-*.log
-            qemu-screens/*.ppm
+            qemu-screens/*/*.ppm
           if-no-files-found: ignore
 
       - name: Upload concise build failure diagnostics
@@ -746,7 +751,7 @@ jobs:
         run: |
           bash -n tools/build_puredarwin2026_rpi3_boot.sh
           bash -n tools/test_sdhci_divider.sh
-          python3 -m py_compile tools/qemu_boot_test.py tools/lan7800_usbredir.py tools/realhw_serial_test.py tools/apply_puredarwin_cpuic_patch.py
+          python3 -m py_compile tools/qemu_boot_test.py tools/pi_ethernet_usbredir.py tools/realhw_serial_test.py tools/apply_puredarwin_cpuic_patch.py
 
       - name: Run exhaustive SDHCI divider regression
         run: tools/test_sdhci_divider.sh

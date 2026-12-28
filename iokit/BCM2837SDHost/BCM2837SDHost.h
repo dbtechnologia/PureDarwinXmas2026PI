@@ -156,6 +156,7 @@ private:
 	enum {
 		kIdentClockHz = 400000,
 		kDataClockHz = 25000000,
+		kHighSpeedClockHz = 50000000,
 	};
 
 	uint32_t readReg(uint32_t off) { return *(volatile uint32_t *)((uintptr_t)fRegBase + off); }
@@ -173,6 +174,8 @@ private:
 	bool pioTransfer(bool isRead, uint32_t *buf, uint32_t words);
 	bool waitCardReady(uint32_t timeoutMs);
 	bool widenBusTo4Bit(void);
+	bool switchHighSpeed(void);
+	bool fallBackToDefaultSpeed(void);
 	bool cardIdentify(void);
 	bool readBlocks(uint64_t start, uint32_t n, void *buf);
 	bool writeBlocks(uint64_t start, uint32_t n, const void *buf);

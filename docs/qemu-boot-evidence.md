@@ -16,17 +16,20 @@ Data: 28-12-2026 (atualizado no mesmo dia com desktop e rede). PureDarwin `bc192
 | DWC2: hub, teclado HID digitando no console HDMI | passa (teste manual) |
 | Console no framebuffer (`gopconsole=1`) | passa (teste manual) |
 | Desktop Argon em 1920x1080: login, Dock, Terminal, mouse e teclado USB | passa (`--test desktop`) |
-| `en0` pelo LAN7800 emulado: link, DHCP, `ping` de 56, 1400 e 462 bytes | passa (`--test lan7800`) |
+| `en0` pelo LAN7800 emulado: link, DHCP, `ping` de 56, 1400 e 462 bytes | passa (`--test ethernet --ethernet lan7800`) |
+| `en0` pelo LAN9514 emulado, com o DTB do Pi 2B | passa (`--test ethernet --ethernet lan9514`) |
+| Teclado, mouse e rede juntos no mesmo hub, com o desktop aberto | passa (`--test desktop --ethernet lan7800`) |
 | `reboot` e `halt` pelo watchdog do BCM2835 | passa |
 
 ## O que isto não prova
 
 - O boot físico está registrado à parte, na seção "Primeiro boot físico". O QEMU recebe U-Boot e DTB na linha de comando: `start.elf`, `config.txt` e a escolha do DTB pelo firmware ficam de fora.
 - O `raspi3b` modela uma única placa. Passar o DTB do 3B+ ou do 2B testa a seleção de drivers pelo FDT, não o hardware dessas placas.
-- O QEMU não tem LAN9514 nem LAN7800. O LAN7800 do teste é um modelo nosso (`tools/lan7800_usbredir.py`), ligado direto na porta raiz, sem o hub do LAN7515. O driver `lan78xx` do Linux oficial do Raspberry Pi obtém DHCP por ele sem erros, o que valida o modelo, não o chip. O LAN9514 nunca foi exercitado.
+- O QEMU não tem LAN9514 nem LAN7800. Os chips do teste são modelos nossos (`tools/pi_ethernet_usbredir.py`). No teste de rede o chip fica sozinho na porta raiz, em alta velocidade; no de desktop, em um hub de velocidade plena do QEMU, junto com teclado e mouse. O driver `lan78xx` do Linux oficial do Raspberry Pi obtém DHCP pelo LAN7800 sem erros, o que valida o modelo, não o chip. O modelo do LAN9514 não passou por essa conferência com o Linux.
 - Cache, ordenação de memória, DMA e temporização do cartão são idealizados. Defeitos dessas classes só aparecem na placa.
 - A velocidade do desktop no emulador não indica a da placa. Não há aceleração por GPU.
-- Wi-Fi, Bluetooth, áudio PWM, VCHIQ e V3D não estão na imagem.
+- O QEMU não tem PWM: o driver de áudio inicia com registradores em RAM e nada é ouvido.
+- Wi-Fi, Bluetooth, VCHIQ e V3D não estão na imagem.
 
 ## A parada depois de `MCFG: not found in ACPI`
 
@@ -107,10 +110,10 @@ No QEMU 8.2 uma leitura de registrador falha de vez em quando com STALL. `hw/usb
 python3 tools/qemu_boot_test.py \
   --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
   --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
-  --dtb build/raspberrypi-firmware/bcm2710-rpi-3-b.dtb
+  --dtb build/puredarwin-2026-rpi3-boot/dtb/bcm2710-rpi-3-b.dtb
 ```
 
-Para os outros modos, use `bcm2710-rpi-3-b-plus.dtb` com `--test desktop --screenshots DIR` ou `--test lan7800`.
+Para os outros modos, use `bcm2710-rpi-3-b-plus.dtb` com `--test desktop --screenshots DIR` ou `--test ethernet --ethernet lan7800`.
 
 ## Referências usadas
 

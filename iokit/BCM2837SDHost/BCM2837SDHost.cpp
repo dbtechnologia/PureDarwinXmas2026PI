@@ -1,5 +1,6 @@
 #include "BCM2837SDHost.h"
 #include "BCM2837Mailbox.h"
+#include "BCM2837BootHeader.h"
 #include "BCM2837GPIO.h"
 #include "BCM2837SDCardOwner.h"
 
@@ -467,6 +468,39 @@ BCM2837SDHost::widenBusTo4Bit(void)
 	return true;
 }
 
+bool
+BCM2837SDHost::switchHighSpeed(void)
+{
+	// SD Physical Layer spec 4.3.10, Linux mmc_sd_switch_hs(): CMD6 mode 1,
+	// function group 1 = 1 (High Speed), the other groups unchanged. The
+	// 64-byte status names the function actually selected in bits 379:376,
+	// the low nibble of byte 16.
+	uint32_t r[4] = {0};
+	uint32_t status[16] = {0};
+	fLatchedDataErr = 0;
+	if (!sendCommand(6, 0x80fffff1, kRespShort, r, kCmdRead, 64, 1)) {
+		return false;
+	}
+	bool ok = r1Ok(6, r[0], kR1CmdErrors);
+	ok = pioTransfer(true, status, 16) && ok;
+	ok = waitFsmIdle(true) && ok;
+	ok = dataOk("function switch", 0, 1) && ok;
+	return ok && (((const uint8_t *)status)[16] & 0xf) == 1;
+}
+
+bool
+BCM2837SDHost::fallBackToDefaultSpeed(void)
+{
+	// A card that has switched to High Speed timing also accepts any lower
+	// clock, so only the host divisor has to change.
+	if (fClockHz <= kDataClockHz) {
+		return false;
+	}
+	IOLog("BCM2837SDHost: errors at %u Hz, going back to default speed\n", fClockHz);
+	setClock(kDataClockHz);
+	return true;
+}
+
 static uint32_t
 unstuffBits(const uint32_t resp[4], int start, int size)
 {
@@ -537,6 +571,8 @@ BCM2837SDHost::cardIdentify(void)
 		return false;
 	}
 	fBlockCount = ((uint64_t)unstuffBits(resp, 48, 22) + 1) * 1024;
+	// Command class 10 (CMD6 switch), CSD bits 95:84.
+	bool canSwitch = (unstuffBits(resp, 84, 12) & (1U << 10)) != 0;
 
 	if (!sendCommand(7, fRCA << 16, kRespShortBusy, NULL)) {
 		IOLog("BCM2837SDHost: CMD7 failed\n");
@@ -552,6 +588,13 @@ BCM2837SDHost::cardIdentify(void)
 	}
 
 	setClock(kDataClockHz);
+	if (canSwitch && fBus4Bit) {
+		if (switchHighSpeed()) {
+			setClock(kHighSpeedClockHz);
+		} else {
+			IOLog("BCM2837SDHost: card stays at default speed\n");
+		}
+	}
 
 	// Prove the data path at the new clock before IOKit sees the disk,
 	// like BCM2837SDHCI::tryRaiseDataPhaseClock(): block 0 must read, and
@@ -562,6 +605,9 @@ BCM2837SDHost::cardIdentify(void)
 		return false;
 	}
 	bool ok = readBlocks(0, 1, mbr);
+	if (!ok && fallBackToDefaultSpeed()) {
+		ok = readBlocks(0, 1, mbr);
+	}
 	if (ok && (mbr[510] != 0x55 || mbr[511] != 0xAA)) {
 		IOLog("BCM2837SDHost: block 0 has no MBR signature (%02x %02x)\n", mbr[510], mbr[511]);
 		ok = false;
@@ -575,6 +621,10 @@ BCM2837SDHost::cardIdentify(void)
 	fCardPresent = true;
 	IOLog("BCM2837SDHost: card ready, RCA=%#x SDHC=%d %s-bus blocks=%llu (%llu MB)\n",
 	    fRCA, fCardIsSDHC, fBus4Bit ? "4" : "1", fBlockCount, (fBlockCount * 512) / (1024 * 1024));
+	char text[64];
+	snprintf(text, sizeof(text), "%llu MB SD%s card on SDHOST",
+	    (fBlockCount * 512) / (1024 * 1024), fCardIsSDHC ? "HC/XC" : "");
+	vc_boot_header_set(kBootHeaderCard, text);
 	return true;
 }
 
@@ -906,8 +956,14 @@ BCM2837SDHost::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64
 		if (isWrite) {
 			buffer->readBytes(off, bounce, len);
 			ok = writeBlocks(block + done, (uint32_t)n, bounce);
+			if (!ok && fallBackToDefaultSpeed()) {
+				ok = writeBlocks(block + done, (uint32_t)n, bounce);
+			}
 		} else {
 			ok = readBlocks(block + done, (uint32_t)n, bounce);
+			if (!ok && fallBackToDefaultSpeed()) {
+				ok = readBlocks(block + done, (uint32_t)n, bounce);
+			}
 			if (ok) {
 				buffer->writeBytes(off, bounce, len);
 			}
