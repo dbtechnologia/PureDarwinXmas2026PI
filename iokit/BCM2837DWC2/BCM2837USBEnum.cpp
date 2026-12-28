@@ -815,6 +815,18 @@ BCM2837DWC2::resetHubPort(DWC2USBDevice *hub, uint8_t port, uint8_t *speedOut,
 	return true;
 }
 
+bool
+BCM2837DWC2::lan7800Enumerated(void) const
+{
+	for (uint32_t i = 0; i < fNumDevices; i++) {
+		if (fDevices[i].inUse && fDevices[i].idVendor == 0x0424 &&
+		    fDevices[i].idProduct == 0x7800) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /*
  * Power up every downstream port, then reset and enumerate whatever is
  * attached. This is the step that reaches the LAN9514's Ethernet function.
@@ -850,16 +862,47 @@ BCM2837DWC2::hubEnumeratePorts(DWC2USBDevice *hub, uint32_t tier)
 	}
 	IOSleep(powerGoodMS);
 
-	for (uint8_t port = 1; port <= numPorts; port++) {
+	/*
+	 * Power-good does not mean connected: a device may pull up its data line
+	 * long after bPwrOn2PwrGood. A real Pi 3B+ (2026-12-28) showed no device on
+	 * any port of the LAN7515's inner hub at 100 ms, although its LAN7800 is
+	 * soldered there. Linux catches this with the hub's status-change endpoint;
+	 * nothing here watches the ports after boot, so poll them for a while.
+	 * The LAN7515's inner hub gets longer, and stops once the LAN7800 is found.
+	 */
+	const bool boardHub = hub->idVendor == 0x0424 && hub->idProduct == 0x2514 &&
+	    hub->parentHubAddr != 0;
+	const uint32_t windowMS = boardHub ? 5000 : 1000;
+	uint64_t windowEnd;
+	clock_interval_to_deadline(windowMS, kMillisecondScale, &windowEnd);
+	uint32_t pending = ((1U << numPorts) - 1) << 1; // bit n = port n
+
+	for (uint8_t port = 1; pending != 0; port++) {
+		if (port > numPorts) {
+			// One full pass done.
+			if (boardHub && lan7800Enumerated()) {
+				break;
+			}
+			if (mach_absolute_time() > windowEnd) {
+				break;
+			}
+			IOSleep(50);
+			port = 1;
+		}
+		if (!(pending & (1U << port))) {
+			continue;
+		}
 		uint16_t status = 0, change = 0;
 
 		if (!hubGetPortStatus(hub, port, &status, &change)) {
 			IOLog("BCM2837DWC2: hub port %u status read failed\n", port);
+			pending &= ~(1U << port);
 			continue;
 		}
 		if (!(status & kPortStatusConnection)) {
-			continue; // nothing plugged into this port
+			continue; // nothing plugged into this port, or not yet
 		}
+		pending &= ~(1U << port);
 
 		// Acknowledge the connect event before resetting, so the change
 		// bit we look at after the reset is the reset's own.
@@ -953,6 +996,16 @@ BCM2837DWC2::hubEnumeratePorts(DWC2USBDevice *hub, uint32_t tier)
 				IOLog("BCM2837DWC2: hub at address %u is past the 5-tier limit, "
 				      "not walking its ports\n", child->address);
 			}
+		}
+	}
+
+	if (boardHub && !lan7800Enumerated()) {
+		for (uint8_t port = 1; port <= numPorts; port++) {
+			uint16_t status = 0, change = 0;
+			bool ok = hubGetPortStatus(hub, port, &status, &change);
+			IOLog("BCM2837DWC2: no LAN7800 after %u ms: hub %u port %u %s "
+			      "status %#x change %#x\n", windowMS, hub->address, port,
+			    ok ? "read ok" : "READ FAILED", status, change);
 		}
 	}
 

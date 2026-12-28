@@ -34,7 +34,7 @@ A imagem inicializa até o shell root em QEMU `raspi3b` (veja [evidência de boo
 
 ## D. USB e Ethernet
 
-**Atualização de 28-12-2026:** em QEMU o KEXT carrega, casa com o nó `usb`, enumera hub e dispositivos, e um teclado HID digita no console. LAN9514 e LAN7800 seguem sem nenhum teste.
+**Atualização de 28-12-2026:** em QEMU o KEXT carrega, casa com o nó `usb`, enumera hub e dispositivos, e um teclado HID digita no console. No Pi 3B+ físico, os dois hubs do LAN7515 enumeraram e o LAN7800 não; a espera por conexão tardia foi corrigida e aguarda novo teste. LAN9514 segue sem nenhum teste.
 
 **Estado anterior:** a composição do KEXT separado `BCM2837DWC2` e sua inclusão no build/Kernel Collection passaram pela validação de build #784. Isso prova compilação da imagem bootstrap, não matching IOKit, enumeração, tráfego nem recovery. A ponte ativa usa `BCM2837USBController : IOUSBController` síncrono conforme a API PureDarwin pinada; `BCM2837USBHostController : IOUSBControllerV2` é histórico e não é o contrato ativo. Todos os gates funcionais e físicos abaixo continuam abertos.
 - [x] (QEMU) Validar em execução o KEXT BCM2837DWC2 já selecionado no build, com BCM2837USBController/IOUSBController síncrono e matching FDT.

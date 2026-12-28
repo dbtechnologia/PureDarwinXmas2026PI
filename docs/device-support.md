@@ -36,10 +36,10 @@ Até que cada etapa seja comprovada, o status daquela placa ou periférico perma
 
 ## Estado de integração (não confundir alvo com suporte validado)
 
-A imagem inicializa até o shell root em QEMU `raspi3b`, com os três DTBs de firmware; veja [evidência de boot em QEMU](qemu-boot-evidence.md). **Nenhuma placa física foi validada.**
+A imagem inicializa até o shell root em QEMU `raspi3b`, com os três DTBs de firmware; veja [evidência de boot em QEMU](qemu-boot-evidence.md). O **Pi 3B+ físico chegou ao prompt de root em 28-12-2026**, com console HDMI e raiz pelo controlador Arasan. Pi 2B e Pi 3B seguem sem teste físico.
 
 - **Em execução no QEMU:** QA7/ARMCTRL, quatro CPUs, mailbox, cartão no SDHOST, DWC2/USB com teclado, console HDMI e serial, reboot.
-- **Na imagem, sem nenhum teste:** Ethernet LAN9514 e LAN7800.
+- **Na imagem, sem funcionar ainda:** Ethernet LAN7800 (não enumerou no 3B+ físico; correção aguardando novo teste) e LAN9514 (nunca testada).
 - **Fora da imagem:** Wi-Fi, Bluetooth, PWM/áudio, VCHIQ e V3D.
 
 O cartão SD fica no SDHOST (`mmc@7e202000`), como no FDT oficial; o controlador Arasan (`mmcnr@7e300000`) é o do rádio. `wifi=0` nos boot-args devolve o cartão ao Arasan. AppKit e o backend de display também não estão na imagem bootstrap. Consulte [auditoria integral](implementation-audit.md) para a matriz por camada.

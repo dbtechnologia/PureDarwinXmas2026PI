@@ -33,6 +33,6 @@ A matriz completa do que já está integrado, do que existe apenas como fonte, d
 
 ## Estado
 
-A imagem inicializa até o shell root em QEMU `raspi3b`: quatro CPUs, raiz ext4 no cartão, launchd, configd, teclado USB, console HDMI e serial. **Nenhuma placa física foi testada ainda**, e a Ethernet não foi exercitada. Evidência, limites e roteiro do primeiro teste físico: [boot em QEMU](docs/qemu-boot-evidence.md).
+A imagem inicializa até o shell root em QEMU `raspi3b`: quatro CPUs, raiz ext4 no cartão, launchd, configd, teclado USB, console HDMI e serial. O **Pi 3B+ físico chegou ao prompt de root em 28-12-2026**; Pi 2B e Pi 3B ainda não foram testados, e a Ethernet não funciona ainda. Evidência, limites e roteiro do próximo teste físico: [boot em QEMU](docs/qemu-boot-evidence.md).
 
 Consulte [compatibilidade dos modelos](docs/device-support.md), [arquitetura](architecture.md) e [gates de migração](docs/puredarwin-2026-migration.md). CI estático, compilação, geração da imagem e boot físico são resultados distintos. Nenhum deles deve ser declarado concluído sem evidência específica.

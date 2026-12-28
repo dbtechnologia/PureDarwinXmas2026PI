@@ -1050,6 +1050,7 @@ private:
 	                      uint16_t *status, uint16_t *change);
 	// `tier` is the hub's depth below the root port (the root-port hub is 1).
 	bool hubEnumeratePorts(DWC2USBDevice *hub, uint32_t tier);
+	bool lan7800Enumerated(void) const;
 	bool resetHubPort(DWC2USBDevice *hub, uint8_t port, uint8_t *speed,
 	                  uint8_t *splitHubAddr, uint8_t *splitHubPort);
 	DWC2USBDevice *deviceByAddress(uint8_t address);

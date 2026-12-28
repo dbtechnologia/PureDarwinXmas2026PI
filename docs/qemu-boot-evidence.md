@@ -19,7 +19,7 @@ Data: 28-12-2026. PureDarwin `bc192982`, xnu-loader `19a56ca`, U-Boot v2026.10, 
 
 ## O que isto não prova
 
-- **Nenhuma placa física foi testada.** O QEMU recebe U-Boot e DTB na linha de comando: `start.elf`, `config.txt` e a escolha do DTB pelo firmware ficam de fora.
+- O boot físico está registrado à parte, na seção "Primeiro boot físico". O QEMU recebe U-Boot e DTB na linha de comando: `start.elf`, `config.txt` e a escolha do DTB pelo firmware ficam de fora.
 - O `raspi3b` modela uma única placa. Passar o DTB do 3B+ ou do 2B testa a seleção de drivers pelo FDT, não o hardware dessas placas.
 - LAN9514 e LAN7515/LAN7800 não existem no QEMU. Os drivers compilam e carregam; link, DHCP e tráfego nunca foram exercitados.
 - Cache, ordenação de memória, DMA e temporização do cartão são idealizados. Defeitos dessas classes só aparecem na placa.
@@ -27,7 +27,7 @@ Data: 28-12-2026. PureDarwin `bc192982`, xnu-loader `19a56ca`, U-Boot v2026.10, 
 
 ## A parada depois de `MCFG: not found in ACPI`
 
-`MCFG` não era a causa. O loader terminava o trabalho, chamava `ExitBootServices` com sucesso e saltava para o XNU. O kernel morria antes de ter console, por isso nada aparecia. Os defeitos 1 e 2 abaixo bastam para explicar a captura do Pi 3B+, pois não dependem do emulador; só um novo boot físico confirma.
+`MCFG` não era a causa. O loader terminava o trabalho, chamava `ExitBootServices` com sucesso e saltava para o XNU. O kernel morria antes de ter console, por isso nada aparecia. Os defeitos 1 e 2 abaixo bastam para explicar a captura do Pi 3B+, pois não dependem do emulador; o boot físico de 28-12-2026 passou desse ponto.
 
 ## Defeitos encontrados, na ordem em que apareciam
 
@@ -50,13 +50,28 @@ Data: 28-12-2026. PureDarwin `bc192982`, xnu-loader `19a56ca`, U-Boot v2026.10, 
 
 Os itens 2 e 6 são defeitos do XNU do PureDarwin que valem ser enviados ao projeto.
 
-## Roteiro do primeiro teste físico (Pi 3B+)
+## Primeiro boot físico: Pi 3B+, 28-12-2026
+
+Evidência: uma foto do monitor HDMI, enviada pelo responsável pelo projeto. Só o fim do log está visível.
+
+| Observado | Conclusão |
+|---|---|
+| `Darwin/arm64 (localhost) (console)` e prompt `#` | Firmware, U-Boot, loader, XNU, raiz ext4, launchd e getty funcionam na placa |
+| Texto no monitor | Console HDMI funciona |
+| `Got boot device = .../sdhci@7E300000/BCM2837SDHCI` | A raiz veio do Arasan, o caminho reserva. O SDHOST não assumiu o cartão; **o motivo ficou acima da área visível** |
+| `hub at address 2 has 3 ports`, `enumeration complete, 2 device(s)` | Os dois hubs do LAN7515 enumeram; a função LAN7800 não apareceu |
+
+Defeito 15: cada porta de hub era lida uma única vez, 100 ms depois de energizada. Um dispositivo que conecta mais tarde nunca era visto. Em QEMU, um teclado ligado 0,4 s depois das portas reproduz as mesmas linhas da foto. Agora as portas são relidas por 1 s, ou por até 5 s no hub interno do LAN7515, e o log mostra o estado delas se o LAN7800 não surgir. A correção passou em QEMU; **falta confirmar na placa que essa era a causa.**
+
+Sem evidência ainda: digitação, quatro CPUs, gravação no cartão, `reboot` e Ethernet na placa. Dispositivos USB ligados depois do boot continuam sem ser detectados.
+
+## Roteiro do próximo teste físico (Pi 3B+)
 
 1. Gravar `puredarwin-rpi3.img` num cartão SDHC/SDXC (o driver SDHOST não aceita SDSC, até 2 GB).
 2. Ligar um adaptador serial de 3,3 V: GPIO14 (TX), GPIO15 (RX) e GND, 115200 8-N-1.
-3. Primeiro boot sem periféricos USB. Esperado no serial e no HDMI: `Darwin Kernel Version 25.5.0`, `BCM2837SDHost: card ready`, `BSD root: disk0s2`, `Darwin/arm64 (localhost) (console)`.
-4. No terminal: `sysctl hw.ncpu`, depois `reboot`.
-5. Ligar teclado e cabo de rede e repetir. Registrar as linhas `BCM2837DWC2`, `LAN7800` e a saída de `ifconfig -a`.
+3. Ligar teclado USB e cabo de rede **antes** de energizar a placa.
+4. No terminal, registrar a saída de `dmesg | grep SDH`, `dmesg | grep -E "DWC2|LAN7800"`, `ifconfig -a` e `sysctl hw.ncpu`.
+5. Depois, `reboot`, e conferir que a placa volta ao prompt.
 6. Se parar, a última linha do serial indica a etapa; `cpus=1` no `EFI/BOOT/boot-args.txt` separa problemas de SMP, e `wifi=0` devolve o cartão ao controlador Arasan. Sem esse argumento, se o SDHOST não conseguir usar o cartão, o Arasan assume sozinho; os dois caminhos foram testados em QEMU.
 
 ## Como repetir
