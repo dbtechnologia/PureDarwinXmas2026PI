@@ -1,10 +1,10 @@
 # Boot em QEMU: evidência, defeitos corrigidos e limites
 
-Data: 28-12-2026. PureDarwin `bc192982`, xnu-loader `19a56ca`, U-Boot v2026.10, QEMU 8.2.2 `raspi3b`.
+Data: 28-12-2026 (atualizado no mesmo dia com desktop e rede). PureDarwin `bc192982`, xnu-loader `19a56ca`, U-Boot v2026.10, QEMU 8.2.2 `raspi3b`.
 
 ## O que foi comprovado
 
-`tools/qemu_boot_test.py` inicializa a imagem produzida pelo script de build, com U-Boot, loader EFI, Kernel Collection e raiz reais. Ele entra no shell, confere 4 CPUs e o configd, grava 1 MiB no cartão, reinicia e confere a soma do arquivo. A CI o executa com os três DTBs de firmware (Pi 2B, 3B e 3B+).
+`tools/qemu_boot_test.py` inicializa a imagem produzida pelo script de build, com U-Boot, loader EFI, Kernel Collection e raiz reais. Ele entra no shell, confere 4 CPUs e o configd, grava 1 MiB no cartão, reinicia e confere a soma do arquivo. A CI o executa com os três DTBs de firmware (Pi 2B, 3B e 3B+). Com o DTB do 3B+, `--test desktop` usa o ambiente gráfico e `--test lan7800` usa a rede.
 
 | Item | Resultado em QEMU |
 |---|---|
@@ -15,15 +15,18 @@ Data: 28-12-2026. PureDarwin `bc192982`, xnu-loader `19a56ca`, U-Boot v2026.10, 
 | launchd, getty, login, zsh, notifyd, configd | passa |
 | DWC2: hub, teclado HID digitando no console HDMI | passa (teste manual) |
 | Console no framebuffer (`gopconsole=1`) | passa (teste manual) |
+| Desktop Argon em 1920x1080: login, Dock, Terminal, mouse e teclado USB | passa (`--test desktop`) |
+| `en0` pelo LAN7800 emulado: link, DHCP, `ping` de 56, 1400 e 462 bytes | passa (`--test lan7800`) |
 | `reboot` e `halt` pelo watchdog do BCM2835 | passa |
 
 ## O que isto não prova
 
 - O boot físico está registrado à parte, na seção "Primeiro boot físico". O QEMU recebe U-Boot e DTB na linha de comando: `start.elf`, `config.txt` e a escolha do DTB pelo firmware ficam de fora.
 - O `raspi3b` modela uma única placa. Passar o DTB do 3B+ ou do 2B testa a seleção de drivers pelo FDT, não o hardware dessas placas.
-- LAN9514 e LAN7515/LAN7800 não existem no QEMU. Os drivers compilam e carregam; link, DHCP e tráfego nunca foram exercitados.
+- O QEMU não tem LAN9514 nem LAN7800. O LAN7800 do teste é um modelo nosso (`tools/lan7800_usbredir.py`), ligado direto na porta raiz, sem o hub do LAN7515. O driver `lan78xx` do Linux oficial do Raspberry Pi obtém DHCP por ele sem erros, o que valida o modelo, não o chip. O LAN9514 nunca foi exercitado.
 - Cache, ordenação de memória, DMA e temporização do cartão são idealizados. Defeitos dessas classes só aparecem na placa.
-- Wi-Fi, Bluetooth, áudio PWM, VCHIQ, V3D e AppKit não estão na imagem.
+- A velocidade do desktop no emulador não indica a da placa. Não há aceleração por GPU.
+- Wi-Fi, Bluetooth, áudio PWM, VCHIQ e V3D não estão na imagem.
 
 ## A parada depois de `MCFG: not found in ACPI`
 
@@ -63,16 +66,40 @@ Evidência: uma foto do monitor HDMI, enviada pelo responsável pelo projeto. S�
 
 Defeito 15: cada porta de hub era lida uma única vez, 100 ms depois de energizada. Um dispositivo que conecta mais tarde nunca era visto. Em QEMU, um teclado ligado 0,4 s depois das portas reproduz as mesmas linhas da foto. Agora as portas são relidas por 1 s, ou por até 5 s no hub interno do LAN7515, e o log mostra o estado delas se o LAN7800 não surgir. A correção passou em QEMU; **falta confirmar na placa que essa era a causa.**
 
-Sem evidência ainda: digitação, quatro CPUs, gravação no cartão, `reboot` e Ethernet na placa. Dispositivos USB ligados depois do boot continuam sem ser detectados.
+Dispositivos USB ligados depois do boot continuam sem ser detectados.
+
+## Segundo e terceiro testes físicos: Pi 3B+, imagem #842
+
+Evidência: vídeos e fotos do monitor HDMI.
+
+| Observado | Conclusão |
+|---|---|
+| Raiz montada pelo SDHOST | O driver principal do cartão funciona na placa |
+| Teclado 04ca:007b digitando e mouse 093a:2510 enumerado | DWC2, hub e HID funcionam |
+| Quatro CPUs | SMP funciona |
+| LAN7800 (0424:7800) enumera, mas não há `en0` | A correção do defeito 15 estava certa; o driver de rede parava depois (defeito 16) |
+| O teclado não produz a barra vertical | Defeito 17; roteiros de teste não devem usar pipes |
+
+## Defeitos seguintes, corrigidos para a imagem com desktop
+
+| # | Sintoma | Causa | Correção |
+|---|---|---|---|
+| 16 | Sem `en0` na placa | `IOUSBDevice::FindNextInterface` era um stub na família USB fixada, e o driver não achava a interface | Implementado no patch USB |
+| 17 | Barra vertical não digitável | `PDHIDEventQueue` não traduzia o usage 0x64, a tecla extra dos teclados ISO | O usage 0x64 passa a equivaler ao 0x31; falta confirmar neste teclado |
+| 18 | Leituras e escritas bulk com tamanho e prazo errados | A família fixada ignora `reqCount` e os prazos; RX bloqueava 5 s por consulta e o pacote de tamanho zero virava o buffer inteiro | `Read`/`Write` síncronos no controlador, consulta de 4 ms, ZLP real |
+| 19 | Panic ao ativar a `en0` | O kext era compilado sem `__PRIVATE_SPI__`. Os slots 2 a 5 da vtable de `IONetworkController` ficavam sem método e `IONetworkInterface::notifyDriver` chamava um deles. **Também ocorreria na placa** | Definição adicionada; o build recusa métodos de rede não resolvidos |
+| 20 | Link anunciado como 100 Mb/s por um instante | Uma leitura de PHY que falhava era tratada como zero | A consulta é descartada e repetida |
+
+No QEMU 8.2 uma leitura de registrador falha de vez em quando com STALL. `hw/usb/hcd-dwc2.c` não cancela o pacote em andamento quando o canal é desabilitado, e a conclusão atrasada cai na transferência seguinte. É uma limitação do emulador.
 
 ## Roteiro do próximo teste físico (Pi 3B+)
 
 1. Gravar `puredarwin-rpi3.img` num cartão SDHC/SDXC (o driver SDHOST não aceita SDSC, até 2 GB).
-2. Ligar um adaptador serial de 3,3 V: GPIO14 (TX), GPIO15 (RX) e GND, 115200 8-N-1.
-3. Ligar teclado USB e cabo de rede **antes** de energizar a placa.
-4. No terminal, registrar a saída de `dmesg | grep SDH`, `dmesg | grep -E "DWC2|LAN7800"`, `ifconfig -a` e `sysctl hw.ncpu`.
-5. Depois, `reboot`, e conferir que a placa volta ao prompt.
-6. Se parar, a última linha do serial indica a etapa; `cpus=1` no `EFI/BOOT/boot-args.txt` separa problemas de SMP, e `wifi=0` devolve o cartão ao controlador Arasan. Sem esse argumento, se o SDHOST não conseguir usar o cartão, o Arasan assume sozinho; os dois caminhos foram testados em QEMU.
+2. Ligar HDMI, teclado, mouse e cabo de rede **antes** de energizar a placa.
+3. Esperar a tela de login. Depois do texto do boot a tela pode ficar preta por um tempo.
+4. Escolher uma senha para `User`, digitada duas vezes.
+5. Abrir o Terminal e fotografar a saída de `ifconfig en0` e de `ping -c 3 1.1.1.1`.
+6. Se parar, a última linha na tela indica a etapa; `cpus=1` no `EFI/BOOT/boot-args.txt` separa problemas de SMP, e `wifi=0` devolve o cartão ao controlador Arasan.
 
 ## Como repetir
 
@@ -83,9 +110,14 @@ python3 tools/qemu_boot_test.py \
   --dtb build/raspberrypi-firmware/bcm2710-rpi-3-b.dtb
 ```
 
+Para os outros modos, use `bcm2710-rpi-3-b-plus.dtb` com `--test desktop --screenshots DIR` ou `--test lan7800`.
+
 ## Referências usadas
 
 - Fontes fixadas do PureDarwin 2026.12.1: `arm_init.c`, `MakeInc.def.in`, `IODeviceTreeSupport.cpp`, `kc-arm64.nix`, `boards.nix`, `PDBcm2835IC.cpp`, `RavynXHCIUSBBus.cpp`.
 - `kc-tools` `05e5ed6a`: ordem de ligação em `kc_builder.c`.
+- `IONetworkController.h` e `IOVirtIONet/CMakeLists.txt` (contrato `__PRIVATE_SPI__`), `neuswc`, `argon-session` e o pacote do Tegra X1 (`tx1DesktopArm64Bundle`), que também compõe pela CPU.
+- FreeBSD `if_muge.c` e Linux `lan78xx.c`: sequência de inicialização, formato dos pacotes e ZLP do LAN7800.
+- QEMU 8.2.2 `hw/usb/hcd-dwc2.c`.
 - FreeBSD r362489, [reboot do Raspberry Pi pelo watchdog](https://lists.freebsd.org/pipermail/svn-src-all/2020-June/199181.html), e NetBSD [`bcm2835_pmwdog.c`](https://nxr.netbsd.org/xref/src/sys/arch/arm/broadcom/bcm2835_pmwdog.c): registradores PM_RSTC, PM_RSTS e PM_WDOG.
 - DTBs oficiais do Raspberry Pi no commit de firmware `9e4cd259`.

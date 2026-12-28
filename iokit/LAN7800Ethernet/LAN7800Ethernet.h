@@ -35,13 +35,13 @@ class LAN7800Ethernet : public IOEthernetController
 	OSDeclareDefaultStructors(LAN7800Ethernet);
 
 public:
-	// RX buffer the transport must be given: holds one bulk-IN transfer,
-	// which BURST_CAP (below) keeps at or under kBurstCapBytes. FreeBSD
-	// reads 20480 (muge_config MUGE_BULK_DT_RD); one 16 KB transfer is
-	// enough for the 12 KB burst plus slack.
+	// RX buffer the transport must be given: exactly one BURST_CAP, as Linux
+	// does (lan78xx.c lan78xx_urb_config_init(): rx_urb_size and burst_cap
+	// are both RX_HS_URB_SIZE). A transfer then ends on a short packet or on
+	// a full buffer, and never runs into the next burst.
 	enum {
-		kRxBufferSize  = 16384,
 		kBurstCapBytes = 12 * 1024,   // MUGE_DEFAULT_BURST_CAP_SIZE (= MAX_TX_FIFO_SIZE)
+		kRxBufferSize  = kBurstCapBytes,
 		kTxBufferSize  = 2048,        // one frame + TX_CMD_A/B
 	};
 

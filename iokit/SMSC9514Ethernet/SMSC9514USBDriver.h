@@ -43,7 +43,7 @@ public:
 	bool init(IOUSBDevice *device, IOUSBPipe *bulkIn, IOUSBPipe *bulkOut,
 	    uint32_t rxBufferSize = kRxBufferSize, uint32_t txBufferSize = kTxBufferSize,
 	    bool smscFraming = true);
-	// Abort the outstanding read and wait for its completion. Must run
+	// Refuse further transfers and wait for the ones in progress. Must run
 	// before the pipes go away.
 	void shutdown(void);
 
@@ -61,8 +61,7 @@ public:
 private:
 
 	static void readComplete(void *target, void *parameter, IOReturn status,
-	    UInt32 bufferSizeRemaining);
-	void queueRead(void);       // with fLock held
+	    UInt32 actualLength);
 
 	IOUSBDevice              *fDevice;
 	IOUSBPipe                *fBulkIn;
@@ -72,13 +71,11 @@ private:
 	bool                      fSmscFraming;
 	IOBufferMemoryDescriptor *fRxMD;
 	IOBufferMemoryDescriptor *fTxMD;
-	IOLock                   *fLock;       // fRx* state, shared with readComplete()
+	IOLock                   *fLock;       // fRx* state and fRxMD
 	IOLock                   *fTxLock;     // fTxMD
-	bool                      fRxQueued;   // a Read is outstanding
-	bool                      fRxDone;     // it completed; fRxLen bytes wait in fRxMD
-	uint32_t                  fRxLen;
+	uint8_t                  *fRxData;     // the transfer collected so far
+	uint32_t                  fRxLen;      // bytes in fRxData
 	bool                      fStopping;
-	bool                      fRxStalled;  // set by readComplete(), cleared by bulkIn()
 	uint32_t                  fRxErrors;
 	// DAR-465: bulk OUT stall/timeout events and failed sends, for
 	// sampled logging.

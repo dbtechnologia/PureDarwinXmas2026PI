@@ -45,6 +45,19 @@ public:
                           Endpoint *endpoint, bool isWrite,
                           IOByteCount *actualLength) override;
 
+    // The family's Read()/Write() drop the caller's timeout and byte count and
+    // move the whole descriptor. IOUSBPipe always calls these two overloads.
+    using IOUSBController::Read;
+    using IOUSBController::Write;
+    IOReturn Read(IOMemoryDescriptor *buffer, USBDeviceAddress address,
+                  Endpoint *endpoint, IOUSBCompletion *completion,
+                  UInt32 noDataTimeout, UInt32 completionTimeout,
+                  IOByteCount reqCount) override;
+    IOReturn Write(IOMemoryDescriptor *buffer, USBDeviceAddress address,
+                   Endpoint *endpoint, IOUSBCompletion *completion,
+                   UInt32 noDataTimeout, UInt32 completionTimeout,
+                   IOByteCount reqCount) override;
+
     IOReturn PublishEnumeratedDevice(const DWC2USBDevice *dev);
     void RemoveAllDevices(void);
     void PurgeAllEndpoints(void);
@@ -77,9 +90,10 @@ private:
 
     EndpointEntry *findEndpointLocked(USBDeviceAddress address,
                                       UInt8 endpointNumber, UInt8 direction);
-    IOReturn transferDescriptor(EndpointEntry *entry,
-                                IOMemoryDescriptor *buffer,
-                                bool isWrite, IOByteCount *actualLength);
+    IOReturn transferSync(IOMemoryDescriptor *buffer, USBDeviceAddress address,
+                          Endpoint *endpoint, bool isWrite,
+                          IOByteCount totalLength, UInt32 timeoutMS,
+                          IOByteCount *actualLength);
 };
 
 #endif /* _BCM2837_USB_CONTROLLER_H */

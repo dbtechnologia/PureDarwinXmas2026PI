@@ -340,7 +340,7 @@ required_targets = (
     "PDArmPlatformExpert", "IOStorageFamily", "IONetworkingFamily.kext",
     "IOHIDFamily.kext", "ext4.kext", "Ext4FileSystemDriver.kext",
     "IOGraphicsFamily.kext", "IOGOPFramebuffer.kext", "IOUSBFamily",
-    "BCM2837DWC2",
+    "BCM2837DWC2", "PDIOSurface.kext",
 )
 for required in required_targets:
     if f'"{required}"' not in kexts:
@@ -353,7 +353,7 @@ for required in (
     "PDArmPlatformExpert.kext", "BCM2837DWC2.kext", "IOStorageFamily.kext",
     "IONetworkingFamily.kext", "IOHIDFamily.kext",
     "ext4.kext", "Ext4FileSystemDriver.kext",
-    "IOGraphicsFamily.kext", "IOGOPFramebuffer.kext",
+    "IOGraphicsFamily.kext", "IOGOPFramebuffer.kext", "PDIOSurface.kext",
 ):
     if f'"{required}"' not in install_names:
         raise SystemExit(f"required Pi KEXT install name missing from image composition: {required}")
@@ -411,10 +411,20 @@ for required in (
     '-kext "$KEXTS/IOUSBHIDDriver.kext"',
     '-kext "$KEXTS/AppleUSBMergeNub.kext"',
     '-kext "$KEXTS/BCM2837DWC2.kext"',
+    '-kext "$KEXTS/PDIOSurface.kext"',
 ):
     if required not in kc:
         raise SystemExit(f"BCM2837 boot KC is missing required USB/network KEXT: {required}")
 print("validated BCM2837 base kernel, KEXT set, and boot KC composition")
+
+# The desktop is upstream's Argon session (AppKit, neuswc, launchd job), drawn
+# by the CPU: the Pi image takes upstream's packages and only sets ARGON_GFX.
+if "argonDesktopBcm2837Arm64Packages" not in pi_image:
+    raise SystemExit("Pi image does not install the PureDarwin Argon desktop")
+for required in ("argonDesktopBcm2837Arm64Packages", "argonDesktopArm64Packages",
+                 "argonDesktopRootExtrasArm64", "ARGON_GFX=cpu"):
+    if required not in arm64:
+        raise SystemExit(f"nix/arm64.nix lacks the desktop contract: {required}")
 PY
 echo "+ Raspberry Pi-only PureDarwin Nix image composition applied"
 
@@ -548,6 +558,7 @@ if grep -Fq 'BCM2837USBHostController.cpp' "$BCM_USB_DIR/CMakeLists.txt"; then
 fi
 grep -Fq 'IOUSBFamilyHeaders' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT must consume IOUSBFamily headers" >&2; exit 1; }
 grep -Fq 'IONetworkingFamily/shim-include' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT missing IONetworkingFamily headers" >&2; exit 1; }
+grep -Fq 'target_compile_definitions(BCM2837DWC2 PRIVATE __PRIVATE_SPI__)' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT must use IONetworkingFamily's __PRIVATE_SPI__ vtable" >&2; exit 1; }
 grep -Fq 'add_dependencies(BCM2837DWC2 IOUSBFamily IONetworkingFamily.kext PDArmPlatformExpert)' "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: DWC2 KEXT dependency order is incomplete" >&2; exit 1; }
 grep -Fq 'BCM2837LocalIntc' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837LocalIntc personality" >&2; exit 1; }
 grep -Fq 'BCM2837InterruptController' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing BCM2837InterruptController personality" >&2; exit 1; }
@@ -755,6 +766,12 @@ if ! nix build -L --fallback --no-link --print-out-paths --override-input xnu-lo
     exit 1
 fi
 cat "$NIX_BUILD_LOG"
+# kc-builder points an unresolved vtable slot at panic(). A networking one is
+# called as soon as the interface comes up (IONetworkInterface::notifyDriver).
+if grep -E 'BIND UNRESOLVED.*(IONetwork|IOEthernet)' "$NIX_BUILD_LOG"; then
+    echo "error: the kernel collection has unresolved IONetworkingFamily methods" >&2
+    exit 1
+fi
 IMAGE_OUT="$(awk '/^\/nix\/store\// && $0 !~ /\.drv$/ { output=$0 } END { print output }' "$NIX_BUILD_LOG")"
 [ -n "$IMAGE_OUT" ] || {
     echo "error: Nix completed without reporting the image output path" >&2
@@ -977,13 +994,15 @@ PureDarwin source commit: $PD_SOURCE_REVISION
 U-Boot source commit: $UBOOT_SOURCE_REVISION
 Raspberry Pi firmware commit: $FIRMWARE_COMMIT
 
-IMPORTANT: this image boots to a root shell under QEMU raspi3b (CI runs
-tools/qemu_boot_test.py on it), on the mini-UART and on HDMI. No physical
-Raspberry Pi boot test is performed. It carries the BCM2837 interrupt
+IMPORTANT: this image boots to PureDarwin's Argon desktop under QEMU raspi3b
+(CI runs tools/qemu_boot_test.py on it). This exact image has not been booted
+on a physical Raspberry Pi; an earlier one reached a shell on a Pi 3B+.
+The first login asks for a new password for "User", typed twice. It carries the BCM2837 interrupt
 controllers, mailbox, SDHOST and Arasan SD drivers, the DWC2 USB host with
-LAN9514 and LAN7800 Ethernet, USB keyboards and configd. Ethernet has never
-been exercised: QEMU models neither chip. Wi-Fi, Bluetooth, PWM audio, VCHIQ,
-V3D and AppKit are not in it.
+LAN9514 and LAN7800 Ethernet, USB keyboards and mice, configd and AppKit. The
+CPU draws the desktop; there is no GPU acceleration. LAN7800 was exercised
+only against an emulated chip and LAN9514 never. Wi-Fi, Bluetooth, PWM audio,
+VCHIQ and V3D are not in it.
 
 The product target is Pi 2 Model B v1.2/v1.3, Pi 3 Model B and Pi 3 Model B+. The FAT boot partition contains the Pi 2B, Pi 3B and Pi 3B+ firmware DTBs; start.elf selects the matching board tree and U-Boot passes that firmware FDT to EFI/XNU. Physical boot validation remains pending on every revision.
 EOF
@@ -995,10 +1014,11 @@ This artifact packages the pinned PureDarwin \`image-arm64-bcm2837\`
 Nix output with Raspberry Pi firmware and ARM64 U-Boot. The FAT boot partition includes the Pi 2B, Pi 3B and Pi 3B+ firmware DTBs; start.elf selects the correct model-specific tree and U-Boot passes that firmware FDT to EFI/XNU. Pi 2 v1.2/v1.3, Pi 3B and Pi 3B+ each still require physical boot validation.
 
 ### Scope and limitations
-Boots to a root shell under QEMU raspi3b, checked by CI. Includes SD, USB
-host, USB keyboard, HDMI and serial console, LAN9514/LAN7800 drivers and
-configd. Not tested on a physical board; Ethernet not tested at all. Wi-Fi,
-Bluetooth, PWM audio, VCHIQ, V3D and AppKit are not included.
+Boots to the Argon desktop (AppKit, drawn by the CPU) under QEMU raspi3b,
+checked by CI. Includes SD, USB host, USB keyboard and mouse, HDMI and serial
+console, LAN9514/LAN7800 drivers and configd. This image was not tested on a
+physical board. LAN7800 was tested against an emulated chip, LAN9514 not at
+all. Wi-Fi, Bluetooth, PWM audio, VCHIQ and V3D are not included.
 
 Source revisions:
 - PureDarwin: $PD_SOURCE_REVISION
@@ -1056,9 +1076,9 @@ Pi 2 Model B v1.1 (BCM2836/ARMv7): NOT SUPPORTED BY THIS ARM64 IMAGE; separate 3
 Pi 2 Model B v1.2/v1.3: NOT PHYSICALLY VALIDATED.
 Pi 3 Model B (BCM2837/BCM2837B0): NOT PHYSICALLY VALIDATED.
 Pi 3 Model B+: NOT PHYSICALLY VALIDATED.
-Boot, root mount, SMP, SD and shell: tested by CI under QEMU raspi3b only.
-Ethernet: included, NOT TESTED. Wi-Fi, Bluetooth, audio, VCHIQ/V3D and
-AppKit: NOT INCLUDED.
+Boot, root mount, SMP, SD, shell and Argon desktop: tested by CI under QEMU raspi3b only.
+LAN7800 Ethernet: tested by CI against an emulated chip only. LAN9514: included, NOT TESTED.
+Wi-Fi, Bluetooth, audio and VCHIQ/V3D: NOT INCLUDED.
 CI is not a substitute for UART logs or physical-board tests.
 EOF
 

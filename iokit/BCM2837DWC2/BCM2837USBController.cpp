@@ -358,6 +358,70 @@ BCM2837USBController::UIMReadWrite(IOMemoryDescriptor *buffer,
                                    Endpoint *endpoint, bool isWrite,
                                    IOByteCount *actualLength)
 {
+    return transferSync(buffer, address, endpoint, isWrite,
+                        buffer != NULL ? buffer->getLength() : 0,
+                        kBCM2837USBTransferTimeoutMS, actualLength);
+}
+
+static UInt32
+transferTimeout(UInt32 noDataTimeout, UInt32 completionTimeout)
+{
+    // Zero means "no limit" to the family. This synchronous path holds the
+    // endpoint lock while it waits, so it always needs one.
+    return noDataTimeout != 0 ? noDataTimeout
+        : completionTimeout != 0 ? completionTimeout
+        : kBCM2837USBTransferTimeoutMS;
+}
+
+IOReturn
+BCM2837USBController::Read(IOMemoryDescriptor *buffer, USBDeviceAddress address,
+                           Endpoint *endpoint, IOUSBCompletion *completion,
+                           UInt32 noDataTimeout, UInt32 completionTimeout,
+                           IOByteCount reqCount)
+{
+    IOByteCount actualLength = 0;
+    IOByteCount length = buffer != NULL ? buffer->getLength() : 0;
+    if (reqCount != 0 && reqCount < length) {
+        length = reqCount;
+    }
+    IOReturn ret = transferSync(buffer, address, endpoint, false, length,
+                                transferTimeout(noDataTimeout, completionTimeout),
+                                &actualLength);
+    if (completion != NULL && completion->action != NULL) {
+        (*completion->action)(completion->target, completion->parameter, ret,
+                              (UInt32)actualLength);
+    }
+    return ret;
+}
+
+IOReturn
+BCM2837USBController::Write(IOMemoryDescriptor *buffer, USBDeviceAddress address,
+                            Endpoint *endpoint, IOUSBCompletion *completion,
+                            UInt32 noDataTimeout, UInt32 completionTimeout,
+                            IOByteCount reqCount)
+{
+    // A count of zero is a zero-length packet, not "the whole buffer".
+    IOByteCount actualLength = 0;
+    IOReturn ret = kIOReturnBadArgument;
+    if (reqCount == 0 || (buffer != NULL && reqCount <= buffer->getLength())) {
+        ret = transferSync(buffer, address, endpoint, true, reqCount,
+                           transferTimeout(noDataTimeout, completionTimeout),
+                           &actualLength);
+    }
+    if (completion != NULL && completion->action != NULL) {
+        (*completion->action)(completion->target, completion->parameter, ret,
+                              (UInt32)actualLength);
+    }
+    return ret;
+}
+
+IOReturn
+BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
+                                   USBDeviceAddress address,
+                                   Endpoint *endpoint, bool isWrite,
+                                   IOByteCount totalLength, UInt32 timeoutMS,
+                                   IOByteCount *actualLength)
+{
     if (actualLength != NULL) {
         *actualLength = 0;
     }
@@ -380,7 +444,6 @@ BCM2837USBController::UIMReadWrite(IOMemoryDescriptor *buffer,
         return kIOReturnBadArgument;
     }
 
-    IOByteCount totalLength = buffer != NULL ? buffer->getLength() : 0;
     if (totalLength > 0xffffffffULL) {
         IOLockUnlock(fEndpointLock);
         return kIOReturnBadArgument;
@@ -436,7 +499,7 @@ BCM2837USBController::UIMReadWrite(IOMemoryDescriptor *buffer,
         if (isWrite) {
             UInt32 moved = 0;
             ret = fDWC2->transfer(&entry->hardware, NULL, 0, &moved,
-                                   kBCM2837USBTransferTimeoutMS);
+                                   timeoutMS);
             completed = moved;
         }
     } else {
@@ -454,7 +517,7 @@ BCM2837USBController::UIMReadWrite(IOMemoryDescriptor *buffer,
 
             UInt32 moved = 0;
             ret = fDWC2->transfer(&entry->hardware, fStaging, chunk, &moved,
-                                   kBCM2837USBTransferTimeoutMS);
+                                   timeoutMS);
 
             if (!isWrite && moved != 0) {
                 IOByteCount copied = buffer->writeBytes(completed, fStaging, moved);
@@ -480,6 +543,11 @@ BCM2837USBController::UIMReadWrite(IOMemoryDescriptor *buffer,
         }
     }
 
+    // BCM2837DWC2 reports a STALL as kIOReturnNotResponding; the family's bulk
+    // clients recover from kIOUSBPipeStalled.
+    if (ret == kIOReturnNotResponding && entry->geometry.transferType == kUSBBulk) {
+        ret = kIOUSBPipeStalled;
+    }
     if (actualLength != NULL) {
         *actualLength = completed;
     }

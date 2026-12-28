@@ -118,6 +118,8 @@ Gate: boot até login/shell, serviços essenciais estáveis e bateria de smoke/r
 6. Testar NSApplication, NSWindow, NSView, fontes, texto, menus, eventos, clipboard, teclado/mouse e encerramento.
 7. Testar pressão de memória e sessão gráfica em 1 GiB.
 
+Estado em 28-12-2026: passos 1 a 4 feitos com o desktop Argon do PureDarwin. Em QEMU, login, Dock e Terminal desenham e recebem teclado e mouse; veja [framebuffer](framebuffer-mapping.md). Faltam os passos 5 e 6 completos e a placa.
+
 Gate: aplicação AppKit real abre, desenha, recebe entrada e fecha no framebuffer físico.
 
 ### Fase 12 — Matriz de hardware e release
@@ -172,7 +174,7 @@ Cada componente deve ter os seguintes campos no relatório:
 
 ## 5. Estado inicial da rodada anterior
 
-Superado em 28-12-2026 pela [evidência de boot em QEMU](qemu-boot-evidence.md): os gates das fases 2, 3 e 4 passam em QEMU, a fase 5 parcialmente (hub e teclado). Nenhum passou em hardware.
+Superado em 28-12-2026 pela [evidência de boot em QEMU](qemu-boot-evidence.md): os gates das fases 2, 3 e 4 passam em QEMU, a fase 5 com hub, teclado, mouse e LAN7800 emulado, e a fase 11 em parte. No Pi 3B+ físico passam boot, raiz, quatro CPUs e teclado.
 
 - O build #784 aprovou geração da imagem bootstrap; não é validação VM nem física.
 - A captura física do Pi 3B+ termina após MCFG: not found in ACPI; isso não identifica a causa e não prova o handoff concluído.

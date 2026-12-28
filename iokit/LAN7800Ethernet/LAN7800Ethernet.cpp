@@ -443,14 +443,14 @@ LAN7800Ethernet::updateLink(void)
 	uint16_t gtcr = 0, gtsr = 0, anar = 0, anlpar = 0;
 	int medium = kMediumAuto;
 	UInt64 speed = 0;
-	mdioRead(kMiiAnar, &anar);
-	mdioRead(kMiiAnlpar, &anlpar);
-	if (mdioRead(kMiiGtcr, &gtcr) && mdioRead(kMiiGtsr, &gtsr)) {
-		if ((gtcr & kGtcr1000Full) && (gtsr & kGtsr1000Full)) {
-			medium = kMedium1000Full;
-		} else if ((gtcr & kGtcr1000Half) && (gtsr & kGtsr1000Half)) {
-			medium = kMedium1000Half;
-		}
+	if (!mdioRead(kMiiAnar, &anar) || !mdioRead(kMiiAnlpar, &anlpar) ||
+	    !mdioRead(kMiiGtcr, &gtcr) || !mdioRead(kMiiGtsr, &gtsr)) {
+		return;		// a failed read says nothing about the link: ask again next poll
+	}
+	if ((gtcr & kGtcr1000Full) && (gtsr & kGtsr1000Full)) {
+		medium = kMedium1000Full;
+	} else if ((gtcr & kGtcr1000Half) && (gtsr & kGtsr1000Half)) {
+		medium = kMedium1000Half;
 	}
 	if (medium == kMediumAuto) {
 		uint16_t c = anar & anlpar;

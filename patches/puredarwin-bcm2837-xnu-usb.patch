@@ -18,7 +18,7 @@ new file mode 100644
 index 000000000000..4a49a3faddad
 --- /dev/null
 +++ b/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,25 @@
 +add_kext_bundle(BCM2837DWC2 KERNEL_PRIVATE INFO_PLIST Info.plist
 +    BUNDLE_IDENTIFIER org.puredarwin.kext.BCM2837DWC2 BUNDLE_VERSION 1.0.0)
 +
@@ -37,6 +37,10 @@ index 000000000000..4a49a3faddad
 +    ${CMAKE_CURRENT_BINARY_DIR}/../../Network/IONetworkingFamily/shim-include
 +    ${CMAKE_CURRENT_SOURCE_DIR}/../../Platform/PDArmPlatformExpert
 +)
++# IONetworkingFamily is built with __PRIVATE_SPI__, which gives reserved vtable
++# slots 2-5 of IONetworkController real methods. Without it here those slots
++# bind to symbols that do not exist, and the first notifyDriver() panics.
++target_compile_definitions(BCM2837DWC2 PRIVATE __PRIVATE_SPI__)
 +target_link_libraries(BCM2837DWC2 PRIVATE IOUSBFamilyHeaders)
 +add_dependencies(BCM2837DWC2 IOUSBFamily IONetworkingFamily.kext PDArmPlatformExpert)
 +install(TARGETS BCM2837DWC2 DESTINATION System/Library/Extensions COMPONENT BaseSystem)
@@ -172,3 +176,59 @@ index eb5250e5ce77..837bfd808312 100644
      return ret;
  }
  
+diff --git a/src/Kernel/Extensions/Input/IOHIDFamily/IOHIDSystem/PDHIDEventQueue.cpp b/src/Kernel/Extensions/Input/IOHIDFamily/IOHIDSystem/PDHIDEventQueue.cpp
+index a6824452..28a78d70 100644
+--- a/src/Kernel/Extensions/Input/IOHIDFamily/IOHIDSystem/PDHIDEventQueue.cpp
++++ b/src/Kernel/Extensions/Input/IOHIDFamily/IOHIDSystem/PDHIDEventQueue.cpp
+@@ -419,6 +419,8 @@ pd_hid_console_key(UInt8 usage, bool down)
+     shift = (gModifiers & 0x22) != 0;
+     ctrl = (gModifiers & 0x11) != 0;
+ 
++    // the extra key of ISO and ABNT2 keyboards, left of Z: '\\' and '|', as on ABNT2
++    if (usage == 0x64) usage = 0x31;
+     if (usage >= 0x04 && usage < 0x39) {
+         char c = gUsageToASCII[shift ? 1 : 0][usage];
+ 
+diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBDevice.cpp b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBDevice.cpp
+index 8f9fd60d..4c62ec54 100644
+--- a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBDevice.cpp
++++ b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBDevice.cpp
+@@ -259,9 +259,37 @@ IOUSBInterface *IOUSBDevice::GetInterface(const IOUSBInterfaceDescriptor *interf
+     return NULL;
+ }
+ 
++/* The interfaces SetConfiguration() attached, in the order it attached them.
++ * Not retained for the caller, as in Apple's. */
+ IOUSBInterface *IOUSBDevice::FindNextInterface(IOUSBInterface *current, IOUSBFindInterfaceRequest *request)
+ {
+-    return NULL;
++    OSIterator *iter = getClientIterator();
++    if (!iter) return NULL;
++
++    IOUSBInterface *found = NULL;
++    bool past = (current == NULL);
++    OSObject *client;
++    while (!found && (client = iter->getNextObject()) != NULL) {
++        IOUSBInterface *intf = OSDynamicCast(IOUSBInterface, client);
++        if (!intf) continue;
++        if (!past) {
++            past = (intf == current);
++            continue;
++        }
++        if (request) {
++            if (request->bInterfaceClass != kIOUSBFindInterfaceDontCare &&
++                request->bInterfaceClass != intf->GetInterfaceClass()) continue;
++            if (request->bInterfaceSubClass != kIOUSBFindInterfaceDontCare &&
++                request->bInterfaceSubClass != intf->GetInterfaceSubClass()) continue;
++            if (request->bInterfaceProtocol != kIOUSBFindInterfaceDontCare &&
++                request->bInterfaceProtocol != intf->GetInterfaceProtocol()) continue;
++            if (request->bAlternateSetting != kIOUSBFindInterfaceDontCare &&
++                request->bAlternateSetting != intf->GetAlternateSetting()) continue;
++        }
++        found = intf;
++    }
++    iter->release();
++    return found;
+ }
+ 
+ OSIterator *IOUSBDevice::CreateInterfaceIterator(IOUSBFindInterfaceRequest *request)

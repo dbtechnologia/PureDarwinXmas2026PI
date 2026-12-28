@@ -12,7 +12,7 @@ As três placas alvo usam VideoCore IV/V3D na família BCM2837. O driver deve co
 
 ## Limites de escopo
 
-- Xorg, X11, GLX, GNUstep GUI, Mesa e libdrm não são substitutos de Apple AppKit e não pertencem à imagem-base.
+- Xorg, X11, GLX, GNUstep GUI, Mesa e libdrm não são substitutos de Apple AppKit. Mesa e libdrm só estão na imagem como dependências de ligação dos binários do PureDarwin, sem aceleração.
 - Não portar uma pilha Linux DRM para a imagem de produção apenas para fazer uma demonstração OpenGL.
 - Se o PureDarwin ARM64 não oferecer ainda uma API gráfica oficial capaz de usar V3D, registrar essa lacuna como pendência; não declarar aceleração gráfica concluída.
 - Não assumir que o driver compila porque seus fontes estão na árvore.

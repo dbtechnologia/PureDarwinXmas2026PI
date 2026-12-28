@@ -1,8 +1,29 @@
 diff --git a/nix/arm64.nix b/nix/arm64.nix
-index f9bcd0a4406a..bc984e6d47a4 100644
+index f9bcd0a4406a..8e4291941aca 100644
 --- a/nix/arm64.nix
 +++ b/nix/arm64.nix
-@@ -2250,79 +2250,51 @@ EOF
+@@ -2188,6 +2188,20 @@ EOF
+     framework-compat swiftRuntime swiftSupplemental swiftFoundation swiftFoundationOverlay
+     coreaudiod crashreporterd
+   ];
++  # the Raspberry Pi's desktop: the Argon session above as the tx1 runs it, composited by the CPU into the
++  # firmware framebuffer. Without Wine, the Metal and Vulkan demos and the soundfont, none of which a 1 GB
++  # board with no GPU driver can use
++  neuswcCpuEnv = pkgs.runCommand "puredarwin-neuswc-cpu-env" { meta.license = lib.licenses.mpl20; } ''
++    mkdir -p $out/etc
++    printf '%s\n' 'NEUSWC_ENV="ARGON_GFX=cpu"' 'NEUSWC_LOG=/var/log/neuswc.log' > $out/etc/neuswc.env
++  '';
++  argonDesktopBcm2837Arm64Packages = lib.filter (p: !(lib.elem p (with pdArm64; [
++    wine fluidSoundfont vulkanLoaderNox metalPdNox metalObjcPdNox mpsNox glfw spirvCross
++  ]))) argonDesktopArm64Packages ++ utilityAppArm64Builds ++ argonDesktopRootExtrasArm64
++    # what the frameworks load beyond that: OpenGL.framework re-exports Mesa, and Mesa its LLVM and libdrm
++    ++ (with imageExtraPackageSetArm64Nox; [
++      mesa llvm-drivers libdrm libgbm expat pcre2 libffi glib fribidi harfbuzz
++    ]) ++ [ sudoArm64Build neuswcCpuEnv ];
+   userlandArm32Bcm2835Build = userlandBuild.override {
+     pname = "puredarwin-userland-arm32-bcm2835";
+     puredarwinArch = "armv6";
+@@ -2250,79 +2264,51 @@ EOF
      pname = "puredarwin-kexts-arm64";
      src = kextsOnlySource;
      buildTargets = [
@@ -104,7 +125,7 @@ index f9bcd0a4406a..bc984e6d47a4 100644
    } ''
      mkdir -p "$out"
      cp -a ${libSystemArm64Build}/. "$out/"
-@@ -2357,7 +2329,7 @@ EOF
+@@ -2357,7 +2343,7 @@ EOF
      chmod -R u+w "$out"
      cp -a ${kernel}/. "$out/"
      chmod -R u+w "$out"
@@ -113,7 +134,7 @@ index f9bcd0a4406a..bc984e6d47a4 100644
      chmod -R u+w "$out"
    '';
  
-@@ -2401,6 +2373,12 @@ EOF
+@@ -2401,6 +2387,12 @@ EOF
      kernel = kernelArm64VirtDebugBuild;
    };
  
@@ -126,7 +147,15 @@ index f9bcd0a4406a..bc984e6d47a4 100644
    # the x13s boots the kernel in its sc8280xp kc, so the root carries that one, not virt-debug
    splitBaseSystemArm64Sc8280xp = mkSplitBaseSystemArm64Minimal {
      name = "puredarwin-basesystem-arm64-sc8280xp-0.1";
-@@ -2902,6 +2880,7 @@ in
+@@ -2819,6 +2811,7 @@ in
+     settingsMsmArm64Build
+     systemInformationMsmArm64Build
+     loginwindowMsmArm64Build
++    argonDesktopBcm2837Arm64Packages
+     argonDesktopSc8280xpArm64Packages
+     pdgltriMsmArm64Build
+     a690GlArm64Bundle
+@@ -2902,6 +2895,7 @@ in
      userlandArm32Bcm2835Build
      kextsArm64Build
      splitBaseSystemArm64VirtMinimal
@@ -135,10 +164,18 @@ index f9bcd0a4406a..bc984e6d47a4 100644
      splitBaseSystemArm64VirtUserland
      splitBaseSystemArm64Sc8280xp
 diff --git a/nix/image-contents.nix b/nix/image-contents.nix
-index d725222dea45..8176854d01bd 100644
+index d725222dea45..3499196fda39 100644
 --- a/nix/image-contents.nix
 +++ b/nix/image-contents.nix
-@@ -86,6 +86,7 @@
+@@ -71,6 +71,7 @@
+ , argonMsmArm64Bundle ? null
+ , argonDesktopMsmArm64Bundle
+ , argonDesktopSc8280xpArm64Packages ? [ ]
++, argonDesktopBcm2837Arm64Packages
+ , kextsBuild
+ , lib
+ , nixPortPackages
+@@ -86,6 +87,7 @@
  , nativeLd
  , pkgs
  , splitBaseSystemArm64VirtMinimal
@@ -146,7 +183,7 @@ index d725222dea45..8176854d01bd 100644
  , splitBaseSystemArm64VirtMinimalRelease
  , splitBaseSystemArm64Sc8280xp
  , splitBaseSystemArm64VirtWayland
-@@ -754,6 +755,7 @@ let
+@@ -754,6 +756,7 @@ let
          });
        xnuLoaderDefault = makeXnuLoaderHostBuild xnu-loader.packages.${system}.default pkgs.pkgsCross.gnu64;
        xnuLoaderArm64 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt pkgs.pkgsCross.aarch64-multiplatform;
@@ -154,7 +191,7 @@ index d725222dea45..8176854d01bd 100644
        xnuLoaderArm64Virt4k = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt-4k pkgs.pkgsCross.aarch64-multiplatform;
        xnuLoaderArm64Sc8280xp = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-sc8280xp pkgs.pkgsCross.aarch64-multiplatform;
        # 32-bit UEFI on a 64-bit CPU: the firmware loads only IA32 PE images,
-@@ -776,7 +778,7 @@ let
+@@ -776,7 +779,7 @@ let
            inherit kernel;
            kexts = kextsArm64Build;
            kcTools = kc-tools.packages.${system}.default;
@@ -163,7 +200,7 @@ index d725222dea45..8176854d01bd 100644
            // lib.optionalAttrs (b ? kcBase) { inherit (b) kcBase; } // extra);
        kcArm64DebugBuild = boardKc "virt" kernelArm64VirtDebugBuild { };
        kcArm64ReleaseBuild = boardKc "virt" kernelArm64VirtBuild { };
-@@ -1275,21 +1277,20 @@ let
+@@ -1275,21 +1278,21 @@ let
          bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=0 hid-legacy-shim=1 msgbuf=1048576 boot-uuid=${lib.toUpper rootUUID} qwxvariant=LE_X13S pdmsm=1 pdmsmfb=1 csr-active-config=0x20 dtrace_kernel_symbol_mode=1";
        };
        imageArm64Bcm2837Build = pkgs.callPackage ../image.nix {
@@ -177,7 +214,8 @@ index d725222dea45..8176854d01bd 100644
 +        baseSystem = splitBaseSystemArm64Bcm2837Minimal;
 +        # zsh, toybox and libiconv, plus configd and ipconfig: without those two
 +        # pd-net-hotplug finds a wired interface but cannot run DHCP on it.
-+        extraPackages = imageExtraPackagesArm64Configd;
++        # The Argon desktop follows; launchd starts it, and it logs the first user in.
++        extraPackages = lib.unique (imageExtraPackagesArm64Configd ++ argonDesktopBcm2837Arm64Packages);
          kc = kcArm64Bcm2837ReleaseBuild;
 -        xnuLoader = xnuLoaderArm64;
 +        xnuLoader = xnuLoaderArm64Bcm2837;
@@ -185,59 +223,17 @@ index d725222dea45..8176854d01bd 100644
          efiBinary = "BOOTAA64.EFI";
          imageFileName = "puredarwin-rpi3.img";
          espMB = 64;
-         rootMB = 1024;
+-        rootMB = 1024;
 -        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=1 no_interrupt_masked_debug=1";
++        rootMB = 1536;
 +        # serial bit 1 is input: without it the login prompt is printed but nothing can be
 +        # typed. gopconsole and the mirror put the same console on HDMI.
 +        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=3 gopconsole=1 serial_video_mirror=1 no_interrupt_masked_debug=1";
        };
        imageArm64VirtMinimalReleaseBuild = pkgs.callPackage ../image.nix {
          baseSystem = splitBaseSystemArm64VirtMinimalRelease;
-diff --git a/nix/system/arm64.nix b/nix/system/arm64.nix
-index 23234a8da8c3..1027e530eff1 100644
---- a/nix/system/arm64.nix
-+++ b/nix/system/arm64.nix
-@@ -338,6 +338,7 @@ let
-     userlandArm32Bcm2835Build
-     kextsArm64Build
-     splitBaseSystemArm64VirtMinimal
-+    splitBaseSystemArm64Bcm2837Minimal
-     splitBaseSystemArm64VirtMinimalRelease
-     splitBaseSystemArm64VirtUserland
-     splitBaseSystemArm64Sc8280xp
-@@ -400,7 +401,7 @@ in
-     pdgltriPanfrostArm64Build elftransX86Arm64Build pdpolyglotArm64Build pdsurfaceArm64Build pdvkspinArm64Build pdvktriArm64Build
-     pkgconfArm64Build puredarwingopArm64Build pvrVulkanArm64 pvrVulkanIpdArm64 pythonArm64Build
-     quartzcoreMsmArm64Build securityArm64Build settingsMsmArm64Build splitBaseSystemArm64Sc8280xp
--    splitBaseSystemArm64VirtMinimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64VirtUserland
-+    splitBaseSystemArm64VirtMinimal splitBaseSystemArm64Bcm2837Minimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64VirtUserland
-     splitBaseSystemArm64VirtWayland sqliteArm64Build startupNotificationArm64Build sudoArm64Build
-     sun50iDhcpArm64Bundle sun50iGlRootArm64Bundle swayArm64Build systemConfigurationArm64Build
-     systemInformationMsmArm64Build terminalMsmArm64Build toyboxArm64Build tx1DesktopArm64Bundle tx1GlRootArm64Bundle
-diff --git a/nix/system/images.nix b/nix/system/images.nix
-index 8f074c6d9092..65f4f8fcea17 100644
---- a/nix/system/images.nix
-+++ b/nix/system/images.nix
-@@ -58,7 +58,7 @@ let
-     pdvkspinArm64Build pdvktriArm64Build pkgconfArm64Build pkgs protocolBufferBuild puredarwingopArm64Build
-     pvrVulkanArm64 pvrVulkanIpdArm64 pythonArm64Build quartzcoreBuild quartzcoreMsmArm64Build riscv64CrossToolchain
-     screenshotBuild securityArm64Build settingsBuild sharedMimeInfoBuild splitBaseSystemArm64Sc8280xp
--    splitBaseSystemArm64VirtMinimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64VirtUserland
-+    splitBaseSystemArm64VirtMinimal splitBaseSystemArm64Bcm2837Minimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64VirtUserland
-     splitBaseSystemArm64VirtWayland sqliteArm64Build sqliteBuild startupNotificationArm64Build sudoArm64Build
-     sun50iDhcpArm64Bundle sun50iGlRootArm64Bundle swayArm64Build swiftRuntimeArm64Build swiftRuntimeBuild
-     swiftToolchain symptomReporterBuild system systemConfigurationArm64Build systemInformationBuild
-@@ -104,7 +104,7 @@ let
-     inherit pdCacheBuilder;
-     elftransArm64Build = arm64.pdArm64.elftrans;
-     inherit
--      utilityAppBuilds nixPortPackages darwinCrossToolchain exoBuild llvmCrossBuild mesaVenusWaylandBuild garconBuild imageExtraPackagesArm64 imageExtraPackagesArm64Nox imageExtraPackagesArm64Configd imageExtraPackagesArm64Sc8280xp imageExtraPackagesArm64VirtFull sudoArm64Build iographicsBuild asmjitTestArm64Build elftransX86Arm64Build pdpolyglotArm64Build isDarwin kc-tools kernelArm64Build kernelArm64VirtBuild kernelArm64VirtDebugBuild kernelArm64VirtAmpBuild kernelArm64T8010Build kernelArm64T8010DebugBuild kernelArm64S8000Build kernelArm64S8000DebugBuild kernelArm64T8103Build kernelArm64T8103DebugBuild kernelArm64Bcm2837Build kernelArm64Bcm2837DebugBuild kernelArm64Sun50iBuild kernelArm64Sun50iDebugBuild kernelArm64Sc8280xpBuild kernelArm64Sc8280xpDebugBuild kernelArm64Sdm670Build kernelArm64X1e80100DebugBuild kernelArm64Virt4kDebugBuild compilerRtArmv6Build kernelBuild kernelDebugBuild kernelDsymBuild kernelSource kextsArm64Build drmMsmArm64Build a690GlArm64Bundle a690VkArm64Bundle vulkanCtsArm64Build a690CtsArm64Bundle argonMsmArm64Bundle argonDesktopMsmArm64Bundle argonDesktopSc8280xpArm64Packages drmPanfrostArm64Build kextsBuild drmNouveauArm64Build nouveauFirmwareGm20b tegra210XusbFirmware tx1GlRootArm64Bundle tx1DesktopArm64Bundle pdadbdArm64Build lib libiconvArm64Build libxfce4uiBuild libxfce4utilBuild libxfce4windowingBuild migcomDarwinBuild mkPureDarwinBuild clangCrossBuild dsymutilBuild kcToolsGuestBuild nativeLd pkgs splitBaseSystemArm64VirtMinimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64Sc8280xp splitBaseSystemArm64VirtUserland splitBaseSystemArm64VirtWayland system fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build panfrostprobeArm64Build sun50iGlRootArm64Bundle sun50iDhcpArm64Bundle toyboxArm64Build thunarBuild xfce4AppfinderBuild xfce4PanelBuild xfce4SessionBuild xfce4SettingsBuild xfce4TerminalBuild xfconfBuild xfdesktopBuild xfwm4Build xnu-loader xnuHeadersBuild xnuHeadersArm64Build xxdBuild zshArm64Build;
-+      utilityAppBuilds nixPortPackages darwinCrossToolchain exoBuild llvmCrossBuild mesaVenusWaylandBuild garconBuild imageExtraPackagesArm64 imageExtraPackagesArm64Nox imageExtraPackagesArm64Configd imageExtraPackagesArm64Sc8280xp imageExtraPackagesArm64VirtFull sudoArm64Build iographicsBuild asmjitTestArm64Build elftransX86Arm64Build pdpolyglotArm64Build isDarwin kc-tools kernelArm64Build kernelArm64VirtBuild kernelArm64VirtDebugBuild kernelArm64VirtAmpBuild kernelArm64T8010Build kernelArm64T8010DebugBuild kernelArm64S8000Build kernelArm64S8000DebugBuild kernelArm64T8103Build kernelArm64T8103DebugBuild kernelArm64Bcm2837Build kernelArm64Bcm2837DebugBuild kernelArm64Sun50iBuild kernelArm64Sun50iDebugBuild kernelArm64Sc8280xpBuild kernelArm64Sc8280xpDebugBuild kernelArm64Sdm670Build kernelArm64X1e80100DebugBuild kernelArm64Virt4kDebugBuild compilerRtArmv6Build kernelBuild kernelDebugBuild kernelDsymBuild kernelSource kextsArm64Build drmMsmArm64Build a690GlArm64Bundle a690VkArm64Bundle vulkanCtsArm64Build a690CtsArm64Bundle argonMsmArm64Bundle argonDesktopMsmArm64Bundle argonDesktopSc8280xpArm64Packages drmPanfrostArm64Build kextsBuild drmNouveauArm64Build nouveauFirmwareGm20b tegra210XusbFirmware tx1GlRootArm64Bundle tx1DesktopArm64Bundle pdadbdArm64Build lib libiconvArm64Build libxfce4uiBuild libxfce4utilBuild libxfce4windowingBuild migcomDarwinBuild mkPureDarwinBuild clangCrossBuild dsymutilBuild kcToolsGuestBuild nativeLd pkgs splitBaseSystemArm64VirtMinimal splitBaseSystemArm64Bcm2837Minimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64Sc8280xp splitBaseSystemArm64VirtUserland splitBaseSystemArm64VirtWayland system fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build panfrostprobeArm64Build sun50iGlRootArm64Bundle sun50iDhcpArm64Bundle toyboxArm64Build thunarBuild xfce4AppfinderBuild xfce4PanelBuild xfce4SessionBuild xfce4SettingsBuild xfce4TerminalBuild xfconfBuild xfdesktopBuild xfwm4Build xnu-loader xnuHeadersBuild xnuHeadersArm64Build xxdBuild zshArm64Build;
-   };
-   inherit (imageContents)
-     fullBuild
 diff --git a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
-index 6f7703a55469..1280bb701045 100644
+index 6f7703a55469..074d8ca4d832 100644
 --- a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
 +++ b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
 @@ -4,9 +4,14 @@
@@ -255,7 +251,7 @@ index 6f7703a55469..1280bb701045 100644
  stdenv.mkDerivation {
    pname = "puredarwin-kc-arm64-bcm2837";
    version = "0.1";
-@@ -15,28 +20,63 @@ stdenv.mkDerivation {
+@@ -15,28 +20,64 @@ stdenv.mkDerivation {
  
    buildPhase = ''
      runHook preBuild
@@ -310,6 +306,7 @@ index 6f7703a55469..1280bb701045 100644
        -kext "$KEXTS/IOPCIFamily.kext" \
        -kext "$KEXTS/IOGraphicsFamily.kext" \
        -kext "$KEXTS/IOGOPFramebuffer.kext" \
++      -kext "$KEXTS/PDIOSurface.kext" \
 +      -kext "$KEXTS/PDSerialHID.kext" \
 +      -kext "$KEXTS/PDKeyStore.kext" \
        "''${codeless[@]}" \
@@ -324,3 +321,72 @@ index 6f7703a55469..1280bb701045 100644
      # a collection whose kexts outgrow the window below the kernel overwrites the kernel at boot
      ${python3}/bin/python3 ${./kc-check.py} kernel
      runHook postBuild
+diff --git a/nix/system/arm64.nix b/nix/system/arm64.nix
+index 23234a8da8c3..fa89b69c0be4 100644
+--- a/nix/system/arm64.nix
++++ b/nix/system/arm64.nix
+@@ -266,6 +266,7 @@ let
+     settingsMsmArm64Build
+     systemInformationMsmArm64Build
+     loginwindowMsmArm64Build
++    argonDesktopBcm2837Arm64Packages
+     argonDesktopSc8280xpArm64Packages
+     pdgltriMsmArm64Build
+     a690GlArm64Bundle
+@@ -338,6 +339,7 @@ let
+     userlandArm32Bcm2835Build
+     kextsArm64Build
+     splitBaseSystemArm64VirtMinimal
++    splitBaseSystemArm64Bcm2837Minimal
+     splitBaseSystemArm64VirtMinimalRelease
+     splitBaseSystemArm64VirtUserland
+     splitBaseSystemArm64Sc8280xp
+@@ -363,7 +365,7 @@ let
+   ];
+ in
+ { inherit a690CtsArm64Bundle a690GlArm64Bundle a690VkArm64Bundle airjitdArm64Build appkitMsmArm64Build
+-    argonDesktopMsmArm64Bundle argonDesktopSc8280xpArm64Packages argonMsmArm64Bundle arm64 asmjitTestArm64Build
++    argonDesktopMsmArm64Bundle argonDesktopBcm2837Arm64Packages argonDesktopSc8280xpArm64Packages argonMsmArm64Bundle arm64 asmjitTestArm64Build
+     atspi2CoreArm64Build autoconfArm64Build automakeArm64Build bisonArm64Build bmakeArm64Build cairoArm64Build
+     cairoGobjectArm64Build calculatorMsmArm64Build carbonArm64Build clangCrossArm64Build cmakeArm64Build
+     cocoaMsmArm64Build compilerRtArm64Build compilerRtArmv6Build coreFoundationArm64Build coreServicesArm64Build
+@@ -400,7 +402,7 @@ in
+     pdgltriPanfrostArm64Build elftransX86Arm64Build pdpolyglotArm64Build pdsurfaceArm64Build pdvkspinArm64Build pdvktriArm64Build
+     pkgconfArm64Build puredarwingopArm64Build pvrVulkanArm64 pvrVulkanIpdArm64 pythonArm64Build
+     quartzcoreMsmArm64Build securityArm64Build settingsMsmArm64Build splitBaseSystemArm64Sc8280xp
+-    splitBaseSystemArm64VirtMinimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64VirtUserland
++    splitBaseSystemArm64VirtMinimal splitBaseSystemArm64Bcm2837Minimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64VirtUserland
+     splitBaseSystemArm64VirtWayland sqliteArm64Build startupNotificationArm64Build sudoArm64Build
+     sun50iDhcpArm64Bundle sun50iGlRootArm64Bundle swayArm64Build systemConfigurationArm64Build
+     systemInformationMsmArm64Build terminalMsmArm64Build toyboxArm64Build tx1DesktopArm64Bundle tx1GlRootArm64Bundle
+diff --git a/nix/system/images.nix b/nix/system/images.nix
+index 8f074c6d9092..ca0e2c254fa5 100644
+--- a/nix/system/images.nix
++++ b/nix/system/images.nix
+@@ -5,7 +5,7 @@ s:
+ let
+   inherit (s) a690CtsArm64Bundle a690GlArm64Bundle a690VkArm64Bundle activityBuild airjitdArm64Build akffTestBuild
+     appFrameworksBuild appkitBuild appkitMsmArm64Build applicationservicesBuild argonDesktopMsmArm64Bundle
+-    argonDesktopSc8280xpArm64Packages argonGfxTestBuild argonMsmArm64Bundle arm64 arm64CrossToolchain
++    argonDesktopBcm2837Arm64Packages argonDesktopSc8280xpArm64Packages argonGfxTestBuild argonMsmArm64Bundle arm64 arm64CrossToolchain
+     asmjitTestArm64Build asmjitTestBuild atspi2CoreArm64Build audiotoolboxBuild autoconfArm64Build automakeArm64Build
+     bisonArm64Build bmakeArm64Build cabextractBuild cairoArm64Build cairoGobjectArm64Build calculatorBuild
+     calculatorMsmArm64Build carbonBuild certificatesBundleBuild cgFfTestsBuild clangCrossArm64Build clangCrossBuild
+@@ -58,7 +58,7 @@ let
+     pdvkspinArm64Build pdvktriArm64Build pkgconfArm64Build pkgs protocolBufferBuild puredarwingopArm64Build
+     pvrVulkanArm64 pvrVulkanIpdArm64 pythonArm64Build quartzcoreBuild quartzcoreMsmArm64Build riscv64CrossToolchain
+     screenshotBuild securityArm64Build settingsBuild sharedMimeInfoBuild splitBaseSystemArm64Sc8280xp
+-    splitBaseSystemArm64VirtMinimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64VirtUserland
++    splitBaseSystemArm64VirtMinimal splitBaseSystemArm64Bcm2837Minimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64VirtUserland
+     splitBaseSystemArm64VirtWayland sqliteArm64Build sqliteBuild startupNotificationArm64Build sudoArm64Build
+     sun50iDhcpArm64Bundle sun50iGlRootArm64Bundle swayArm64Build swiftRuntimeArm64Build swiftRuntimeBuild
+     swiftToolchain symptomReporterBuild system systemConfigurationArm64Build systemInformationBuild
+@@ -104,7 +104,7 @@ let
+     inherit pdCacheBuilder;
+     elftransArm64Build = arm64.pdArm64.elftrans;
+     inherit
+-      utilityAppBuilds nixPortPackages darwinCrossToolchain exoBuild llvmCrossBuild mesaVenusWaylandBuild garconBuild imageExtraPackagesArm64 imageExtraPackagesArm64Nox imageExtraPackagesArm64Configd imageExtraPackagesArm64Sc8280xp imageExtraPackagesArm64VirtFull sudoArm64Build iographicsBuild asmjitTestArm64Build elftransX86Arm64Build pdpolyglotArm64Build isDarwin kc-tools kernelArm64Build kernelArm64VirtBuild kernelArm64VirtDebugBuild kernelArm64VirtAmpBuild kernelArm64T8010Build kernelArm64T8010DebugBuild kernelArm64S8000Build kernelArm64S8000DebugBuild kernelArm64T8103Build kernelArm64T8103DebugBuild kernelArm64Bcm2837Build kernelArm64Bcm2837DebugBuild kernelArm64Sun50iBuild kernelArm64Sun50iDebugBuild kernelArm64Sc8280xpBuild kernelArm64Sc8280xpDebugBuild kernelArm64Sdm670Build kernelArm64X1e80100DebugBuild kernelArm64Virt4kDebugBuild compilerRtArmv6Build kernelBuild kernelDebugBuild kernelDsymBuild kernelSource kextsArm64Build drmMsmArm64Build a690GlArm64Bundle a690VkArm64Bundle vulkanCtsArm64Build a690CtsArm64Bundle argonMsmArm64Bundle argonDesktopMsmArm64Bundle argonDesktopSc8280xpArm64Packages drmPanfrostArm64Build kextsBuild drmNouveauArm64Build nouveauFirmwareGm20b tegra210XusbFirmware tx1GlRootArm64Bundle tx1DesktopArm64Bundle pdadbdArm64Build lib libiconvArm64Build libxfce4uiBuild libxfce4utilBuild libxfce4windowingBuild migcomDarwinBuild mkPureDarwinBuild clangCrossBuild dsymutilBuild kcToolsGuestBuild nativeLd pkgs splitBaseSystemArm64VirtMinimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64Sc8280xp splitBaseSystemArm64VirtUserland splitBaseSystemArm64VirtWayland system fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build panfrostprobeArm64Build sun50iGlRootArm64Bundle sun50iDhcpArm64Bundle toyboxArm64Build thunarBuild xfce4AppfinderBuild xfce4PanelBuild xfce4SessionBuild xfce4SettingsBuild xfce4TerminalBuild xfconfBuild xfdesktopBuild xfwm4Build xnu-loader xnuHeadersBuild xnuHeadersArm64Build xxdBuild zshArm64Build;
++      utilityAppBuilds nixPortPackages darwinCrossToolchain exoBuild llvmCrossBuild mesaVenusWaylandBuild garconBuild imageExtraPackagesArm64 imageExtraPackagesArm64Nox imageExtraPackagesArm64Configd imageExtraPackagesArm64Sc8280xp imageExtraPackagesArm64VirtFull sudoArm64Build iographicsBuild asmjitTestArm64Build elftransX86Arm64Build pdpolyglotArm64Build isDarwin kc-tools kernelArm64Build kernelArm64VirtBuild kernelArm64VirtDebugBuild kernelArm64VirtAmpBuild kernelArm64T8010Build kernelArm64T8010DebugBuild kernelArm64S8000Build kernelArm64S8000DebugBuild kernelArm64T8103Build kernelArm64T8103DebugBuild kernelArm64Bcm2837Build kernelArm64Bcm2837DebugBuild kernelArm64Sun50iBuild kernelArm64Sun50iDebugBuild kernelArm64Sc8280xpBuild kernelArm64Sc8280xpDebugBuild kernelArm64Sdm670Build kernelArm64X1e80100DebugBuild kernelArm64Virt4kDebugBuild compilerRtArmv6Build kernelBuild kernelDebugBuild kernelDsymBuild kernelSource kextsArm64Build drmMsmArm64Build a690GlArm64Bundle a690VkArm64Bundle vulkanCtsArm64Build a690CtsArm64Bundle argonMsmArm64Bundle argonDesktopMsmArm64Bundle argonDesktopBcm2837Arm64Packages argonDesktopSc8280xpArm64Packages drmPanfrostArm64Build kextsBuild drmNouveauArm64Build nouveauFirmwareGm20b tegra210XusbFirmware tx1GlRootArm64Bundle tx1DesktopArm64Bundle pdadbdArm64Build lib libiconvArm64Build libxfce4uiBuild libxfce4utilBuild libxfce4windowingBuild migcomDarwinBuild mkPureDarwinBuild clangCrossBuild dsymutilBuild kcToolsGuestBuild nativeLd pkgs splitBaseSystemArm64VirtMinimal splitBaseSystemArm64Bcm2837Minimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64Sc8280xp splitBaseSystemArm64VirtUserland splitBaseSystemArm64VirtWayland system fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build panfrostprobeArm64Build sun50iGlRootArm64Bundle sun50iDhcpArm64Bundle toyboxArm64Build thunarBuild xfce4AppfinderBuild xfce4PanelBuild xfce4SessionBuild xfce4SettingsBuild xfce4TerminalBuild xfconfBuild xfdesktopBuild xfwm4Build xnu-loader xnuHeadersBuild xnuHeadersArm64Build xxdBuild zshArm64Build;
+   };
+   inherit (imageContents)
+     fullBuild

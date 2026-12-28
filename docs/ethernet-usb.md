@@ -17,4 +17,13 @@ O caminho LAN9514 teve falhas históricas de transferência bulk sob carga. A in
 - Pi 3B+: enumeração LAN7800, PHY, link, duplex, pause flow control e transferência longa.
 - Em todas: hot-unplug/recovery quando aplicável e ausência de bloqueio do boot se o cabo não estiver conectado.
 
-O código-fonte presente não comprova que as duas personalities estejam incluídas no Kernel Collection Darwin 25 nem que tenham sido testadas em hardware.
+## Estado
+
+- **LAN7800:** está no Kernel Collection. No emulador, `en0` obtém DHCP e responde a `ping` de 56, 1400 e 462 bytes; 462 produz uma transferência de 512 bytes, que só termina com ZLP. No Pi 3B+ físico o chip enumerou, mas `en0` ainda não foi testada com estas correções.
+- **LAN9514:** está no Kernel Collection pelo transporte direto do DWC2. Nunca foi testada.
+
+## Contratos com o PureDarwin
+
+- O kext precisa de `__PRIVATE_SPI__`, como `IOVirtIONet` e `PDE1000`. Sem ele os slots 2 a 5 da vtable de `IONetworkController` não têm método, e ativar a interface causa panic.
+- `IOUSBPipe::Read`/`Write` são síncronos: a conclusão roda antes do retorno e recebe os bytes transferidos, não os que faltam.
+- O buffer de RX tem exatamente um `BURST_CAP`, como no Linux: a transferência termina num pacote curto ou no buffer cheio.

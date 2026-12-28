@@ -204,6 +204,8 @@ O build PureDarwin fixado em bc192982c6630fb340769a385f0df447b0c4cb60 contém um
 
 ### 11. AppKit e interface gráfica
 
+**Atualização de 28-12-2026:** o desktop Argon entrou na imagem e funciona em QEMU; veja [framebuffer](framebuffer-mapping.md). O texto abaixo registra a auditoria anterior.
+
 **Base upstream disponível, mas fora da imagem Pi:** o commit PureDarwin pinado contém derivação ARM64 genérica `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld`. `appkitMsmArm64Build` é a variante específica da pilha MSM e não deve ser usada no BCM2837. Esta auditoria corrige a hipótese anterior de que só havia uma derivação AppKit ARM64 MSM: a derivação genérica já existe no package scope upstream.
 
 **Backend de display identificado:** o recipe genérico `neuswc` usa `-Dvideo=fb -Dfb=darwin -Dinput=darwin` quando `libdrm=null`; o README do fonte confirma que Darwin usa `IOFramebuffer` e `IOHIDManager`. Portanto, o caminho planejado é WindowServer (cliente Wayland) → compositor `neuswc` (backend Darwin framebuffer) → `IOGOPFramebuffer`, com entrada via IOHID. Não é necessário inventar outro backend GOP antes de testar esse caminho existente.

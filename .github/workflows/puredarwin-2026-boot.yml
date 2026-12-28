@@ -688,12 +688,25 @@ jobs:
               --log "qemu-$dtb.log"
           done
 
+      - name: Use the desktop and the LAN7800 driver in QEMU
+        run: |
+          for mode in desktop lan7800; do
+            echo "== $mode"
+            python3 tools/qemu_boot_test.py --test "$mode" \
+              --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
+              --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
+              --dtb build/raspberrypi-firmware/bcm2710-rpi-3-b-plus.dtb \
+              --screenshots qemu-screens --log "qemu-$mode.log" --timeout 600
+          done
+
       - name: Upload QEMU console logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: qemu-console-logs
-          path: qemu-*.log
+          path: |
+            qemu-*.log
+            qemu-screens/*.ppm
           if-no-files-found: ignore
 
       - name: Upload concise build failure diagnostics
@@ -733,7 +746,7 @@ jobs:
         run: |
           bash -n tools/build_puredarwin2026_rpi3_boot.sh
           bash -n tools/test_sdhci_divider.sh
-          python3 -m py_compile tools/realhw_serial_test.py tools/apply_puredarwin_cpuic_patch.py
+          python3 -m py_compile tools/qemu_boot_test.py tools/lan7800_usbredir.py tools/realhw_serial_test.py tools/apply_puredarwin_cpuic_patch.py
 
       - name: Run exhaustive SDHCI divider regression
         run: tools/test_sdhci_divider.sh

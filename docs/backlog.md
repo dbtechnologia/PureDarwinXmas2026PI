@@ -73,9 +73,9 @@ A imagem inicializa até o shell root em QEMU `raspi3b` (veja [evidência de boo
 - [x] dyld, libSystem, launchd, notifyd e configd em execução (QEMU).
 - [ ] Validar objc4, Foundation e XPC na imagem final Darwin 25.
 - [ ] Integrar serviços de rede, storage, time, audio e Bluetooth respeitando hardware opcional.
-- [ ] Usar e expor as derivações genéricas `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld`; não usar `appkitMsmArm64Build` no BCM2837.
-- [ ] Instalar a closure CoreFoundation/Foundation/objc4/libSystem/Onyx2D/CoreGraphics/CoreText/QuartzCore/ApplicationServices/CoreServices/Carbon/fonts/Wayland/WindowServer/compositor.
-- [ ] Configurar `neuswc` com backend Darwin framebuffer/input e validar `IOGOPFramebuffer` como `IOFramebuffer`, mais IOHIDManager.
+- [x] Usar e expor as derivações genéricas `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld`; não usar `appkitMsmArm64Build` no BCM2837.
+- [x] Instalar a closure CoreFoundation/Foundation/objc4/libSystem/Onyx2D/CoreGraphics/CoreText/QuartzCore/ApplicationServices/CoreServices/Carbon/fonts/Wayland/WindowServer/compositor.
+- [x] Configurar `neuswc` com backend Darwin framebuffer/input (QEMU; falta a placa) e validar `IOGOPFramebuffer` como `IOFramebuffer`, mais IOHIDManager.
 - [ ] Rodar `appkit-ff`, `cg-ff` e `frameworks-ff` na imagem Pi e corrigir símbolos/ABI ausentes.
 - [ ] Testar NSApplication/NSWindow/NSView, texto/fontes/eventos/menus/pasteboard, teclado/mouse e fechamento no GOP real.
 - [ ] Validar memória/pressão em 1 GB e processos de longa duração.
