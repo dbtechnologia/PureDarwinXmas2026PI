@@ -36,7 +36,7 @@ Não há imagem por placa nem escolha manual. A cadeia é esta:
 |---|---|---|---|---|
 | Ethernet | LAN9514, `0424:ec00` | LAN9514, `0424:ec00` | LAN7515, `0424:7800` | Personality USB por VID/PID |
 | Segundo canal de áudio | GPIO45 | GPIO41 | GPIO41 | `compatible` da raiz do DTB |
-| Rádio | não tem | BCM43430 | BCM43455 | Nó do DTB; driver fora da imagem |
+| Rádio | não tem | BCM43430 | BCM43455 | Nó do DTB e número do chip lido no SDIO; driver fora da imagem |
 
 O Pi 2B v1.0 e v1.1 usam BCM2836, de 32 bits, e não podem executar este kernel.
 
@@ -50,7 +50,7 @@ O Pi 2B v1.0 e v1.1 usam BCM2836, de 32 bits, e não podem executar este kernel.
 | Duas pontes para o IOUSBFamily no repositório | `BCM2837USBHostController` e `SMSC9514USBTransport`, sem uso, removidos | Contrato síncrono de `IOUSBController` no upstream | Compila |
 | Pendrive nunca testado | `IOUSBMassStorageClass` já vem no IOUSBFamily; o teste lê um pendrive inteiro e confere a soma | PureDarwin `IOUSBFamily` | Emulador |
 
-Limite conhecido: dispositivos ligados depois do boot não são detectados.
+Limite conhecido: dispositivos ligados depois do boot não são detectados (seção 9.5).
 
 ## 4. Kernel e IOKit
 
@@ -82,10 +82,10 @@ O travamento de USB da seção 3 também atrasaria essa etapa. Não há registro
 |---|---|---|---|---|
 | Saída P2 | Os drivers PWM e DMA estavam fora da imagem, e o DTB do firmware traz o PWM desligado | Novo kext `BCM2837Audio`, sobre o IOAudioFamily; a cópia do DTB na imagem liga o nó `pwm@7e20c000` | DTS do Raspberry Pi (`pwm0_gpio40`, `pwm1_gpio41`, `pwm1_gpio45`); FreeBSD `bcm2835_audio.c` e `bcm2835_pwm.c` | Emulador, com registradores simulados: **som não foi ouvido** |
 | Servidor de som | Havia um segundo `coreaudiod` em `coreaudio/`, fora da imagem | Diretório removido; vale o do PureDarwin | `src/Userspace/Daemons/coreaudiod` | Emulador |
-| Som pelo HDMI | Não entregue | Exige o serviço VCHIQ do firmware, que não está integrado | Linux `bcm2835-audio` | Fora |
-| Aceleração gráfica (V3D) e vídeo por hardware | Não entregue | O desktop é desenhado pela CPU. Mesa e o compositor precisariam de um driver de kernel compatível com o V3D | Linux `drm/vc4` | Fora |
-| Wi-Fi (3B e 3B+) | Não entregue | Existe um driver local para o BCM43430, sem firmware na imagem nem ligação com o serviço de redes. O 3B+ usa outro chip, o BCM43455. O emulador não modela o rádio | Linux `brcmfmac` | Fora |
-| Bluetooth (3B e 3B+) | Não entregue | O `pdbluetoothd` do PureDarwin espera um kext com a interface `kPDBluetoothHCIClass`, hoje só para adaptadores USB. O rádio do Pi está na UART | `PDUSBBluetooth`, no PureDarwin | Fora |
+| Som pelo HDMI | Não entregue | Seção 9.3 | Linux `bcm2835-audio` | Fora |
+| Aceleração gráfica (V3D) | Não entregue | Seção 9.6 | Linux `drm/vc4` | Fora |
+| Wi-Fi (3B e 3B+) | Não entregue | Seção 9.1. A versão anterior desta tabela dizia que faltava driver para o 3B+; estava errado | Linux `brcmfmac` | Fora |
+| Bluetooth (3B e 3B+) | Não entregue | Seção 9.2 | Linux `btbcm` e `hci_bcm` | Fora |
 
 ## 7. AppKit e área de trabalho
 
@@ -112,6 +112,59 @@ O emulador traduz cada instrução, por isso esses tempos não preveem os da pla
 
 Som: o driver iniciou com registradores simulados e o `coreaudiod` ficou ativo. Nenhum som foi ouvido.
 
+## 9. O que falta para a imagem completa
+
+Nenhuma imagem nova vai para teste antes de as partes 9.1 a 9.5 estarem ligadas de ponta a ponta. O emulador não tem rádio nem VideoCore: em 9.1, 9.2 e 9.3 ele só prova que o driver carrega, que a ausência do hardware não atrapalha a partida e que o restante do sistema continua funcionando.
+
+### 9.1 Wi-Fi
+
+`iokit/BCM43430Wifi` identifica o chip pelo registrador de ID e tem os dois caminhos. No 3B ele entrou em uma rede WPA2 na placa, com o XNU anterior (commit `bca2b94`). No 3B+ nunca foi executado.
+
+| Falta | 3B+ | 3B | Pi 2 v1.2 | Solução | Referência |
+|---|---|---|---|---|---|
+| Compilar e carregar o driver | sim | sim | o nó do rádio não casa e nada é iniciado | Kext com `BCM2837SDIODevice` como provider, no Kernel Collection | `add_kext_bundle` e `kc-arm64-bcm2837.nix` do PureDarwin |
+| Firmware, NVRAM e CLM | `brcmfmac43455-sdio` | `brcmfmac43430-sdio` | não usa | Arquivos fixados por commit e SHA-256, lidos pelo kernel depois de montar a raiz | Linux `brcmfmac/firmware.c`; RPi-Distro `firmware-nonfree` |
+| Aparecer nos menus e reconectar sozinho | sim | sim | não usa | O driver passa a ser um `IO80211Controller` e responde aos pedidos Apple80211 (busca, conexão, estado, sinal) | `IO80211Family` e `wifiutil/pdwifi.c` do PureDarwin |
+| Alimentação e relógio do rádio | `WL_ON` no expansor, 32 kHz no GPIO43 | igual | não usa | Ligar pelo mailbox antes da identificação | DTS do Raspberry Pi: `wifi_pwrseq`, `bt_pins` |
+
+### 9.2 Bluetooth
+
+`iokit/BCM43430Bluetooth` usa a UART PL011. No 3B o controlador recebeu o patch e fez busca na placa. No 3B+ nunca foi executado.
+
+| Falta | 3B+ | 3B | Pi 2 v1.2 | Solução | Referência |
+|---|---|---|---|---|---|
+| Compilar e carregar o driver | sim | sim | sem o nó `bluetooth` no DTB, não inicia | Kext sobre o nó da PL011 | Linux `hci_bcm.c` |
+| Patch do controlador | `BCM4345C0.hcd`, com RTS/CTS | `BCM43430A1.hcd`, sem controle de fluxo | não usa | Escolha pela versão lida da ROM (`0x6119` ou `0x2209`) | Linux `btbcm.c`; RPi-Distro `bluez-firmware` |
+| Pareamento pelos menus | sim | sim | não usa | Oferecer a mesma interface HCI que o `pdbluetoothd` já usa nos adaptadores USB. Essa pilha é só Bluetooth LE: aparelhos apenas clássicos não vão parear | `PDBluetoothHCI.h` do PureDarwin |
+
+### 9.3 Som pelo HDMI
+
+Igual nos três modelos. O firmware controla o HDMI, então o som passa por ele.
+
+| Falta | Solução | Referência |
+|---|---|---|
+| Canal com o firmware (VCHIQ) fora do build | Kext a partir de `iokit/BCM2837VCHIQ`, ligado ao nó `mailbox@7e00b840` | Linux `vchiq_arm.c` |
+| Nenhum cliente de áudio | Saída sobre o IOAudioFamily que usa o serviço `AUDS`, com destino HDMI, ao lado da saída P2 | Linux `bcm2835-audio/bcm2835-vchiq.c` |
+
+### 9.4 Tela preta antes do login
+
+Igual nos três modelos.
+
+| Falta | Solução | Referência |
+|---|---|---|
+| Cada programa liga centenas de bibliotecas do zero | Gerar o cache compartilhado do `dyld` para ARM64 e colocá-lo na imagem | `tools/dyld-cache-builder` e `nix/image/shared-cache.sh` do PureDarwin, hoje só x86_64 |
+| Papel de parede de 2560x1600 desfocado antes da primeira janela | Medir e reduzir esse trabalho sem trocar o AppKit | `LoginStyle.m` do PureDarwin |
+
+### 9.5 USB ligado depois da partida
+
+| Falta | Solução | Referência |
+|---|---|---|
+| Portas dos hubs são lidas uma única vez | Acompanhar mudanças de porta e publicar ou retirar o dispositivo. Vale para os hubs internos do LAN9514 (Pi 2B e 3B) e do LAN7515 (3B+) | USB 2.0, seção 11.24; FreeBSD `usb_hub.c` |
+
+### 9.6 Aceleração gráfica: fora por falta de quem a use
+
+`iokit/BCM2837V3D` existe, mas o desktop do PureDarwin para ARM64 não tem uma interface gráfica capaz de usá-lo nesta placa. As opções conhecidas passam por Mesa e DRM, que `docs/gpu-opengl-plan.md` proíbe como substitutos. O desktop continua desenhado pela CPU.
+
 ## Fontes que não puderam ser abertas
 
 - **BCM2835 ARM Peripherals** (`datasheets.raspberrypi.com`): bloqueado pela rede deste ambiente. A cópia encontrada na web estava cortada antes do capítulo de USB. Os registradores vieram dos drivers do Linux, do FreeBSD e do U-Boot.
@@ -119,9 +172,7 @@ Som: o driver iniciou com registradores simulados e o `coreaudiod` ficou ativo. 
 
 O databook do DWC2 é da Synopsys e não é público.
 
-## Próximos passos, por efeito para o usuário
+## Próximos passos
 
-1. Confirmar teclado, mouse, rede e som no Pi 3B+. Depois repetir no Pi 2B v1.2 e no Pi 3B.
-2. Montar o cache compartilhado do `dyld` para ARM64, para abrir programas mais rápido.
-3. Wi-Fi, começando pelo BCM43455 do 3B+.
-4. Detectar dispositivos USB ligados depois do boot.
+1. Concluir 9.1 a 9.5 e testar tudo junto no emulador.
+2. Confirmar no Pi 3B+, depois no Pi 3B e no Pi 2B v1.2.
