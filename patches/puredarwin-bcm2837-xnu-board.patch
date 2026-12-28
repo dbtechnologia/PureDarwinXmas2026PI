@@ -518,6 +518,31 @@ index c7a47b7..c671396 100644
  		} else {
  			wp->ws_col = 100;
  			wp->ws_row = 36;
+diff --git a/src/Kernel/xnu/bsd/kern/bsd_init.c b/src/Kernel/xnu/bsd/kern/bsd_init.c
+index e10599a..a26ffef 100644
+--- a/src/Kernel/xnu/bsd/kern/bsd_init.c
++++ b/src/Kernel/xnu/bsd/kern/bsd_init.c
+@@ -267,6 +267,9 @@ extern void IOSecureBSDRoot(const char * rootName);
+ extern kern_return_t IOKitBSDInit(void );
+ extern boolean_t IOSetRecoveryBoot(bsd_bootfail_mode_t, uuid_t, boolean_t);
+ extern void kminit(void);
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++extern void vc_boot_header_root(void);         /* video_console.c */
++#endif
+ extern void bsd_bufferinit(void);
+ extern void throttle_init(void);
+ 
+@@ -1160,6 +1163,10 @@ setconf(void)
+ 		strlcpy(rootdevice, "sd0a", sizeof(rootdevice));
+ 		flags = 0;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	/* the Root line of the boot screen's header */
++	vc_boot_header_root();
++#endif
+ 
+ #if CONFIG_NETBOOT
+ 	if (flags & 1) {
 diff --git a/src/Kernel/xnu/config/Private.arm64.exports b/src/Kernel/xnu/config/Private.arm64.exports
 index 5acd4a3..bafe5e1 100644
 --- a/src/Kernel/xnu/config/Private.arm64.exports
@@ -595,7 +620,7 @@ index f51a871..498727f 100644
  	// This is done right away in reset vector for pre-KTRR devices
  	// Set low reset vector now that we are in the KTRR-free zone
 diff --git a/src/Kernel/xnu/osfmk/console/video_console.c b/src/Kernel/xnu/osfmk/console/video_console.c
-index aa4109b..d0da78c 100644
+index aa4109b..f50b262 100644
 --- a/src/Kernel/xnu/osfmk/console/video_console.c
 +++ b/src/Kernel/xnu/osfmk/console/video_console.c
 @@ -102,6 +102,10 @@
@@ -609,7 +634,7 @@ index aa4109b..d0da78c 100644
  #include <sys/kdebug.h>
  
  #include "iso_font.c"
-@@ -210,6 +214,37 @@ static unsigned int gc_par[MAXPARS], gc_numpars, gc_hanging_cursor, gc_attr, gc_
+@@ -210,6 +214,38 @@ static unsigned int gc_par[MAXPARS], gc_numpars, gc_hanging_cursor, gc_attr, gc_
  /* VT100 scroll region */
  static unsigned int gc_scrreg_top, gc_scrreg_bottom;
  
@@ -636,6 +661,7 @@ index aa4109b..d0da78c 100644
 + */
 +extern void vc_boot_header_set(unsigned int line, const char *text);
 +extern void vc_console_size(unsigned short *columns, unsigned short *rows);
++extern void vc_boot_header_root(void);
 +extern char rootdevice[];       /* bsd_init.c */
 +
 +/* Rows at the top of the screen that belong to the boot header, not to the terminal */
@@ -647,7 +673,7 @@ index aa4109b..d0da78c 100644
  enum vt100state_e {
  	ESnormal,               /* Nothing yet                             */
  	ESesc,                  /* Got ESC                                 */
-@@ -461,8 +496,10 @@ gc_enable( boolean_t enable )
+@@ -461,8 +497,10 @@ gc_enable( boolean_t enable )
  		VCPUTC_LOCK_UNLOCK();
  		splx( s );
  
@@ -659,7 +685,7 @@ index aa4109b..d0da78c 100644
  
  		gc_ops.enable(TRUE);
  		gc_enabled           = TRUE;
-@@ -504,8 +541,10 @@ gc_initialize(struct vc_info * info)
+@@ -504,8 +542,10 @@ gc_initialize(struct vc_info * info)
  
  	gc_ops.initialize(info);
  
@@ -671,7 +697,7 @@ index aa4109b..d0da78c 100644
  }
  
  static void
-@@ -651,8 +690,9 @@ gc_putc_esc(unsigned char ch)
+@@ -651,8 +691,9 @@ gc_putc_esc(unsigned char ch)
  		break;
  	case 'c':               /* Reset terminal        */
  		gc_reset_vt100();
@@ -683,7 +709,7 @@ index aa4109b..d0da78c 100644
  		break;
  	case 'D':               /* Line feed		 */
  	case 'E':
-@@ -786,6 +826,8 @@ gc_putc_gotpars(unsigned char ch)
+@@ -786,6 +827,8 @@ gc_putc_gotpars(unsigned char ch)
  		gc_y = gc_par[0] ? gc_par[0] - 1 : 0;
  		if (gc_relative_origin) {
  			gc_y += gc_scrreg_top;
@@ -692,7 +718,7 @@ index aa4109b..d0da78c 100644
  		}
  		gc_hanging_cursor = 0;
  		break;
-@@ -797,7 +839,7 @@ gc_putc_gotpars(unsigned char ch)
+@@ -797,7 +840,7 @@ gc_putc_gotpars(unsigned char ch)
  		}
  		break;
  	case 'J':               /* Clear part of screen	 */
@@ -701,7 +727,7 @@ index aa4109b..d0da78c 100644
  		break;
  	case 'K':               /* Clear part of line	 */
  		gc_clear_line(gc_x, gc_y, gc_par[0]);
-@@ -861,26 +903,30 @@ gc_putc_gotpars(unsigned char ch)
+@@ -861,26 +904,30 @@ gc_putc_gotpars(unsigned char ch)
  		}
  		break;
  	case 'r':               /* Set scroll region	 */
@@ -739,7 +765,7 @@ index aa4109b..d0da78c 100644
  }
  
  static void
-@@ -979,7 +1025,8 @@ static void
+@@ -979,7 +1026,8 @@ static void
  gc_reset_screen(void)
  {
  	gc_reset_vt100();
@@ -749,7 +775,7 @@ index aa4109b..d0da78c 100644
  }
  
  static void
-@@ -1021,7 +1068,7 @@ static void
+@@ -1021,7 +1069,7 @@ static void
  gc_reset_vt100(void)
  {
  	gc_reset_tabs();
@@ -758,7 +784,7 @@ index aa4109b..d0da78c 100644
  	gc_scrreg_bottom = vinfo.v_rows;
  	gc_attr = ATTR_NONE;
  	gc_charset[0] = gc_charset[1] = 0;
-@@ -1252,6 +1299,293 @@ gc_update_color(int color, boolean_t fore)
+@@ -1252,6 +1300,294 @@ gc_update_color(int color, boolean_t fore)
  	gc_ops.update_color(color, fore);
  }
  
@@ -1035,16 +1061,17 @@ index aa4109b..d0da78c 100644
 +	splx(s);
 +}
 +
-+/*
-+ * The size of the terminal: the screen without its margins and the header. The
-+ * first to ask is the console's first open, when the root is already mounted.
-+ */
++/* bsd_init, once it knows the root device */
++void
++vc_boot_header_root(void)
++{
++	vc_boot_header_set(VC_BOOT_HEADER_ROOT, rootdevice);
++}
++
++/* The size of the terminal: the screen without its margins and the header */
 +void
 +vc_console_size(unsigned short *columns, unsigned short *rows)
 +{
-+	if (rootdevice[0] != 0) {
-+		vc_boot_header_set(VC_BOOT_HEADER_ROOT, rootdevice);
-+	}
 +	*columns = (unsigned short)vinfo.v_columns;
 +	*rows = (unsigned short)(vinfo.v_rows - gc_header_rows);
 +}
@@ -1052,7 +1079,7 @@ index aa4109b..d0da78c 100644
  extern void serial_putc(char);
  
  // draws without the uart mirror, for text the uart already printed
-@@ -1329,6 +1663,11 @@ static uint32_t vc_colors[8][4] = {
+@@ -1329,6 +1665,11 @@ static uint32_t vc_colors[8][4] = {
  static uint32_t vc_color_fore = 0;
  static uint32_t vc_color_back = 0;
  
@@ -1064,7 +1091,7 @@ index aa4109b..d0da78c 100644
  /*
   * New Rendering code from Michel Pollet
   */
-@@ -1479,7 +1818,7 @@ vc_paint_char_8(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+@@ -1479,7 +1820,7 @@ vc_paint_char_8(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
  	}
  	where = (uint32_t*)(vinfo.v_baseaddr +
  	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
@@ -1073,7 +1100,7 @@ index aa4109b..d0da78c 100644
  
  	if (!attrs) {
  		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attr? FLY !*/
-@@ -1547,7 +1886,7 @@ vc_paint_char_16(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+@@ -1547,7 +1888,7 @@ vc_paint_char_16(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
  	}
  	where = (uint32_t*)(vinfo.v_baseaddr +
  	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
@@ -1082,7 +1109,7 @@ index aa4109b..d0da78c 100644
  
  	if (!attrs) {
  		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
-@@ -1617,7 +1956,7 @@ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+@@ -1617,7 +1958,7 @@ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
  	}
  	where = (uint32_t*)(vinfo.v_baseaddr +
  	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
@@ -1091,7 +1118,7 @@ index aa4109b..d0da78c 100644
  
  	if (!attrs) {
  		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
-@@ -1769,7 +2108,7 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
+@@ -1769,7 +2110,7 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
  
  	where = (uint32_t*)(vinfo.v_baseaddr +
  	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
@@ -1100,7 +1127,7 @@ index aa4109b..d0da78c 100644
  	for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
  		switch (vinfo.v_depth) {
  		case 8:
-@@ -2863,8 +3202,9 @@ gc_pause( boolean_t pause, boolean_t graphics_now )
+@@ -2863,8 +3204,9 @@ gc_pause( boolean_t pause, boolean_t graphics_now )
  static void
  vc_initialize(__unused struct vc_info * vinfo_p)
  {
@@ -1112,7 +1139,7 @@ index aa4109b..d0da78c 100644
  	vinfo.v_rowscanbytes = ((vinfo.v_depth + 7) / 8) * vinfo.v_width;
  	vc_uiscale = vinfo.v_scale;
  	if (vc_uiscale > kMaxProgressData) {
-@@ -2947,6 +3287,7 @@ vc_panic_takeover(void)
+@@ -2947,6 +3289,7 @@ vc_panic_takeover(void)
  	gc_ops.show_cursor  = vc_reverse_cursor;
  	gc_ops.update_color = vc_update_color;
  	gc_ops.initialize(&vinfo);
@@ -1120,7 +1147,7 @@ index aa4109b..d0da78c 100644
  
  	// the old text buffer has the firmware console's size, leak it rather than free it here
  	gc_buffer_attributes = NULL;
-@@ -2960,6 +3301,11 @@ vc_panic_takeover(void)
+@@ -2960,6 +3303,11 @@ vc_panic_takeover(void)
  	gc_reset_vt100();
  	gc_x = gc_y = 0;
  	gc_ops.clear_screen(0, 0, 0, vinfo.v_rows, 2);

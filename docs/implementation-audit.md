@@ -101,12 +101,12 @@ Tudo nesta seção veio do emulador (`raspi3b` do QEMU) com o DTB de cada placa.
 | Rede: DHCP e ping | passa (LAN7800) | não rodado | passa (LAN9514) |
 | Desktop: login gráfico, mouse, teclado com a rede ativa, servidor de som | passa (LAN7800) | passa (LAN9514) | não rodado |
 
-O teste de desktop do 3B+ foi feito na compilação anterior, igual a esta exceto pelo modo de 50 MHz do cartão e pelo `slto_us`. A CI repete todos os testes da tabela na imagem publicada.
+A CI repete todos os testes da tabela na imagem publicada.
 
 | Tempo no emulador | Drivers sem otimização | Drivers com `-O2` |
 |---|---|---|
 | Do shell até a janela de login | 238 s | 213 a 217 s |
-| Da senha até o desktop | 61 s | 50 s |
+| Da senha até o desktop | 61 s | 50 a 56 s |
 
 O emulador traduz cada instrução, por isso esses tempos não preveem os da placa. A tela preta ficou mais curta, mas não foi eliminada: os itens 2 e 3 da seção 5 continuam abertos.
 
