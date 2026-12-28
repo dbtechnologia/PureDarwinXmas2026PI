@@ -8,13 +8,11 @@
 #include "BCM43430Bluetooth.h"
 #include "BCM2837Mailbox.h"
 #include "BCM2837GPIO.h"
-// netbt's driver interface (compat/netbt/netbt_bridge.h in the iokit repo,
-// vendored to bsd/netbt/xnu/ by tools/vendor_netbt_into_xnu.sh; this file is
-// compiled from iokit/Drivers/BCM2837/ in the xnu tree).
-#include "../../../bsd/netbt/xnu/netbt_bridge.h"
+#include "BCM2837DeviceTree.h"
+#include "BCM2837Firmware.h"
 
-#define super IOService
-OSDefineMetaClassAndStructors(BCM43430Bluetooth, IOService)
+#define super PDUSBBluetooth
+OSDefineMetaClassAndStructors(BCM43430Bluetooth, PDUSBBluetooth)
 
 // Mailbox clock id of the PL011's UARTCLK (Linux raspberrypi-firmware.h
 // RPI_FIRMWARE_UART_CLK_ID = 2).
@@ -31,7 +29,7 @@ static const uint32_t kInitBaud = 115200;
 static const uint32_t kDefaultOperBaud = 921600;
 // LMP subversions of the ROMs this driver patches (Linux v6.6 btbcm.c:505-506,
 // bcm_uart_subver_table): the Pi 3B's BCM43430A1 (CYW43438) and the Pi 3B+'s
-// BCM4345C0 (CYW43455). /usr/sbin/bt picks the patch file by this (identify()).
+// BCM4345C0 (CYW43455). loadPatch() picks the file by this.
 static const uint16_t kSubverBCM43430A1 = 0x2209;
 static const uint16_t kSubverBCM4345C0  = 0x6119;
 
@@ -56,7 +54,8 @@ static inline uint16_t get2(const uint8_t *p) { return (uint16_t)(p[0] | p[1] <<
 IOService *
 BCM43430Bluetooth::probe(IOService *provider, SInt32 *score)
 {
-	IOService *result = super::probe(provider, score);
+	// Past the USB probe of the superclass: the provider is a UART here.
+	IOService *result = IOService::probe(provider, score);
 	if (result == NULL) {
 		return NULL;
 	}
@@ -65,8 +64,14 @@ BCM43430Bluetooth::probe(IOService *provider, SInt32 *score)
 	if (name == NULL || strcmp(name, "bt-uart") != 0) {
 		return NULL;
 	}
-	uint32_t bt = 0;
-	if (!PE_parse_boot_argn("bt", &bt, sizeof(bt)) || bt == 0) {
+	// The PL011 is on every board; the radio behind it only on the 3B and 3B+.
+	// On a Pi 2B v1.2 GPIO30-33 and the expander lines belong to others.
+	if (!BCM2837DeviceTree::hasChild(provider, "bluetooth")) {
+		return NULL;
+	}
+	uint32_t bt = 1;
+	PE_parse_boot_argn("bt", &bt, sizeof(bt));
+	if (bt == 0) {
 		return NULL;
 	}
 	return result;
@@ -78,16 +83,13 @@ BCM43430Bluetooth::init(OSDictionary *properties)
 	if (!super::init(properties)) {
 		return false;
 	}
-	fProvider = NULL;
 	fRegMap = NULL;
 	fRegBase = NULL;
 	fUartClockHz = 0;
 	fBaud = 0;
 	fOperBaud = kDefaultOperBaud;
 	fFlowControl = true;
-	fThread = NULL;
 	fWake = false;
-	fState = kBtStateDown;
 	fLastError[0] = 0;
 	fPatch = NULL;
 	fPatchLen = 0;
@@ -96,18 +98,13 @@ BCM43430Bluetooth::init(OSDictionary *properties)
 	fPktType = fPktHave = fPktNeed = 0;
 	fPktInHeader = false;
 	fRxBytes = fTxBytes = 0;
-	fRxOverruns = fRxErrors = fRingDrops = fResyncs = fEventDrops = 0;
+	fRxOverruns = fRxErrors = fRingDrops = fResyncs = 0;
 	fWantOpcode = 0;
 	fRespReady = false;
 	fResp = NULL;
 	fCmdCredits = 1;
-	fEvqHead = fEvqTail = 0;
-	fReader = NULL;
-	fBridge = NULL;
-	fNetbtEnabled = false;
 	fTxHead = fTxTail = 0;
 	fImsc = 0;
-	fTxDrops = 0;
 	bzero(fBdaddr, sizeof(fBdaddr));
 	fHciVersion = fLmpVersion = 0;
 	fHciRevision = fLmpSubversion = 0;
@@ -115,12 +112,10 @@ BCM43430Bluetooth::init(OSDictionary *properties)
 
 	fEventLock = IOLockAlloc();
 	fCmdLock = IOLockAlloc();
-	fOpLock = IOLockAlloc();
 	fRing = (uint8_t *)IOMalloc(kRingSize);
-	fEvq = (bt_packet *)IOMalloc(sizeof(bt_packet) * kEvqSlots);
 	fTxRing = (uint8_t *)IOMalloc(kTxRingSize);
 	fTxLock = IOSimpleLockAlloc();
-	return fEventLock && fCmdLock && fOpLock && fRing && fEvq && fTxRing && fTxLock;
+	return fEventLock && fCmdLock && fRing && fTxRing && fTxLock;
 }
 
 void
@@ -129,10 +124,8 @@ BCM43430Bluetooth::free(void)
 	if (fRegMap) fRegMap->release();
 	if (fEventLock) IOLockFree(fEventLock);
 	if (fCmdLock) IOLockFree(fCmdLock);
-	if (fOpLock) IOLockFree(fOpLock);
 	if (fRing) IOFree(fRing, kRingSize);
-	if (fEvq) IOFree(fEvq, sizeof(bt_packet) * kEvqSlots);
-	if (fPatch) IOFree(fPatch, kBtPatchMax);
+	if (fPatch) IOFreeData(fPatch, fPatchLen);
 	if (fTxRing) IOFree(fTxRing, kTxRingSize);
 	if (fTxLock) IOSimpleLockFree(fTxLock);
 	super::free();
@@ -141,10 +134,11 @@ BCM43430Bluetooth::free(void)
 bool
 BCM43430Bluetooth::start(IOService *provider)
 {
-	if (!super::start(provider)) {
+	// Past the superclass's own start(), which opens USB pipes; setupHost()
+	// is the part of it that serves the user client.
+	if (!IOService::start(provider) || !setupHost()) {
 		return false;
 	}
-	fProvider = provider;
 	fRegMap = provider->mapDeviceMemoryWithIndex(0);
 	if (fRegMap == NULL) {
 		IOLog("BCM43430Bluetooth: cannot map the PL011\n");
@@ -168,7 +162,7 @@ BCM43430Bluetooth::start(IOService *provider)
 		fOperBaud = baud;
 	}
 
-	// Quiet until up(): UART off, no interrupts.
+	// Quiet until the bring-up: UART off, no interrupts.
 	writeReg(kRegCR, 0);
 	writeReg(kRegIMSC, 0);
 	writeReg(kRegICR, 0x7ff);
@@ -183,17 +177,21 @@ BCM43430Bluetooth::start(IOService *provider)
 		return false;
 	}
 
-	if (kernel_thread_start(&BCM43430Bluetooth::threadEntry, this, &fThread) != KERN_SUCCESS) {
+	thread_t t;
+	if (kernel_thread_start(&BCM43430Bluetooth::threadEntry, this, &t) != KERN_SUCCESS) {
 		IOLog("BCM43430Bluetooth: could not start the worker thread\n");
 		provider->disableInterrupt(0);
 		provider->unregisterInterrupt(0);
 		return false;
 	}
-	thread_deallocate(fThread);
-
-	setProperty("IOUserClientClass", "BCM43430BluetoothUserClient");
-	registerService();
-	IOLog("BCM43430Bluetooth: started (UART clock %u Hz, operating speed %u)\n", fUartClockHz, fOperBaud);
+	thread_deallocate(t);
+	// registerService() waits for bringUpEntry(): pdbluetoothd opens the
+	// controller as soon as it sees the service, and it must be patched by then.
+	if (kernel_thread_start(&BCM43430Bluetooth::bringUpEntry, this, &t) != KERN_SUCCESS) {
+		setError("could not start the bring-up thread");
+		return true;            // the worker holds this object
+	}
+	thread_deallocate(t);
 	return true;
 }
 
@@ -429,16 +427,13 @@ BCM43430Bluetooth::deframe(void)
 void
 BCM43430Bluetooth::dispatchPacket(uint32_t type, const uint8_t *p, uint32_t len)
 {
-	if (fNetbtEnabled && fBridge != NULL) {
-		// netbt owns the controller: hand it the packet in H4 framing.
-		uint8_t h4[1 + kBtPacketMax];
-		if (len <= sizeof(h4) - 1) {
-			h4[0] = (uint8_t)type;
-			memcpy(h4 + 1, p, len);
-			if (netbt_bridge_input(fBridge, h4, len + 1) != 0) {
-				fEventDrops++;
-			}
+	if (fOnline) {
+		// The host stack owns the controller: whole packets into its queue.
+		IOLockLock(fLock);
+		if (fOnline) {
+			feed(type == kBtH4Event ? &fEvtStream : &fAclStream, p, len, true);
 		}
+		IOLockUnlock(fLock);
 		return;
 	}
 	IOLockLock(fEventLock);
@@ -466,19 +461,6 @@ BCM43430Bluetooth::dispatchPacket(uint32_t type, const uint8_t *p, uint32_t len)
 			}
 		}
 	}
-	if (fReader != NULL) {
-		if (fEvqHead - fEvqTail >= kEvqSlots) {
-			fEventDrops++;
-		} else {
-			bt_packet *e = &fEvq[fEvqHead % kEvqSlots];
-			e->type = (uint8_t)type;
-			e->reserved = 0;
-			e->len = (uint16_t)len;
-			memcpy(e->data, p, len);
-			fEvqHead++;
-			IOLockWakeup(fEventLock, &fEvqHead, false);
-		}
-	}
 	IOLockUnlock(fEventLock);
 }
 
@@ -491,9 +473,9 @@ BCM43430Bluetooth::sendCommand(uint16_t opcode, const void *params, uint8_t plen
 	IOLockLock(fCmdLock);
 	IOLockLock(fEventLock);
 	// Num_HCI_Command_Packets = 0 means wait for a credit (normally a NOP
-	// Command Complete). Give it a second, then try anyway.
+	// Command Complete). Give it 5 s, then try anyway.
 	uint64_t deadline;
-	clock_interval_to_deadline(1000, kMillisecondScale, &deadline);
+	clock_interval_to_deadline(5000, kMillisecondScale, &deadline);
 	while (fCmdCredits <= 0) {
 		if (IOLockSleepDeadline(fEventLock, &fRespReady, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) {
 			break;
@@ -610,8 +592,7 @@ BCM43430Bluetooth::downloadPatch(void)
 IOReturn
 BCM43430Bluetooth::powerUpAndIdentify(bt_packet *resp, uint16_t *subver)
 {
-	// The part of bringUp() before the patch, shared with identify():
-	// pins, UART at the power-on speed, BT_ON cycle, HCI_Reset, and
+	// The part of bringUp() before the patch: pins, UART at the power-on speed, BT_ON cycle, HCI_Reset, and
 	// Read_Local_Version (btbcm_initialize(), btbcm.c:589-634). On failure
 	// the controller is left powered; callers turn it off.
 	IOReturn r;
@@ -670,35 +651,19 @@ BCM43430Bluetooth::powerOff(void)
 	BCM2837Mailbox::setExpGPIO(kExpGpioBtOn, false);
 }
 
-IOReturn
-BCM43430Bluetooth::identify(void)
+bool
+BCM43430Bluetooth::loadPatch(uint16_t subver)
 {
-	// Read the ROM's LMP subversion without patching, so /usr/sbin/bt can
-	// choose the .hcd for the chip on this board (status lmp_subversion).
-	// Leaves the controller off; up() power-cycles it anyway.
-	if (fNetbtEnabled) {
-		return kIOReturnBusy;
+	const char *name = subver == kSubverBCM4345C0 ? "BCM4345C0.hcd" : "BCM43430A1.hcd";
+	if (fPatch != NULL) {
+		return true;            // from the first attempt; the chip has not changed
 	}
-	if (fState == kBtStateUp) {
-		return kIOReturnSuccess;     // already patched; status has the version
+	int error = BCM2837Firmware::load(name, kBtPatchMax, &fPatch, &fPatchLen);
+	if (error != 0) {
+		setError("cannot read /Library/Firmware/brcm/%s (error %d)", name, error);
+		return false;
 	}
-	bt_packet *resp = (bt_packet *)IOMalloc(sizeof(bt_packet));
-	if (resp == NULL) {
-		return kIOReturnNoMemory;
-	}
-	fState = kBtStateLoading;
-	fLastError[0] = 0;
-	uint16_t subver = 0;
-	IOReturn r = powerUpAndIdentify(resp, &subver);
-	powerOff();
-	fState = kBtStateDown;
-	if (r == kIOReturnSuccess) {
-		IOLog("BCM43430Bluetooth: controller LMP subversion %#x (%s)\n", subver,
-		    subver == kSubverBCM43430A1 ? "BCM43430A1" :
-		    subver == kSubverBCM4345C0 ? "BCM4345C0" : "unknown");
-	}
-	IOFree(resp, sizeof(bt_packet));
-	return r;
+	return true;
 }
 
 IOReturn
@@ -733,6 +698,10 @@ BCM43430Bluetooth::bringUp(void)
 		IOLog("BCM43430Bluetooth: RTS/CTS flow control on (GPIO30/31)\n");
 	}
 
+	if (!loadPatch(subver)) {
+		r = kIOReturnNotFound;
+		goto out;
+	}
 	if ((r = downloadPatch()) != kIOReturnSuccess) {
 		goto out;
 	}
@@ -766,7 +735,7 @@ BCM43430Bluetooth::bringUp(void)
 	// Smoke check at the new speed. Linux adds no delay after the switch
 	// (hci_bcm.c:624-626); the one retry is a project choice, in case the
 	// first command went out while the controller was still switching.
-	r = cmdStatusByte(kOpReadLocalVersion, NULL, 0, resp, 500);
+	r = cmdStatusByte(kOpReadLocalVersion, NULL, 0, resp, 2000);
 	if (r != kIOReturnSuccess) {
 		IOSleep(20);
 		flushRx();
@@ -859,95 +828,34 @@ out:
 	return r;
 }
 
-// ------------------------------------------------------- user client side
-
-IOReturn
-BCM43430Bluetooth::uploadBegin(void)
+void
+BCM43430Bluetooth::bringUpEntry(void *arg, wait_result_t)
 {
-	if (fState == kBtStateLoading) {
-		return kIOReturnBusy;
-	}
-	if (fPatch == NULL) {
-		fPatch = (uint8_t *)IOMalloc(kBtPatchMax);
-		if (fPatch == NULL) {
-			return kIOReturnNoMemory;
-		}
-	}
-	fPatchLen = 0;
-	fLastError[0] = 0;
-	return kIOReturnSuccess;
-}
-
-IOReturn
-BCM43430Bluetooth::uploadChunk(uint32_t offset, const void *data, uint32_t len)
-{
-	if (fPatch == NULL || offset > kBtPatchMax || len > kBtPatchMax - offset) {
-		return kIOReturnBadArgument;
-	}
-	memcpy(fPatch + offset, data, len);
-	if (offset + len > fPatchLen) {
-		fPatchLen = offset + len;
-	}
-	return kIOReturnSuccess;
-}
-
-IOReturn
-BCM43430Bluetooth::up(void)
-{
-	if (fPatch == NULL || fPatchLen == 0) {
-		return kIOReturnBadArgument;
-	}
-	if (fNetbtEnabled) {
-		// netbt is using the controller (btconfig bcmbt0 down first).
-		return kIOReturnBusy;
-	}
-	fState = kBtStateLoading;
-	fLastError[0] = 0;
-	IOReturn r = bringUp();
-	fState = r == kIOReturnSuccess ? kBtStateUp : kBtStateFailed;
-	if (r == kIOReturnSuccess && fBridge == NULL) {
-		static const struct netbt_bridge_ops ops = {
-			&BCM43430Bluetooth::bridgeEnable,
-			&BCM43430Bluetooth::bridgeDisable,
-			&BCM43430Bluetooth::bridgeTransmit,
-		};
-		fBridge = netbt_bridge_attach("bcmbt0", &ops, this);
-		if (fBridge == NULL) {
-			IOLog("BCM43430Bluetooth: could not attach to netbt\n");
-		}
-	}
-	return r;
-}
-
-// ------------------------------------------------------------------ netbt
-
-int
-BCM43430Bluetooth::bridgeEnable(void *ctx)
-{
-	BCM43430Bluetooth *self = (BCM43430Bluetooth *)ctx;
-	if (self->fState != kBtStateUp) {
-		return ENXIO;           // run `bt up` (patch and speed) first
-	}
-	IOInterruptState is = IOSimpleLockLockDisableInterrupt(self->fTxLock);
-	self->fTxHead = self->fTxTail = 0;
-	IOSimpleLockUnlockEnableInterrupt(self->fTxLock, is);
-	self->fNetbtEnabled = true;
-	IOLog("BCM43430Bluetooth: netbt enabled bcmbt0\n");
-	return 0;
+	((BCM43430Bluetooth *)arg)->bringUpMain();
 }
 
 void
-BCM43430Bluetooth::bridgeDisable(void *ctx)
+BCM43430Bluetooth::bringUpMain(void)
 {
-	BCM43430Bluetooth *self = (BCM43430Bluetooth *)ctx;
-	self->fNetbtEnabled = false;
-	IOInterruptState is = IOSimpleLockLockDisableInterrupt(self->fTxLock);
-	self->fTxHead = self->fTxTail = 0;
-	self->fImsc &= ~kIntTX;
-	self->writeReg(kRegIMSC, self->fImsc);
-	IOSimpleLockUnlockEnableInterrupt(self->fTxLock, is);
-	IOLog("BCM43430Bluetooth: netbt disabled bcmbt0\n");
+	if (!BCM2837Firmware::waitForRoot()) {
+		setError("no root file system to read the patch from");
+		return;
+	}
+	IOReturn r = kIOReturnError;
+	for (int attempt = 0; attempt < 2 && r != kIOReturnSuccess; attempt++) {
+		r = bringUp();
+	}
+	if (r != kIOReturnSuccess) {
+		IOLog("BCM43430Bluetooth: the radio stays off\n");
+		return;
+	}
+	IOLockLock(fLock);
+	fOnline = true;
+	IOLockUnlock(fLock);
+	registerService();
 }
+
+// ------------------------------------------------- what the host stack sends
 
 // Fill the TX FIFO from fTxRing; mask the TX interrupt once the ring is
 // empty, unmask it while bytes remain. Called with fTxLock held
@@ -967,125 +875,50 @@ BCM43430Bluetooth::txFillLocked(void)
 	}
 }
 
-// netbt output (bt_lock held, thread context): queue and start sending.
-int
-BCM43430Bluetooth::bridgeTransmit(void *ctx, const uint8_t *pkt, size_t len)
-{
-	BCM43430Bluetooth *self = (BCM43430Bluetooth *)ctx;
-	if (!self->fNetbtEnabled || len == 0) {
-		return EIO;
-	}
-	IOInterruptState is = IOSimpleLockLockDisableInterrupt(self->fTxLock);
-	if (kTxRingSize - (self->fTxHead - self->fTxTail) < len) {
-		IOSimpleLockUnlockEnableInterrupt(self->fTxLock, is);
-		self->fTxDrops++;
-		return ENOBUFS;
-	}
-	for (size_t i = 0; i < len; i++) {
-		self->fTxRing[(self->fTxHead + i) % kTxRingSize] = pkt[i];
-	}
-	self->fTxHead += (uint32_t)len;
-	self->txFillLocked();
-	IOSimpleLockUnlockEnableInterrupt(self->fTxLock, is);
-	return 0;
-}
-
+// PDUSBBluetooth's send() puts a command on the control pipe and ACL data on
+// a bulk one; H4 puts both on the wire behind their indicator.
 IOReturn
-BCM43430Bluetooth::userCommand(const bt_command *cmd, bt_packet *out)
+BCM43430Bluetooth::send(UInt8 type, const UInt8 *b, UInt32 n)
 {
-	if (fState != kBtStateUp) {
-		return kIOReturnNotReady;
+	bool whole = (type == PDBT_H4_CMD && n >= 3 && n == 3 + (UInt32)b[2]) ||
+	    (type == PDBT_H4_ACL && n >= 4 && n == 4 + (UInt32)get2(b + 2));
+	if (!whole || n >= PDBT_MAX_PACKET) {
+		return kIOReturnBadArgument;
 	}
-	if (fNetbtEnabled) {
-		return kIOReturnBusy;   // netbt owns the controller; use its HCI socket
-	}
-	switch (cmd->opcode) {
-	case kOpReset:
-	case kOpBcmUpdateBaud:      // would move the controller's speed but not ours
-	case kOpBcmUartClock:
-	case kOpBcmDownloadMinidrv:
-	case kOpBcmWriteRam:
-	case kOpBcmLaunchRam:
-		return kIOReturnNotPermitted;
-	}
-	return sendCommand(cmd->opcode, cmd->params, cmd->plen, out);
-}
-
-bool
-BCM43430Bluetooth::claimReader(void *owner)
-{
-	IOLockLock(fEventLock);
-	bool ok = fReader == NULL || fReader == owner;
-	if (ok && fReader == NULL) {
-		fReader = owner;
-		fEvqHead = fEvqTail = 0;
-	}
-	IOLockUnlock(fEventLock);
-	return ok;
-}
-
-void
-BCM43430Bluetooth::releaseReader(void *owner)
-{
-	IOLockLock(fEventLock);
-	if (fReader == owner) {
-		fReader = NULL;
-		fEvqHead = fEvqTail = 0;
-		IOLockWakeup(fEventLock, &fEvqHead, false);
-	}
-	IOLockUnlock(fEventLock);
-}
-
-IOReturn
-BCM43430Bluetooth::readEvent(uint32_t timeoutMs, bt_packet *out)
-{
-	if (fState != kBtStateUp) {
-		return kIOReturnNotReady;
-	}
-	if (fNetbtEnabled) {
-		return kIOReturnBusy;
-	}
-	IOLockLock(fEventLock);
-	uint64_t deadline;
-	clock_interval_to_deadline(timeoutMs, kMillisecondScale, &deadline);
-	IOReturn r = kIOReturnSuccess;
-	while (fEvqHead == fEvqTail) {
-		int w = IOLockSleepDeadline(fEventLock, &fEvqHead, deadline, THREAD_ABORTSAFE);
-		if (w == THREAD_TIMED_OUT) {
-			r = kIOReturnTimeout;
+	IOLockLock(fWriteLock);
+	IOReturn r = kIOReturnTimeout;
+	// The ring holds four of the largest packets; at 921600 baud one leaves
+	// in 45 ms, so waiting longer than a second means CTS stays off.
+	for (int wait = 0; wait < 200; wait++) {
+		IOInterruptState is = IOSimpleLockLockDisableInterrupt(fTxLock);
+		bool room = kTxRingSize - (fTxHead - fTxTail) >= n + 1;
+		if (room) {
+			fTxRing[fTxHead % kTxRingSize] = type;
+			for (UInt32 i = 0; i < n; i++) {
+				fTxRing[(fTxHead + 1 + i) % kTxRingSize] = b[i];
+			}
+			fTxHead += n + 1;
+			txFillLocked();
+		}
+		IOSimpleLockUnlockEnableInterrupt(fTxLock, is);
+		if (room) {
+			r = kIOReturnSuccess;
 			break;
 		}
-		if (w == THREAD_INTERRUPTED) {
-			r = kIOReturnAborted;
-			break;
-		}
+		IOSleep(5);
 	}
-	if (r == kIOReturnSuccess) {
-		*out = fEvq[fEvqTail % kEvqSlots];
-		fEvqTail++;
-	}
-	IOLockUnlock(fEventLock);
+	IOLockUnlock(fWriteLock);
 	return r;
 }
 
 void
-BCM43430Bluetooth::getStatus(bt_status *out)
+BCM43430Bluetooth::info(struct pdbt_info *in)
 {
-	bzero(out, sizeof(*out));
-	out->state = fState;
-	out->baud = fBaud;
-	memcpy(out->bdaddr, fBdaddr, 6);
-	out->hci_version = fHciVersion;
-	out->hci_revision = fHciRevision;
-	out->lmp_version = fLmpVersion;
-	out->lmp_subversion = fLmpSubversion;
-	strlcpy(out->name, fName, sizeof(out->name));
-	out->rx_bytes = fRxBytes;
-	out->tx_bytes = fTxBytes;
-	out->rx_overruns = fRxOverruns;
-	out->rx_errors = fRxErrors;
-	out->rx_ring_drops = fRingDrops;
-	out->rx_resyncs = fResyncs;
-	out->event_drops = fEventDrops;
-	strlcpy(out->lasterror, fLastError, sizeof(out->lasterror));
+	bzero(in, sizeof(*in));
+	in->vendor = 0x0a5c;            // Broadcom, as its USB controllers report
+	in->product = fLmpSubversion;
+	in->release = fHciRevision;
+	in->acl_out_max = PDBT_MAX_PACKET - 1;
+	in->evt_max = kEvtCap;
+	in->dropped = fDropped;
 }

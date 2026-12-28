@@ -20,11 +20,12 @@
  * tiers), because devices plugged into the Pi's USB ports can themselves be
  * hubs - an Apple wired keyboard is one. Per-device re-enumeration exists
  * (reenumerateDevice(), DAR-373) and so does whole-controller recovery
- * (DAR-352). Hot-plug does not (DAR-353): the bus is walked at boot and on
- * recovery only.
+ * (DAR-352). After boot hotplugMain() keeps reading the hub ports, and removes
+ * or enumerates what changed.
  */
 
 #include "BCM2837DWC2.h"
+#include "BCM2837USBController.h"
 
 // Enough for a full configuration descriptor with several interfaces and
 // endpoints; the LAN9514's is far smaller.
@@ -58,7 +59,8 @@ DWC2USBDevice *
 BCM2837DWC2::slotForAddress(uint8_t address, bool includeDetached)
 {
 	for (uint32_t i = 0; i < fNumDevices; i++) {
-		if (fDevices[i].address == address && (includeDetached || fDevices[i].inUse)) {
+		if (fDevices[i].address == address && (fDevices[i].inUse ||
+		    (includeDetached && fDevices[i].slotState == kUSBSlotNormal))) {
 			return &fDevices[i];
 		}
 	}
@@ -191,6 +193,7 @@ BCM2837DWC2::reenumerateDevice(uint8_t address, bool extraResetDelay,
 		DWC2USBDevice *out = NULL;
 		if (enumerateDevice(speed, parentHubAddr, parentPort, splitHubAddr, splitHubPort,
 		    &out, dev)) {
+			out->published = true;  // by the caller
 			*devOut = out;
 			ret = kIOReturnSuccess;
 		} else {
@@ -409,6 +412,9 @@ BCM2837DWC2::enumerateDevice(uint8_t speed, uint8_t parentHubAddr, uint8_t paren
                              uint8_t splitHubAddr, uint8_t splitHubPort,
                              DWC2USBDevice **outDev, DWC2USBDevice *reuse)
 {
+	if (reuse == NULL) {
+		reuse = reusableSlot();
+	}
 	if (reuse == NULL && fNumDevices >= kDWC2MaxDevices) {
 		IOLog("BCM2837DWC2: device table full\n");
 		return false;
@@ -520,7 +526,9 @@ BCM2837DWC2::enumerateDevice(uint8_t speed, uint8_t parentHubAddr, uint8_t paren
 	// Filled in completely before it is marked in use (at the end), so a
 	// reader never sees a half-written entry as a device.
 	DWC2USBDevice *dev = (reuse != NULL) ? reuse : &fDevices[fNumDevices];
+	const uint8_t slotState = (reuse != NULL) ? reuse->slotState : (uint8_t)kUSBSlotNormal;
 	bzero(dev, sizeof(*dev));
+	dev->slotState = slotState;     // still reusable if this fails
 	dev->address = newAddress;
 	dev->speed = speed;
 	dev->maxPacket0 = maxPacket0;
@@ -586,6 +594,7 @@ BCM2837DWC2::enumerateDevice(uint8_t speed, uint8_t parentHubAddr, uint8_t paren
 	    dev->bulkInEp, dev->bulkInMax, dev->bulkOutEp, dev->bulkOutMax,
 	    dev->intrInEp, dev->intrInMax);
 
+	dev->slotState = kUSBSlotNormal;
 	dev->inUse = true;
 	if (reuse == NULL) {
 		fNumDevices++;
@@ -719,7 +728,7 @@ BCM2837DWC2::resetHubPort(DWC2USBDevice *hub, uint8_t port, uint8_t *speedOut,
 	// The hub drives reset itself and reports completion via
 	// C_PORT_RESET; poll rather than assuming a fixed duration.
 	bool resetDone = false;
-	for (int i = 0; i < 20; i++) {
+	for (int i = 0; i < 100; i++) {
 		IOSleep(10);
 		if (!hubGetPortStatus(hub, port, &status, &change)) {
 			break;
@@ -809,11 +818,11 @@ BCM2837DWC2::resetHubPort(DWC2USBDevice *hub, uint8_t port, uint8_t *speedOut,
 }
 
 bool
-BCM2837DWC2::lan7800Enumerated(void) const
+BCM2837DWC2::boardEthernetEnumerated(void) const
 {
 	for (uint32_t i = 0; i < fNumDevices; i++) {
 		if (fDevices[i].inUse && fDevices[i].idVendor == 0x0424 &&
-		    fDevices[i].idProduct == 0x7800) {
+		    (fDevices[i].idProduct == 0x7800 || fDevices[i].idProduct == 0xec00)) {
 			return true;
 		}
 	}
@@ -846,6 +855,7 @@ BCM2837DWC2::hubEnumeratePorts(DWC2USBDevice *hub, uint32_t tier)
 		IOLog("BCM2837DWC2: implausible hub port count %u\n", numPorts);
 		return false;
 	}
+	hub->hubPorts = numPorts;
 
 	for (uint8_t port = 1; port <= numPorts; port++) {
 		if (!hubSetPortFeature(hub, port, kHubFeatPortPower)) {
@@ -859,13 +869,14 @@ BCM2837DWC2::hubEnumeratePorts(DWC2USBDevice *hub, uint32_t tier)
 	 * Power-good does not mean connected: a device may pull up its data line
 	 * long after bPwrOn2PwrGood. A real Pi 3B+ (2026-12-28) showed no device on
 	 * any port of the LAN7515's inner hub at 100 ms, although its LAN7800 is
-	 * soldered there. Linux catches this with the hub's status-change endpoint;
-	 * nothing here watches the ports after boot, so poll them for a while.
-	 * The LAN7515's inner hub gets longer, and stops once the LAN7800 is found.
+	 * soldered there. Drivers and the boot header want that chip from the start,
+	 * so a hub of the board's own is read until its Ethernet function shows up,
+	 * and no longer. Any other hub is read once: hotplugMain() picks up what
+	 * comes later, so nobody waits for an empty port.
 	 */
-	const bool boardHub = hub->idVendor == 0x0424 && hub->idProduct == 0x2514 &&
-	    hub->parentHubAddr != 0;
-	const uint32_t windowMS = boardHub ? 5000 : 1000;
+	const bool boardHub = hub->idVendor == 0x0424 &&
+	    (hub->idProduct == 0x2514 || hub->idProduct == 0x9514);
+	const uint32_t windowMS = boardHub ? 10000 : 0;
 	uint64_t windowEnd;
 	clock_interval_to_deadline(windowMS, kMillisecondScale, &windowEnd);
 	uint32_t pending = ((1U << numPorts) - 1) << 1; // bit n = port n
@@ -873,13 +884,13 @@ BCM2837DWC2::hubEnumeratePorts(DWC2USBDevice *hub, uint32_t tier)
 	for (uint8_t port = 1; pending != 0; port++) {
 		if (port > numPorts) {
 			// One full pass done.
-			if (boardHub && lan7800Enumerated()) {
+			if (boardHub && boardEthernetEnumerated()) {
 				break;
 			}
 			if (mach_absolute_time() > windowEnd) {
 				break;
 			}
-			IOSleep(50);
+			IOSleep(10);
 			port = 1;
 		}
 		if (!(pending & (1U << port))) {
@@ -909,7 +920,7 @@ BCM2837DWC2::hubEnumeratePorts(DWC2USBDevice *hub, uint32_t tier)
 		uint8_t splitHubAddr = 0, splitHubPort = 0;
 		// Checked before the reset: a reset device answers at address 0,
 		// and one that then cannot be given an address is left there.
-		if (fNumDevices >= kDWC2MaxDevices) {
+		if (fNumDevices >= kDWC2MaxDevices && reusableSlot() == NULL) {
 			IOLog("BCM2837DWC2: device table full (%u) - not resetting hub %u "
 			      "port %u\n", (uint32_t)kDWC2MaxDevices, hub->address, port);
 			continue;
@@ -992,17 +1003,189 @@ BCM2837DWC2::hubEnumeratePorts(DWC2USBDevice *hub, uint32_t tier)
 		}
 	}
 
-	if (boardHub && !lan7800Enumerated()) {
+	if (boardHub && !boardEthernetEnumerated()) {
 		for (uint8_t port = 1; port <= numPorts; port++) {
 			uint16_t status = 0, change = 0;
 			bool ok = hubGetPortStatus(hub, port, &status, &change);
-			IOLog("BCM2837DWC2: no LAN7800 after %u ms: hub %u port %u %s "
+			IOLog("BCM2837DWC2: no Ethernet chip after %u ms: hub %u port %u %s "
 			      "status %#x change %#x\n", windowMS, hub->address, port,
 			    ok ? "read ok" : "READ FAILED", status, change);
 		}
 	}
 
 	return true;
+}
+
+#pragma mark - Hot plug
+
+// Linux and AppleUSBHub wait on the hub's status-change endpoint. Reading the
+// ports instead costs a few control transfers per second and never leaves an
+// idle interrupt transfer to halt on channel 0.
+#define kHotplugPeriodMS 250
+
+DWC2USBDevice *
+BCM2837DWC2::reusableSlot(void)
+{
+	for (uint32_t i = 0; i < fNumDevices; i++) {
+		if (!fDevices[i].inUse && fDevices[i].slotState == kUSBSlotReusable) {
+			return &fDevices[i];
+		}
+	}
+	return NULL;
+}
+
+DWC2USBDevice *
+BCM2837DWC2::childAtPort(uint8_t hubAddr, uint8_t port)
+{
+	for (uint32_t i = 0; i < fNumDevices; i++) {
+		if (fDevices[i].inUse && fDevices[i].parentHubAddr == hubAddr &&
+		    fDevices[i].parentPort == port) {
+			return &fDevices[i];
+		}
+	}
+	return NULL;
+}
+
+// The device and, for a hub, everything below it.
+void
+BCM2837DWC2::markUnplugged(DWC2USBDevice *dev)
+{
+	dev->inUse = false;
+	dev->slotState = kUSBSlotLeaving;
+	for (uint8_t port = 1; port <= dev->hubPorts; port++) {
+		DWC2USBDevice *child = childAtPort(dev->address, port);
+		if (child != NULL) {
+			markUnplugged(child);
+		}
+	}
+}
+
+void
+BCM2837DWC2::hotplugAttach(DWC2USBDevice *hub, uint8_t port)
+{
+	if (fNumDevices >= kDWC2MaxDevices && reusableSlot() == NULL) {
+		IOLog("BCM2837DWC2: device table full, hub %u port %u ignored\n",
+		    hub->address, port);
+		return;
+	}
+
+	uint32_t tier = 1;
+	for (const DWC2USBDevice *up = hub; up != NULL && up->parentHubAddr != 0;
+	    up = deviceByAddress(up->parentHubAddr)) {
+		tier++;
+	}
+
+	// Three attempts, as reenumerateDevice().
+	for (int attempt = 0; attempt < 3; attempt++) {
+		uint8_t speed = kUSBSpeedFull, splitHubAddr = 0, splitHubPort = 0;
+		DWC2USBDevice *child = NULL;
+		if (!resetHubPort(hub, port, &speed, &splitHubAddr, &splitHubPort)) {
+			continue;
+		}
+		if (enumerateDevice(speed, hub->address, port, splitHubAddr,
+		    splitHubPort, &child, NULL)) {
+			if (child->deviceClass == 9 && tier < 5) {
+				hubEnumeratePorts(child, tier + 1);
+			}
+			return;
+		}
+	}
+	IOLog("BCM2837DWC2: hub %u port %u: the new device could not be enumerated\n",
+	    hub->address, port);
+	// Leave nothing answering at address 0 (AppleUSBHubPort.cpp:880-889).
+	hubClearPortFeature(hub, port, kHubFeatPortEnable);
+}
+
+// Under fEnumLock. True if something was unplugged. What replaces it is found
+// by the next pass: its change bit is left set until then.
+bool
+BCM2837DWC2::hotplugScanHub(DWC2USBDevice *hub)
+{
+	bool removed = false;
+	for (uint8_t port = 1; port <= hub->hubPorts && !fStopping; port++) {
+		uint16_t status = 0, change = 0;
+		if (fChannelWedged || !hubGetPortStatus(hub, port, &status, &change)) {
+			break;                  // the hub itself is gone, or recovery is due
+		}
+		const bool connected = (status & kPortStatusConnection) != 0;
+		// A port the hub switched off (electrical fault) needs a new reset.
+		const bool dropped = (change & kPortChangeEnable) &&
+		    !(status & kPortStatusEnable);
+		const bool changed = (change & kPortChangeConnection) || dropped;
+		DWC2USBDevice *child = childAtPort(hub->address, port);
+
+		if (child != NULL && (!connected || changed)) {
+			IOLog("BCM2837DWC2: hub %u port %u: device %u gone (status %#x change %#x)\n",
+			    hub->address, port, child->address, status, change);
+			markUnplugged(child);
+			removed = true;
+			if (connected) {
+				continue;
+			}
+		}
+		if (change & kPortChangeConnection) {
+			hubClearPortFeature(hub, port, kHubFeatCPortConnection);
+		}
+		if (change & kPortChangeEnable) {
+			hubClearPortFeature(hub, port, kHubFeatCPortEnable);
+		}
+		if (connected && changed) {
+			IOLog("BCM2837DWC2: hub %u port %u: new device\n", hub->address, port);
+			hotplugAttach(hub, port);
+		}
+	}
+	return removed;
+}
+
+void
+BCM2837DWC2::hotplugPass(void)
+{
+	uint8_t gone[kDWC2MaxDevices];
+	uint32_t goneCount = 0;
+	bool removed = false;
+
+	IOLockLock(fTopologyLock);
+	for (uint32_t i = 0; i < fNumDevices; i++) {
+		if (fDevices[i].slotState == kUSBSlotLeaving &&
+		    fUSBController->AddressReleased(fDevices[i].address)) {
+			fDevices[i].slotState = kUSBSlotReusable;
+		}
+	}
+
+	IOLockLock(fEnumLock);
+	for (uint32_t i = 0; i < fNumDevices; i++) {
+		if (fDevices[i].inUse && fDevices[i].hubPorts != 0) {
+			removed |= hotplugScanHub(&fDevices[i]);
+		}
+	}
+	for (uint32_t i = 0; removed && i < fNumDevices; i++) {
+		if (fDevices[i].slotState == kUSBSlotLeaving) {
+			gone[goneCount++] = fDevices[i].address;
+		}
+	}
+	IOLockUnlock(fEnumLock);
+
+	// Without fEnumLock: drivers send requests while they start and stop.
+	for (uint32_t i = 0; i < goneCount; i++) {
+		fUSBController->DeviceUnplugged(gone[i]);
+	}
+	publishEnumeratedDevices();
+	IOLockUnlock(fTopologyLock);
+}
+
+void
+BCM2837DWC2::hotplugMain(void *owner, wait_result_t)
+{
+	BCM2837DWC2 *me = (BCM2837DWC2 *)owner;
+	while (!me->fStopping) {
+		IOSleep(kHotplugPeriodMS);
+		if (!me->fStopping && !me->fRecovering && !me->fChannelWedged) {
+			me->hotplugPass();
+		}
+	}
+	me->fHotplugRunning = false;
+	me->release();
+	thread_terminate(current_thread());
 }
 
 #pragma mark - Bus walk

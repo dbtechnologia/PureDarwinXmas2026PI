@@ -1,3 +1,10 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="README.md"><img src="assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+</p>
+<p align="center"><a href="README.md">Início</a> · <a href="docs/catalog.md">Catálogo</a> · <a href="docs/implementation-audit.md">Auditoria</a> · <a href="docs/device-support.md">Placas</a> · <a href="docs/qemu-boot-evidence.md">Testes</a> · <b>Arquitetura</b> · <a href="docs/backlog.md">Pendências</a></p>
+<!-- /cabecalho -->
+
 # PureDarwin 2026 — Raspberry Pi BCM2837
 
 ## Alvo de hardware
@@ -42,7 +49,9 @@ A estratégia de drivers deve seguir `docs/bsd-reuse-matrix.md`:
 - FreeBSD/Linux drivers que tenham wrapper compatível entram via fbsdkpi (Ethernet/WLAN, USB interface, DRM platform device), sem duplicar o protocolo.
 - DWC2 host controller e SDHCI/SDIO BCM2837 precisam de provider IOKit para FDT/MMIO/IRQ/DMA; fbsdkpi USB de interface não substitui um host controller.
 - LAN9514 deve avaliar primeiro FreeBSD `smsc`; LAN7800 deve avaliar FreeBSD `smsc`/LinuxKPI `lan78xx` por IDs e cobertura antes de manter driver próprio.
-- Wi-Fi Cypress deve usar IO80211Family + net80211/LinuxKPI/fbsdkpi e o transporte SDIO/firmware específico; não criar stack WPA/802.11 paralela.
+- Wi-Fi Cypress é um `IO80211Controller` (IO80211Family) sobre o transporte SDIO; o firmware do rádio faz WPA. Não criar stack WPA/802.11 paralela.
+- Bluetooth da placa é um `PDUSBBluetooth` sobre a PL011: a pilha é o `pdbluetoothd` do PureDarwin.
+- Som pelo HDMI passa pelo VCHIQ e pelo serviço `AUDS`, como saída do IOAudioFamily.
 - Reutilizar IOStorageFamily/ext4, IOUSB class drivers, HCI e userland existentes; o trabalho local é matching, dependências, bundle/KC, firmware e glue BCM2837.
 
 ## Regras de engenharia

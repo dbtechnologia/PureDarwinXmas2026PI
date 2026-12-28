@@ -68,8 +68,13 @@ public:
                                 UInt32 recoveryGen);
     UInt32 recoveryGeneration(void) const;
     void RemoveNub(IOUSBDevice *device);
+    // Unplugged: start its termination without waiting for it.
+    void DeviceUnplugged(UInt8 address);
+    // True once nothing of the device at `address` is left.
+    bool AddressReleased(UInt8 address);
 
 private:
+    IOUSBDevice *copyNub(UInt8 address);
     struct EndpointEntry {
         EndpointEntry *next;
         UInt8 address;

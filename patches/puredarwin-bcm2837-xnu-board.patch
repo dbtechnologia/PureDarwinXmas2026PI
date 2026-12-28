@@ -547,11 +547,13 @@ diff --git a/src/Kernel/xnu/config/Private.arm64.exports b/src/Kernel/xnu/config
 index 5acd4a3..bafe5e1 100644
 --- a/src/Kernel/xnu/config/Private.arm64.exports
 +++ b/src/Kernel/xnu/config/Private.arm64.exports
-@@ -110,3 +110,4 @@ __ZN27IOGuardPageMemoryDescriptor8withSizeEm
+@@ -110,3 +110,6 @@ __ZN27IOGuardPageMemoryDescriptor8withSizeEm
  _serial_irq_enable
  _serial_irq_action
  _serial_irq_filter
 +_vc_boot_header_set
++__disable_preemption
++__enable_preemption
 diff --git a/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp b/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
 index 791248c..e7a2d59 100644
 --- a/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
@@ -1380,3 +1382,24 @@ index 9a0eac0..4c51889 100644
  #define BCM2837
  // the generic timer arrives as an FIQ through the SoC's per-core interrupt block, sleh_fiq() takes it as is.
  // Device interrupts go through the legacy controller, PDBcm2835IC in the platform expert
+diff --git a/src/Kernel/xnu/bsd/vm/vm_unix.c b/src/Kernel/xnu/bsd/vm/vm_unix.c
+index a93080f22..28712bd12 100644
+--- a/src/Kernel/xnu/bsd/vm/vm_unix.c
++++ b/src/Kernel/xnu/bsd/vm/vm_unix.c
+@@ -742,7 +742,16 @@ log_stack_execution_failure(addr64_t vaddr, vm_prot_t prot)
+  * 2	- unthrottled logging of unexpected unnesting events
+  * 3+	- unthrottled logging of all unnesting events
+  */
++/*
++ * BCM2837 has no TPRO: every program's dyld writes to constant data of the
++ * shared cache as it starts, so one line per program would fill the console
++ * with an expected event. vm.shared_region_unnest_logging turns it back on.
++ */
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++int shared_region_unnest_logging = 0;
++#else
+ int shared_region_unnest_logging = 1;
++#endif
+ 
+ SYSCTL_INT(_vm, OID_AUTO, shared_region_unnest_logging, CTLFLAG_RW | CTLFLAG_LOCKED,
+     &shared_region_unnest_logging, 0, "");

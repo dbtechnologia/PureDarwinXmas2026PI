@@ -582,7 +582,7 @@ BCM2837DWC2::portReset(void)
 	// Recovery time before the port is usable (spec: 10ms).
 	IOSleep(30);
 
-	if (!waitForBits(kDWC2_HPRT0, kHPRT0_PRTENA, true, 500)) {
+	if (!waitForBits(kDWC2_HPRT0, kHPRT0_PRTENA, true, 2000)) {
 		IOLog("BCM2837DWC2: port did not enable after reset (HPRT0=%#x)\n",
 		    regRead(kDWC2_HPRT0));
 		return false;
@@ -2168,6 +2168,11 @@ BCM2837DWC2::start(IOService *provider)
 		IOLog("BCM2837DWC2: IOLockAlloc (enum) failed\n");
 		return false;
 	}
+	fTopologyLock = IOLockAlloc();
+	if (fTopologyLock == NULL) {
+		IOLog("BCM2837DWC2: IOLockAlloc (topology) failed\n");
+		return false;
+	}
 	fRecoveryCall = thread_call_allocate(recoveryFired, this);
 	fBSDRegisterLock = IOLockAlloc();
 	if (fBSDRegisterLock == NULL) {
@@ -2288,7 +2293,7 @@ BCM2837DWC2::start(IOService *provider)
 		IOLog("BCM2837DWC2: ignoring usb-apple-hub=1: AppleUSBHub is not "
 		      "included; DWC2 retains bus enumeration ownership\n");
 	}
-	if (!portWaitForConnect(1000)) {
+	if (!portWaitForConnect(5000)) {
 		/*
 		 * Nothing plugged in. On a real Pi 3 the LAN9514 is soldered on
 		 * and this should not happen; under QEMU it just means no
@@ -2455,16 +2460,32 @@ BCM2837DWC2::startUSBHostController(void)
 	uint32_t published = publishEnumeratedDevices();
 
 	IOLog("BCM2837DWC2: IOUSBController up, %u device nub(s) published\n", published);
+
+	thread_t thread = THREAD_NULL;
+	fHotplugRunning = true;
+	retain();                       // the thread's; dropped when it ends
+	if (kernel_thread_start(&BCM2837DWC2::hotplugMain, this, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	} else {
+		fHotplugRunning = false;
+		release();
+		IOLog("BCM2837DWC2: no hot-plug thread, ports are not watched\n");
+	}
 }
 
-// Publish every enumerated device boot's rules allow (publishable()).
-// Shared by startUSBHostController() and recoverController().
+// Publish every enumerated device boot's rules allow (publishable()) and that
+// is not published yet. Shared by startUSBHostController(), recoverController()
+// and hotplugPass().
 uint32_t
 BCM2837DWC2::publishEnumeratedDevices(void)
 {
 	uint32_t published = 0;
 	for (uint32_t i = 0; i < fNumDevices; i++) {
-		const DWC2USBDevice *dev = deviceAt(i);
+		DWC2USBDevice *dev = &fDevices[i];
+		if (!dev->inUse || dev->published) {
+			continue;
+		}
+		dev->published = true;
 		if (!publishable(dev)) {
 			continue;
 		}
@@ -2564,7 +2585,7 @@ BCM2837DWC2::reinitController(void)
 	// portReset() for the same reason.
 	// No external root-hub driver is included; restore the physical root
 	// port here and let this driver own the subsequent enumeration.
-	bool portOK = portPowerOn() && portWaitForConnect(1000) && portReset();
+	bool portOK = portPowerOn() && portWaitForConnect(5000) && portReset();
 	if (portOK) {
 		fChannelWedged = false;
 	}
@@ -2585,6 +2606,7 @@ BCM2837DWC2::recoverController(void)
 		return;
 	}
 	fRecovering = true;
+	IOLockLock(fTopologyLock);
 	fRecoveries++;
 	OSIncrementAtomic((volatile SInt32 *)&fRecoveryGen);
 	IOLog("BCM2837DWC2: recovery %u/%u: channel 0 wedged - resetting the "
@@ -2614,6 +2636,7 @@ BCM2837DWC2::recoverController(void)
 	IOLog("BCM2837DWC2: recovery %u %s: %u device(s) enumerated, %u republished\n",
 	    fRecoveries, ok ? "done" : "FAILED", found, published);
 
+	IOLockUnlock(fTopologyLock);
 	fRecovering = false;
 
 	// A wedge during this recovery (e.g. one of enumerateBus()'s own control
@@ -2816,6 +2839,9 @@ BCM2837DWC2::stop(IOService *provider)
 	if (fRecoveryCall != NULL) {
 		thread_call_cancel_wait(fRecoveryCall);
 	}
+	while (fHotplugRunning) {
+		IOSleep(10);
+	}
 	if (fBSDRetryCall != NULL) {
 		thread_call_cancel_wait(fBSDRetryCall);
 	}
@@ -2904,6 +2930,10 @@ BCM2837DWC2::free(void)
 		thread_call_cancel_wait(fRecoveryCall);
 		thread_call_free(fRecoveryCall);
 		fRecoveryCall = NULL;
+	}
+	if (fTopologyLock != NULL) {
+		IOLockFree(fTopologyLock);
+		fTopologyLock = NULL;
 	}
 	if (fEnumLock != NULL) {
 		IOLockFree(fEnumLock);

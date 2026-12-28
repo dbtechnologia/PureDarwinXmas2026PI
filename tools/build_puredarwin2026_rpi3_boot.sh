@@ -203,6 +203,8 @@ PD_NIX_IMAGE_PATCH="$ROOT/patches/puredarwin-bcm2837-nix-image.patch"
 PD_USB_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-usb.patch"
 PD_AUDIO_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-audio.patch"
 PD_AUDIO_PATCH_APPLIED=0
+PD_RADIO_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-radio.patch"
+PD_RADIO_PATCH_APPLIED=0
 UBOOT_SCREEN_PATCH="$ROOT/patches/u-boot-boot-screen.patch"
 UBOOT_LOGO="$ROOT/assets/boot/hexley.bmp"
 UBOOT_SCREEN_APPLIED=0
@@ -237,6 +239,16 @@ BCM2837_USB_COPIED=0
 BCM_PLATFORM_DIR="$PD_SRC/src/Kernel/Extensions/Platform/PDArmPlatformExpert"
 BCM_USB_DIR="$PD_SRC/src/Kernel/Extensions/USB/BCM2837DWC2"
 BCM_AUDIO_DIR="$PD_SRC/src/Kernel/Extensions/Audio/BCM2837Audio"
+BCM_WIRELESS_DIR="$PD_SRC/src/Kernel/Extensions/Wireless"
+BCM2837_WIFI_SOURCES=(
+    iokit/BCM43430Wifi/BCM43430Wifi.cpp
+    iokit/BCM43430Wifi/BCM43430Wifi.h
+    iokit/BCM43430Wifi/BCM43430WifiShared.h
+)
+BCM2837_BLUETOOTH_SOURCES=(
+    iokit/BCM43430Bluetooth/BCM43430Bluetooth.cpp
+    iokit/BCM43430Bluetooth/BCM43430Bluetooth.h
+)
 BCM2837_AUDIO_SOURCES=(
     iokit/BCM2837DMA/BCM2837DMA.cpp
     iokit/BCM2837DMA/BCM2837DMA.h
@@ -245,6 +257,22 @@ BCM2837_AUDIO_SOURCES=(
     iokit/BCM2837PWM/BCM2837PWMMath.h
     iokit/BCM2837PWMAudio/BCM2837PWMAudio.cpp
     iokit/BCM2837PWMAudio/BCM2837PWMAudio.h
+    iokit/BCM2837HDMIAudio/BCM2837HDMIAudio.cpp
+    iokit/BCM2837HDMIAudio/BCM2837HDMIAudio.h
+    iokit/BCM2837VCHIQ/BCM2837VCHIQ.cpp
+    iokit/BCM2837VCHIQ/BCM2837VCHIQ.h
+    iokit/BCM2837VCHIQ/vchiq/vchiq.h
+    iokit/BCM2837VCHIQ/vchiq/vchiq_arm.c
+    iokit/BCM2837VCHIQ/vchiq/vchiq_arm.h
+    iokit/BCM2837VCHIQ/vchiq/vchiq_cfg.h
+    iokit/BCM2837VCHIQ/vchiq/vchiq_core.c
+    iokit/BCM2837VCHIQ/vchiq/vchiq_core.h
+    iokit/BCM2837VCHIQ/vchiq/vchiq_debugfs.h
+    iokit/BCM2837VCHIQ/vchiq/vchiq_ioctl.h
+    iokit/BCM2837VCHIQ/vchiq/vchiq_pagelist.h
+    iokit/BCM2837VCHIQ/vchiq/vchiq_xnu.c
+    iokit/BCM2837VCHIQ/vchiq/vchiq_xnu.h
+    iokit/BCM2837VCHIQ/vchiq/vchiq_xnu_platform.h
 )
 BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837LocalIntc/BCM2837LocalIntc.cpp
@@ -254,6 +282,8 @@ BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837ArmIO/BCM2837ArmIO.cpp
     iokit/BCM2837ArmIO/BCM2837ArmIO.h
     iokit/BCM2837ArmIO/BCM2837GPIO.h
+    iokit/BCM2837ArmIO/BCM2837DeviceTree.h
+    iokit/BCM2837ArmIO/BCM2837Firmware.h
     iokit/BCM2837ArmIO/BCM2837SDCardOwner.h
     iokit/BCM2837Mailbox/BCM2837Mailbox.cpp
     iokit/BCM2837Mailbox/BCM2837Mailbox.h
@@ -307,6 +337,13 @@ cleanup_temporary_patches() {
     if [ "$XNU_CPUIC_PATCH_APPLIED" -eq 1 ]; then
         python3 "$ROOT/tools/apply_puredarwin_cpuic_patch.py" --reverse "$PD_SRC" "$XNU_CPUIC_PATCH" >/dev/null 2>&1 || true
     fi
+    if [ "$PD_RADIO_PATCH_APPLIED" -eq 1 ]; then
+        git -C "$PD_SRC" reset --quiet -- "$BCM_WIRELESS_DIR" src/Kernel/Extensions/CMakeLists.txt >/dev/null 2>&1 || true
+        for source in "${BCM2837_WIFI_SOURCES[@]}" "${BCM2837_BLUETOOTH_SOURCES[@]}"; do
+            rm -f "$BCM_WIRELESS_DIR/$(basename "$(dirname "$source")")/${source##*/}"
+        done
+        git -C "$PD_SRC" apply --reverse "$PD_RADIO_PATCH" >/dev/null 2>&1 || true
+    fi
     if [ "$PD_AUDIO_PATCH_APPLIED" -eq 1 ]; then
         git -C "$PD_SRC" reset --quiet -- "$BCM_AUDIO_DIR" src/Kernel/Extensions/CMakeLists.txt >/dev/null 2>&1 || true
         for source in "${BCM2837_AUDIO_SOURCES[@]}"; do
@@ -330,7 +367,8 @@ cleanup_temporary_patches() {
         git -C "$PD_SRC" apply --reverse "$PD_NIX_IMAGE_PATCH" >/dev/null 2>&1 || true
         git -C "$PD_SRC" reset --quiet -- \
             nix/arm64.nix nix/image-contents.nix nix/system/arm64.nix \
-            nix/system/images.nix nix/pkgs/toolchain/kc-arm64-bcm2837.nix >/dev/null 2>&1 || true
+            nix/system/images.nix nix/pkgs/toolchain/kc-arm64-bcm2837.nix nix/pkgs/toolchain/pd-cache-builder.nix \
+            image.nix src/Userspace/Argon/argon-session/argon-session nix/image/fs-ext4.sh nix/image/launchd.sh nix/image/pi-report.sh nix/image/shared-cache.sh >/dev/null 2>&1 || true
     fi
 }
 trap cleanup_temporary_patches EXIT
@@ -343,7 +381,8 @@ git -C "$PD_SRC" apply --ignore-space-change "$PD_NIX_IMAGE_PATCH"
 PD_NIX_IMAGE_PATCH_APPLIED=1
 git -C "$PD_SRC" add -f \
     nix/arm64.nix nix/image-contents.nix nix/system/arm64.nix \
-    nix/system/images.nix nix/pkgs/toolchain/kc-arm64-bcm2837.nix
+    nix/system/images.nix nix/pkgs/toolchain/kc-arm64-bcm2837.nix nix/pkgs/toolchain/pd-cache-builder.nix \
+    image.nix src/Userspace/Argon/argon-session/argon-session nix/image/fs-ext4.sh nix/image/launchd.sh nix/image/pi-report.sh nix/image/shared-cache.sh
 python3 - "$PD_SRC/nix/arm64.nix" "$PD_SRC/nix/image-contents.nix" "$PD_SRC/nix/pkgs/toolchain/kc-arm64-bcm2837.nix" <<'PY'
 import pathlib
 import re
@@ -365,6 +404,7 @@ required_targets = (
     "IOHIDFamily.kext", "ext4.kext", "Ext4FileSystemDriver.kext",
     "IOGraphicsFamily.kext", "IOGOPFramebuffer.kext", "IOUSBFamily",
     "BCM2837DWC2", "PDIOSurface.kext", "IOAudioFamily.kext", "BCM2837Audio.kext",
+    "IO80211Family.kext", "BCM43430Wifi.kext", "PDUSBBluetooth.kext", "BCM43430Bluetooth.kext",
 )
 for required in required_targets:
     if f'"{required}"' not in kexts:
@@ -378,6 +418,7 @@ for required in (
     "IONetworkingFamily.kext", "IOHIDFamily.kext",
     "ext4.kext", "Ext4FileSystemDriver.kext",
     "IOGraphicsFamily.kext", "IOGOPFramebuffer.kext", "PDIOSurface.kext",
+    "BCM2837Audio.kext", "IO80211Family.kext", "BCM43430Wifi.kext", "PDUSBBluetooth.kext", "BCM43430Bluetooth.kext",
 ):
     if f'"{required}"' not in install_names:
         raise SystemExit(f"required Pi KEXT install name missing from image composition: {required}")
@@ -418,7 +459,10 @@ for library, user in (
     ("IOUSBFamily", "BCM2837DWC2"), ("IONetworkingFamily", "BCM2837DWC2"),
     ("PDArmPlatformExpert", "BCM2837DWC2"), ("IOUSBFamily", "IOUSBHIDDriver"),
     ("IOAudioFamily", "BCM2837Audio"), ("IOAudioFamily", "PDUSBAudio"), ("IOUSBFamily", "PDUSBAudio"),
-    ("IOHIDFamily", "IOUSBHIDDriver"),
+    ("IOHIDFamily", "IOUSBHIDDriver"), ("PDArmPlatformExpert", "BCM2837Audio"),
+    ("IONetworkingFamily", "IO80211Family"), ("IO80211Family", "BCM43430Wifi"),
+    ("PDArmPlatformExpert", "BCM43430Wifi"), ("IOUSBFamily", "PDUSBBluetooth"),
+    ("PDUSBBluetooth", "BCM43430Bluetooth"), ("PDArmPlatformExpert", "BCM43430Bluetooth"),
     # IOPCIFamily is only a library here: IOGraphicsFamily links against it.
     ("IOPCIFamily", "IOGraphicsFamily"), ("IOGraphicsFamily", "IOGOPFramebuffer"),
 ):
@@ -447,7 +491,8 @@ print("validated BCM2837 base kernel, KEXT set, and boot KC composition")
 if "argonDesktopBcm2837Arm64Packages" not in pi_image:
     raise SystemExit("Pi image does not install the PureDarwin Argon desktop")
 for required in ("argonDesktopBcm2837Arm64Packages", "argonDesktopArm64Packages",
-                 "argonDesktopRootExtrasArm64", "ARGON_GFX=cpu"):
+                 "argonDesktopRootExtrasArm64", "ARGON_GFX=cpu",
+                 "bluetoothArm64Build", "raspberryPiRadioFirmware", "brcmfmac43455-sdio.bin", "BCM4345C0.hcd"):
     if required not in arm64:
         raise SystemExit(f"nix/arm64.nix lacks the desktop contract: {required}")
 PY
@@ -510,6 +555,22 @@ for source in "${BCM2837_AUDIO_SOURCES[@]}"; do
     cp "$ROOT/$source" "$BCM_AUDIO_DIR/${source##*/}"
 done
 git -C "$PD_SRC" add -f "$BCM_AUDIO_DIR"
+# The radio of the 3B and 3B+: Wi-Fi on IO80211Family, Bluetooth as a
+# PDUSBBluetooth, so the menus and daemons are upstream's.
+git -C "$PD_SRC" apply --check "$PD_RADIO_PATCH"
+git -C "$PD_SRC" apply "$PD_RADIO_PATCH"
+PD_RADIO_PATCH_APPLIED=1
+for source in "${BCM2837_WIFI_SOURCES[@]}" "${BCM2837_BLUETOOTH_SOURCES[@]}"; do
+    [ -s "$ROOT/$source" ] || { echo "error: missing BCM2837 radio source: $source" >&2; exit 1; }
+    cp "$ROOT/$source" "$BCM_WIRELESS_DIR/$(basename "$(dirname "$source")")/${source##*/}"
+done
+git -C "$PD_SRC" add -f "$BCM_WIRELESS_DIR" src/Kernel/Extensions/CMakeLists.txt
+grep -Fq 'class BCM43430Wifi : public IO80211Controller' "$BCM_WIRELESS_DIR/BCM43430Wifi/BCM43430Wifi.h" || {
+    echo "error: the Wi-Fi driver must be an IO80211Controller, what the Wi-Fi menu drives" >&2; exit 1;
+}
+grep -Fq 'class BCM43430Bluetooth : public PDUSBBluetooth' "$BCM_WIRELESS_DIR/BCM43430Bluetooth/BCM43430Bluetooth.h" || {
+    echo "error: the Bluetooth driver must be a PDUSBBluetooth, what pdbluetoothd opens" >&2; exit 1;
+}
 # Nix's git flake source only includes files known to the index; stage all
 # temporary copied platform and USB sources so CMake can see them.
 git -C "$PD_SRC" add -f "${BCM2837_IOKIT_DESTS[@]}" "${BCM2837_USB_DESTS[@]}"
@@ -789,10 +850,14 @@ if ! nix build -L --fallback --no-link --print-out-paths --override-input xnu-lo
     exit 1
 fi
 cat "$NIX_BUILD_LOG"
-# kc-builder points an unresolved vtable slot at panic(). A networking one is
-# called as soon as the interface comes up (IONetworkInterface::notifyDriver).
-if grep -E 'BIND UNRESOLVED.*(IONetwork|IOEthernet)' "$NIX_BUILD_LOG"; then
-    echo "error: the kernel collection has unresolved IONetworkingFamily methods" >&2
+# kc-builder points an unresolved symbol at panic(): the first call to one brings
+# the machine down, long after the boot. Only the upstream families' own may
+# remain: IOUSBFamily declares virtual methods of IOUSBDevice and IOUSBInterface
+# that it never defines and no kext here calls, a debug flag, a report nobody
+# asks for, and hibernation's decompressor.
+if grep 'BIND UNRESOLVED' "$NIX_BUILD_LOG" |
+    grep -v -E '(__ZN11IOUSBDevice[0-9A-Z][A-Za-z0-9_]*|__ZN14IOUSBInterface[0-9A-Z][A-Za-z0-9_]*|__ZN11IOUSBPipeV29metaClassE|_gUSBStackDebugFlags|IOFramebuffer14diagnoseReport[A-Za-z0-9_]*|_lzvn_decode)$'; then
+    echo "error: the kernel collection has unresolved symbols" >&2
     exit 1
 fi
 IMAGE_OUT="$(awk '/^\/nix\/store\// && $0 !~ /\.drv$/ { output=$0 } END { print output }' "$NIX_BUILD_LOG")"
@@ -836,7 +901,7 @@ values = {
     "CMD_FAT": "y",
     "CMD_MMC": "y",
     "USE_BOOTCOMMAND": "y",
-    "BOOTDELAY": "1",
+    "BOOTDELAY": "0",
     "DEFAULT_DEVICE_TREE": json.dumps(device_tree),
     "RPI_EFI_NR_SPIN_PAGES": "1",
     "BOOTCOMMAND": json.dumps(boot_command),
@@ -1108,7 +1173,7 @@ Raspberry Pi firmware commit: $FIRMWARE_COMMIT
 
 Local integration patch SHA-256
 -------------------------------
-$(cd "$ROOT" && sha256sum patches/puredarwin-bcm2837-xnu-board.patch patches/puredarwin-bcm2837-xnu-cpuic.patch patches/puredarwin-bcm2837-xnu-loader.patch patches/puredarwin-bcm2837-nix-image.patch patches/puredarwin-bcm2837-xnu-usb.patch patches/puredarwin-bcm2837-xnu-audio.patch patches/u-boot-boot-screen.patch assets/boot/hexley.bmp)
+$(cd "$ROOT" && sha256sum patches/puredarwin-bcm2837-xnu-board.patch patches/puredarwin-bcm2837-xnu-cpuic.patch patches/puredarwin-bcm2837-xnu-loader.patch patches/puredarwin-bcm2837-nix-image.patch patches/puredarwin-bcm2837-xnu-usb.patch patches/puredarwin-bcm2837-xnu-audio.patch patches/puredarwin-bcm2837-xnu-radio.patch patches/u-boot-boot-screen.patch assets/boot/hexley.bmp)
 
 Firmware/DTB inputs
 -------------------

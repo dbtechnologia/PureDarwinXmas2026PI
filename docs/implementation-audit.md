@@ -1,8 +1,15 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+</p>
+<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <b>Auditoria</b> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<!-- /cabecalho -->
+
 # Auditoria: Raspberry Pi 2B v1.2, 3B e 3B+
 
 Data: 28-12-2026. Base: PureDarwin `bc192982` (XNU 12377.121.6, Darwin 25.5), U-Boot v2026.10, firmware `9e4cd259`.
 
-Cada linha traz o problema, a solução e a referência. O estado usa quatro níveis, que não se substituem:
+As etiquetas e os donos de cada parte estão no [catálogo](catalog.md). Cada linha traz o problema, a solução e a referência. O estado usa quatro níveis, que não se substituem:
 
 - **Placa**: visto no Pi 3B+ físico.
 - **Emulador**: passou em `tools/qemu_boot_test.py`.
@@ -36,7 +43,7 @@ Não há imagem por placa nem escolha manual. A cadeia é esta:
 |---|---|---|---|---|
 | Ethernet | LAN9514, `0424:ec00` | LAN9514, `0424:ec00` | LAN7515, `0424:7800` | Personality USB por VID/PID |
 | Segundo canal de áudio | GPIO45 | GPIO41 | GPIO41 | `compatible` da raiz do DTB |
-| Rádio | não tem | BCM43430 | BCM43455 | Nó do DTB e número do chip lido no SDIO; driver fora da imagem |
+| Rádio | não tem | BCM43430 | BCM43455 | Nós `wifi` e `bluetooth` do DTB, depois o número do chip lido no SDIO e a versão da ROM lida pela UART |
 
 O Pi 2B v1.0 e v1.1 usam BCM2836, de 32 bits, e não podem executar este kernel.
 
@@ -50,7 +57,7 @@ O Pi 2B v1.0 e v1.1 usam BCM2836, de 32 bits, e não podem executar este kernel.
 | Duas pontes para o IOUSBFamily no repositório | `BCM2837USBHostController` e `SMSC9514USBTransport`, sem uso, removidos | Contrato síncrono de `IOUSBController` no upstream | Compila |
 | Pendrive nunca testado | `IOUSBMassStorageClass` já vem no IOUSBFamily; o teste lê um pendrive inteiro e confere a soma | PureDarwin `IOUSBFamily` | Emulador |
 
-Limite conhecido: dispositivos ligados depois do boot não são detectados (seção 9.5).
+Aparelhos ligados ou retirados depois da partida: seção 9.5.
 
 ## 4. Kernel e IOKit
 
@@ -58,7 +65,7 @@ Limite conhecido: dispositivos ligados depois do boot não são detectados (seç
 |---|---|---|---|
 | **Todos os drivers eram compilados sem otimização.** O CMake dos kexts não define tipo de build e não passava nenhum `-O`; o kernel ao lado usa `-O2` | `-O2 -fno-strict-aliasing -fno-builtin -mno-implicit-float` nos kexts da imagem do Pi | XNU `cmake/MakeInc.def.in`, `CFLAGS_RELEASEARM64` | Emulador |
 | O cartão SD ficava em 25 MHz | O driver pede o modo High Speed (CMD6) e passa a 50 MHz. Se uma leitura ou escrita falhar, volta a 25 MHz e tenta de novo | Linux `mmc_sd_switch_hs()` e `bcm2835-sdhost.c` | Emulador, que não simula a velocidade do cartão |
-| Uma partida do emulador parou em `Ticket spinlock timeout`: o kernel desiste após 0,125 s de espera por um lock, e o computador do teste pode pausar uma CPU virtual por mais tempo que isso | `slto_us=4000000` nos boot-args: 2 s para esse tipo de lock. Um travamento real ainda gera panic | XNU `ml_init_lock_timeout()`, que já faz o mesmo na placa virtual do upstream (`vti`) | Emulador: 3 de 3 partidas com rede. A pausa da CPU é a causa provável, não comprovada |
+| Uma partida do emulador parou em `Ticket spinlock timeout`: o kernel desiste após 0,125 s de espera por um lock, e o computador do teste pode pausar uma CPU virtual por mais tempo que isso | `slto_us=4000000` e `ml-timeout-lock-panic-scale=4` nos boot-args: 2 s para cada tipo de lock. Um travamento real ainda gera panic | XNU `ml_init_lock_timeout()`, que já faz o mesmo na placa virtual do upstream (`vti`) | Emulador: 3 de 3 partidas com rede. A pausa da CPU é a causa provável, não comprovada |
 | Cabeçalho precisava de dados dos drivers | `vc_boot_header_set()`, exportada só para kexts privados. Cartão, USB e rede informam a própria linha | `Private.arm64.exports` | Emulador |
 | Tela de panic desenhada por cima do cabeçalho | O panic assume a tela inteira, com margens | `vc_panic_takeover()` | Compila |
 
@@ -68,11 +75,11 @@ Os defeitos 1 a 20, de boot, SMP, cartão e reinício, estão em [evidência de 
 
 No primeiro boot físico a tela ficou preta, só com o ponteiro. No segundo apareceu o login.
 
-O ponteiro prova que o compositor já estava ativo e que faltava a janela de login. No emulador esse intervalo existe sempre e é longo: a janela só aparece minutos depois do ponteiro. A amostragem do processador nesse período mostra três custos:
+O ponteiro prova que o compositor já estava ativo e que faltava a janela de login. No emulador esse intervalo existe sempre e é longo. A amostragem do processador nesse período mostrou três custos:
 
 1. O driver do cartão em espera ativa, com cada leitura de registrador passando por código sem otimização. Tratado na seção 4, com `-O2` e 50 MHz.
-2. O `dyld` carregando e ligando centenas de bibliotecas a cada programa, porque a imagem não tem cache compartilhado. O PureDarwin só monta esse cache em uma imagem x86 experimental (`imageWaylandCacheBuild`). **Não tratado.**
-3. O papel de parede de 2560x1600 decodificado e desfocado antes do primeiro desenho (`LWFrosted`, em `loginwindow`). **Não tratado**: é código do PureDarwin.
+2. O `dyld` carregando e ligando centenas de bibliotecas a cada programa. Tratado na seção 9.4.
+3. O papel de parede de 2560x1600 decodificado e desfocado antes do primeiro desenho (`LWFrosted`, em `loginwindow`). Seção 9.4.
 
 O travamento de USB da seção 3 também atrasaria essa etapa. Não há registro do boot que falhou, portanto não dá para afirmar qual dos dois ocorreu na placa.
 
@@ -82,10 +89,11 @@ O travamento de USB da seção 3 também atrasaria essa etapa. Não há registro
 |---|---|---|---|---|
 | Saída P2 | Os drivers PWM e DMA estavam fora da imagem, e o DTB do firmware traz o PWM desligado | Novo kext `BCM2837Audio`, sobre o IOAudioFamily; a cópia do DTB na imagem liga o nó `pwm@7e20c000` | DTS do Raspberry Pi (`pwm0_gpio40`, `pwm1_gpio41`, `pwm1_gpio45`); FreeBSD `bcm2835_audio.c` e `bcm2835_pwm.c` | Emulador, com registradores simulados: **som não foi ouvido** |
 | Servidor de som | Havia um segundo `coreaudiod` em `coreaudio/`, fora da imagem | Diretório removido; vale o do PureDarwin | `src/Userspace/Daemons/coreaudiod` | Emulador |
-| Som pelo HDMI | Não entregue | Seção 9.3 | Linux `bcm2835-audio` | Fora |
-| Aceleração gráfica (V3D) | Não entregue | Seção 9.6 | Linux `drm/vc4` | Fora |
-| Wi-Fi (3B e 3B+) | Não entregue | Seção 9.1. A versão anterior desta tabela dizia que faltava driver para o 3B+; estava errado | Linux `brcmfmac` | Fora |
-| Bluetooth (3B e 3B+) | Não entregue | Seção 9.2 | Linux `btbcm` e `hci_bcm` | Fora |
+| Primeiro som | O driver do P2 chamava `_disable_preemption`, que o kernel ARM64 não exporta. O gerador do Kernel Collection troca o símbolo ausente por `panic()`: o sistema cairia na primeira nota | Símbolos exportados em `Private.arm64.exports`, como já é no x86. O build agora falha com qualquer símbolo não resolvido que não esteja em uma lista curta | XNU `Libkern.x86_64.exports` | Compila |
+| Som pelo HDMI | Faltavam o canal com o firmware e o cliente de áudio | Seção 9.3 | Linux `bcm2835-audio` | Compila: o emulador não tem VideoCore |
+| Aceleração gráfica (V3D) | Não entregue | Seção 9.7 | Linux `drm/vc4` | Fora |
+| Wi-Fi (3B e 3B+) | Driver fora do build e sem ligação com os menus | Seção 9.1 | Linux `brcmfmac` | Compila: o emulador não tem rádio |
+| Bluetooth (3B e 3B+) | Driver fora do build e com pilha própria | Seção 9.2 | Linux `btbcm` e `hci_bcm` | Compila: o emulador não tem rádio |
 
 ## 7. AppKit e área de trabalho
 
@@ -97,73 +105,125 @@ Tudo nesta seção veio do emulador (`raspi3b` do QEMU) com o DTB de cada placa.
 
 | Teste | 3B+ | 3B | 2B v1.2 |
 |---|---|---|---|
-| Partida, login no console, gravação que sobrevive ao reinício, leitura de um pendrive inteiro | passa | passa | passa |
-| Rede: DHCP e ping | passa (LAN7800) | não rodado | passa (LAN9514) |
+| Partida, login no console, gravação que sobrevive ao reinício | passa | passa | passa |
+| Pendrive lido por inteiro, retirado, recolocado e lido de novo | passa | passa | passa |
+| Relatório automático na partição FAT, com o modelo certo e o log da partida anterior | passa | passa | passa |
+| Rede: DHCP e ping | passa (LAN7800) | passa no teste do desktop (LAN9514) | passa (LAN9514) |
 | Desktop: login gráfico, mouse, teclado com a rede ativa, servidor de som | passa (LAN7800) | passa (LAN9514) | não rodado |
+| Teclado e mouse retirados e recolocados com o desktop aberto | passa | passa | não rodado |
+| Wi-Fi, Bluetooth e som HDMI | só a carga do driver, sem hardware | só a carga do driver, sem hardware | rádio não existe; HDMI só a carga |
 
-A CI repete todos os testes da tabela na imagem publicada.
+A CI repete todos os testes da tabela na imagem publicada. O comparativo entre versões está no [histórico de builds](catalog.md#histórico-de-builds).
 
-| Tempo no emulador | Drivers sem otimização | Drivers com `-O2` |
+Som: o driver da saída P2 iniciou com registradores simulados e o `coreaudiod` ficou ativo. Nenhum som foi ouvido.
+
+## 9. Partes que faltavam e como foram feitas
+
+O emulador não tem rádio nem VideoCore. Em 9.1, 9.2 e 9.3 ele só prova que o driver carrega, que a ausência do hardware não atrapalha a partida e que o restante do sistema continua funcionando. O funcionamento depende da placa.
+
+### 9.1 Wi-Fi: 3B+ e 3B
+
+No 3B este driver já entrou em uma rede WPA2 na placa, com o XNU anterior (commit `bca2b94`). No 3B+ nunca foi executado.
+
+| Faltava | Solução | Referência |
 |---|---|---|
-| Do shell até a janela de login | 238 s | 213 a 217 s |
-| Da senha até o desktop | 61 s | 50 a 56 s |
+| Compilar e carregar | Kext `BCM43430Wifi`, com `BCM2837SDIODevice` como provider, no Kernel Collection | `add_kext_bundle` do PureDarwin |
+| Aparecer nos menus e reconectar | O driver é um `IO80211Controller` e responde aos pedidos Apple80211 (busca, conexão, estado, sinal). O user client próprio saiu | `IO80211Family` e `wifiutil/pdwifi.c` do PureDarwin |
+| Firmware, NVRAM e CLM | `brcmfmac43455-sdio` (3B+) e `brcmfmac43430-sdio` (3B) em `/Library/Firmware/brcm`, fixados por commit e SHA-256. O kernel lê depois de montar a raiz e escolhe pelo número do chip | Linux `brcmfmac/firmware.c`; RPi-Distro `firmware-nonfree` |
+| Alimentação e relógio | `WL_ON` desligado e religado pelo mailbox; 32 kHz no GPIO43 | DTS do Raspberry Pi: `wifi_pwrseq`, `bt_pins` |
+| Não tocar no Pi 2B | O controlador Arasan só entra em modo SDIO se o DTB tiver o nó `wifi`. `wifi=0` desliga | DTB do firmware |
 
-O emulador traduz cada instrução, por isso esses tempos não preveem os da placa. A tela preta ficou mais curta, mas não foi eliminada: os itens 2 e 3 da seção 5 continuam abertos.
+### 9.2 Bluetooth: 3B+ e 3B
 
-Som: o driver iniciou com registradores simulados e o `coreaudiod` ficou ativo. Nenhum som foi ouvido.
+No 3B o controlador recebeu o patch e fez busca na placa, com o XNU anterior. No 3B+ nunca foi executado.
 
-## 9. O que falta para a imagem completa
+| Faltava | Solução | Referência |
+|---|---|---|
+| Compilar e carregar | Kext `BCM43430Bluetooth` sobre o nó da PL011. Só inicia se o DTB tiver o nó `bluetooth`. `bt=0` desliga | Linux `hci_bcm.c` |
+| Patch do controlador | `BCM4345C0.hcd` com RTS/CTS (3B+) ou `BCM43430A1.hcd` sem controle de fluxo (3B), pela versão lida da ROM (`0x6119` ou `0x2209`) | Linux `btbcm.c`; RPi-Distro `bluez-firmware` |
+| Pareamento pelos menus | O driver é uma subclasse de `PDUSBBluetooth` e oferece a interface HCI que o `pdbluetoothd` já usa. A pilha NetBSD paralela saiu do kernel | `PDBluetoothHCI.h` do PureDarwin |
 
-Nenhuma imagem nova vai para teste antes de as partes 9.1 a 9.5 estarem ligadas de ponta a ponta. O emulador não tem rádio nem VideoCore: em 9.1, 9.2 e 9.3 ele só prova que o driver carrega, que a ausência do hardware não atrapalha a partida e que o restante do sistema continua funcionando.
-
-### 9.1 Wi-Fi
-
-`iokit/BCM43430Wifi` identifica o chip pelo registrador de ID e tem os dois caminhos. No 3B ele entrou em uma rede WPA2 na placa, com o XNU anterior (commit `bca2b94`). No 3B+ nunca foi executado.
-
-| Falta | 3B+ | 3B | Pi 2 v1.2 | Solução | Referência |
-|---|---|---|---|---|---|
-| Compilar e carregar o driver | sim | sim | o nó do rádio não casa e nada é iniciado | Kext com `BCM2837SDIODevice` como provider, no Kernel Collection | `add_kext_bundle` e `kc-arm64-bcm2837.nix` do PureDarwin |
-| Firmware, NVRAM e CLM | `brcmfmac43455-sdio` | `brcmfmac43430-sdio` | não usa | Arquivos fixados por commit e SHA-256, lidos pelo kernel depois de montar a raiz | Linux `brcmfmac/firmware.c`; RPi-Distro `firmware-nonfree` |
-| Aparecer nos menus e reconectar sozinho | sim | sim | não usa | O driver passa a ser um `IO80211Controller` e responde aos pedidos Apple80211 (busca, conexão, estado, sinal) | `IO80211Family` e `wifiutil/pdwifi.c` do PureDarwin |
-| Alimentação e relógio do rádio | `WL_ON` no expansor, 32 kHz no GPIO43 | igual | não usa | Ligar pelo mailbox antes da identificação | DTS do Raspberry Pi: `wifi_pwrseq`, `bt_pins` |
-
-### 9.2 Bluetooth
-
-`iokit/BCM43430Bluetooth` usa a UART PL011. No 3B o controlador recebeu o patch e fez busca na placa. No 3B+ nunca foi executado.
-
-| Falta | 3B+ | 3B | Pi 2 v1.2 | Solução | Referência |
-|---|---|---|---|---|---|
-| Compilar e carregar o driver | sim | sim | sem o nó `bluetooth` no DTB, não inicia | Kext sobre o nó da PL011 | Linux `hci_bcm.c` |
-| Patch do controlador | `BCM4345C0.hcd`, com RTS/CTS | `BCM43430A1.hcd`, sem controle de fluxo | não usa | Escolha pela versão lida da ROM (`0x6119` ou `0x2209`) | Linux `btbcm.c`; RPi-Distro `bluez-firmware` |
-| Pareamento pelos menus | sim | sim | não usa | Oferecer a mesma interface HCI que o `pdbluetoothd` já usa nos adaptadores USB. Essa pilha é só Bluetooth LE: aparelhos apenas clássicos não vão parear | `PDBluetoothHCI.h` do PureDarwin |
+Limite: a pilha do PureDarwin é só Bluetooth LE. Aparelhos apenas clássicos não vão parear.
 
 ### 9.3 Som pelo HDMI
 
 Igual nos três modelos. O firmware controla o HDMI, então o som passa por ele.
 
-| Falta | Solução | Referência |
+| Faltava | Solução | Referência |
 |---|---|---|
-| Canal com o firmware (VCHIQ) fora do build | Kext a partir de `iokit/BCM2837VCHIQ`, ligado ao nó `mailbox@7e00b840` | Linux `vchiq_arm.c` |
-| Nenhum cliente de áudio | Saída sobre o IOAudioFamily que usa o serviço `AUDS`, com destino HDMI, ao lado da saída P2 | Linux `bcm2835-audio/bcm2835-vchiq.c` |
+| Canal com o firmware | `BCM2837VCHIQ` no kext de áudio. A conexão usa uma thread própria: um firmware que não responde não segura a partida | Linux `vchiq_arm.c` |
+| Cliente de áudio | `BCM2837HDMIAudio`, saída do IOAudioFamily sobre o serviço `AUDS`, com destino HDMI, ao lado da saída P2 | Linux `bcm2835-audio/bcm2835-vchiq.c` |
 
 ### 9.4 Tela preta antes do login
 
-Igual nos três modelos.
+O desktop é desenhado pela CPU, e cada programa ligava centenas de bibliotecas a cada partida.
 
-| Falta | Solução | Referência |
+| Faltava | Solução | Referência |
 |---|---|---|
-| Cada programa liga centenas de bibliotecas do zero | Gerar o cache compartilhado do `dyld` para ARM64 e colocá-lo na imagem | `tools/dyld-cache-builder` e `nix/image/shared-cache.sh` do PureDarwin, hoje só x86_64 |
-| Papel de parede de 2560x1600 desfocado antes da primeira janela | Medir e reduzir esse trabalho sem trocar o AppKit | `LoginStyle.m` do PureDarwin |
+| Cache de bibliotecas do `dyld` no ARM64 | O construtor do PureDarwin gera `/System/Library/dyld/dyld_shared_cache_arm64`, com AppKit. As bibliotecas do cache são ligadas com `-add_split_seg_info` | `dyld-1335`, `cache_builder` |
+| O kernel só aceita um cache protegido pelo SIP | O arquivo recebe `SF_RESTRICTED` na imagem ext4 (`trusted.bsdflags`) | XNU `vm_unix.c`, `VNOP_GETATTR` |
+| O kernel recusava o cache inteiro por um mapeamento de tamanho zero: `mapping #4/6 is not code-signed` | O construtor deixa fora a região vazia. O build falha se o mapa do cache trouxer outra | XNU `ubc_cs_is_range_codesigned`; `SubCache::writeCacheHeaderMappings` |
+| Papel de parede de 2560x1600 decodificado e desfocado antes do primeiro desenho | Imagens em 1920x1200 | `LWFrosted` do `loginwindow` |
 
-### 9.5 USB ligado depois da partida
-
-| Falta | Solução | Referência |
+| Tempo no emulador | Sem cache | Com cache |
 |---|---|---|
-| Portas dos hubs são lidas uma única vez | Acompanhar mudanças de porta e publicar ou retirar o dispositivo. Vale para os hubs internos do LAN9514 (Pi 2B e 3B) e do LAN7515 (3B+) | USB 2.0, seção 11.24; FreeBSD `usb_hub.c` |
+| Do shell até a janela de login | 213 a 217 s | 123 s |
+| Da senha até o desktop | 50 a 56 s | 19 s |
 
-### 9.6 Aceleração gráfica: fora por falta de quem a use
+Uma medição com a imagem atual, só um teste por vez; o valor varia com a carga do computador. O emulador traduz cada instrução, por isso esses tempos não preveem os da placa. A tela preta ficou mais curta, mas não desapareceu.
+
+### 9.5 USB ligado ou retirado depois da partida
+
+Vale para as portas dos hubs internos do LAN9514 (Pi 2B e 3B) e do LAN7515 (3B+), e para hubs externos.
+
+| Faltava | Solução | Referência |
+|---|---|---|
+| As portas eram lidas uma única vez | Uma thread lê o estado das portas quatro vezes por segundo, retira o que saiu e enumera o que entrou. O endereço só volta a ser usado quando não resta nada do aparelho antigo | USB 2.0, seção 11.24; FreeBSD `usb_hub.c` |
+| O driver de pendrive não largava a interface, e o aparelho retirado nunca terminava | `IOUSBMassStorageClass::didTerminate()` fecha a interface e recusa novos comandos | `PDUSBHIDDevice` do PureDarwin, que já faz isso |
+
+### 9.6 Registro automático dos testes
+
+| Faltava | Solução | Referência |
+|---|---|---|
+| Todo diagnóstico dependia de foto da tela e de comandos digitados | `pi-report` avalia cada parte da placa e grava o resultado e os logs na partição FAT, sem comando nenhum. Formato em [catálogo](catalog.md) | `msdosfs` e `launchd` do PureDarwin |
+| O log de uma partida que travou era sobrescrito em 2 s pela partida seguinte | O serviço que salva o log guarda antes a cópia anterior | `pd-dmesg-save` do PureDarwin |
+
+### 9.7 Aceleração gráfica: fora por falta de quem a use
 
 `iokit/BCM2837V3D` existe, mas o desktop do PureDarwin para ARM64 não tem uma interface gráfica capaz de usá-lo nesta placa. As opções conhecidas passam por Mesa e DRM, que `docs/gpu-opengl-plan.md` proíbe como substitutos. O desktop continua desenhado pela CPU.
+
+### 9.8 Esperas
+
+Regra: toda espera termina assim que a condição é reconhecida. O limite só existe para o caso de falha e tem folga. Aumentar um limite não atrasa a partida normal.
+
+| Etiqueta | Espera | Termina quando | Limite anterior | Limite atual |
+|---|---|---|---|---|
+| `BOOT` | Contagem do U-Boot | não há contagem | 1 s fixo | 0 |
+| `BOOT` | Listras na tela | pausa fixa, para que sejam vistas | 1,5 s | 0,5 s |
+| `SD` | Resposta de um comando | o controlador responde ou acusa erro | 1 s | 1 s |
+| `SD` | Próxima palavra de dados | a palavra chega | 0,5 s | 5 s |
+| `SD` | Fim da gravação no cartão | o cartão volta a `tran` | 1 s | 10 s |
+| `SD` | Cartão pronto na partida (ACMD41) | o cartão avisa | 1 s | 5 s |
+| `ARMIO` | Resposta do firmware (mailbox) | a resposta chega | 0,1 s | 1 s |
+| `USB` | Hub da placa conectado | a porta acusa conexão | 1 s | 5 s |
+| `USB` | Porta do hub depois do reset | o hub avisa o fim | 0,2 s | 1 s |
+| `USB` | Chip de rede no hub da placa | o chip é enumerado | 5 s | 10 s |
+| `USB` | Pendrive pronto | o pendrive aceita comandos | não havia | 30 s |
+| `USB` | Comando do pendrive | a resposta chega | 5 s | 30 s |
+| `WIFI` | Resposta do rádio a um comando | a resposta chega | 2 s | 10 s |
+| `BT` | Resposta do rádio a um comando | a resposta chega | 2 s | 10 s |
+| `SOM-HDMI` | Resposta do firmware de áudio | a resposta chega | 2 s | 10 s |
+| `WIFI`, `BT` | Raiz montada, para ler o firmware do rádio | a raiz aparece | não havia | 180 s |
+| `DESKTOP` | Compositor pronto | o soquete aparece, consultado a cada 0,1 s | 60 s | 3 min |
+| `TESTE` | Cada etapa do teste no emulador | o resultado aparece | pausas fixas de 5 a 30 s | 15 min |
+
+Ficam fixos só os tempos que o padrão ou o fabricante do chip exige e que não têm sinal de fim: 100 ms de estabilização e o reset da especificação USB 2.0 (7.1.7.3 e 7.1.7.5), 20 ms depois de ligar o controlador do cartão, 150 ms do `WL_ON` e 50 a 250 ms do carregamento do firmware Bluetooth (Linux `btbcm.c`).
+
+### 9.9 Pendrive recolocado
+
+Um pendrive recém-ligado recusa o primeiro comando para avisar que acabou de ser energizado (`UNIT ATTENTION`), e um disco pode responder "ainda não estou pronto". O driver desistia no primeiro `READ CAPACITY` e publicava um disco de tamanho zero. Agora ele pergunta com `TEST UNIT READY`, lê o motivo com `REQUEST SENSE` e segue assim que o disco aceita. Um leitor sem cartão é reconhecido e não espera. Referências: SPC-4, FreeBSD `scsi_da.c`.
+
+Limite: um cartão colocado depois em um leitor USB que já estava ligado não é percebido. É preciso religar o leitor.
 
 ## Fontes que não puderam ser abertas
 
@@ -174,5 +234,4 @@ O databook do DWC2 é da Synopsys e não é público.
 
 ## Próximos passos
 
-1. Concluir 9.1 a 9.5 e testar tudo junto no emulador.
-2. Confirmar no Pi 3B+, depois no Pi 3B e no Pi 2B v1.2.
+1. Confirmar no Pi 3B+, depois no Pi 3B e no Pi 2B v1.2: a tabela da seção 8 é só de emulador.

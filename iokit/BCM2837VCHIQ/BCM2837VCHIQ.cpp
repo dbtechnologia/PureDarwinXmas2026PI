@@ -11,7 +11,6 @@
 #define super IOService
 OSDefineMetaClassAndStructors(BCM2837VCHIQ, IOService)
 
-extern "C" vm_map_address_t phystokv(uint64_t pa);
 extern "C" int vchiq_xnu_slot_mem_size(void);
 extern "C" void vchiq_xnu_set_log_level(int level);
 
@@ -104,25 +103,13 @@ vchiq_dcache(vm_offset_t va, vm_size_t len, bool invalidate)
 	__asm__ volatile ("dsb sy" ::: "memory");
 }
 
-/* The same over every physical segment of a prepared descriptor, through the
- * kernel's physical aperture, so it works from any thread (the completion of
- * a receive runs on the core's slot handler thread, not in the client). */
+/* The same over a prepared descriptor, from any thread (the completion of a
+ * receive runs on the core's slot handler thread, not in the client). */
 static void
 vchiq_dcache_md(IOMemoryDescriptor *md, bool invalidate)
 {
-	IOByteCount off = 0, len = md->getLength();
-	while (off < len) {
-		IOByteCount seg = 0;
-		addr64_t pa = md->getPhysicalSegment(off, &seg, kIOMemoryMapperNone);
-		if (pa == 0 || seg == 0) {
-			break;
-		}
-		if (seg > len - off) {
-			seg = len - off;
-		}
-		vchiq_dcache((vm_offset_t)phystokv(pa), seg, invalidate);
-		off += seg;
-	}
+	md->performOperation(invalidate ? kIOMemoryIncoherentIOFlush
+	    : kIOMemoryIncoherentIOStore, 0, md->getLength());
 }
 
 /* ============================== pagelists ============================== */
@@ -460,9 +447,41 @@ BCM2837VCHIQ::start(IOService *provider)
 
 	IOLog("BCM2837VCHIQ: slots at bus %#x (%d bytes), %u fragments, pagelist pool %s\n",
 	    slotBus, sSlotMemSize, kMaxFragments, sPLPool != NULL ? "on" : "off");
-	setProperty("IOUserClientClass", "BCM2837VCHIQUserClient");
-	registerService();
+	/*
+	 * vchiq_connect() waits for the VPU's side of the handshake without a
+	 * limit, and an emulator acknowledges VCHIQ_INIT with nobody behind it. So
+	 * it waits on a thread of its own, and the service only appears once the
+	 * VPU has answered.
+	 */
+	thread_t t;
+	retain();
+	if (kernel_thread_start(&BCM2837VCHIQ::connectEntry, this, &t) != KERN_SUCCESS) {
+		release();
+		IOLog("BCM2837VCHIQ: could not start the connection thread\n");
+		return true;    /* the core's threads and the VPU use this object's block */
+	}
+	thread_deallocate(t);
 	return true;
+}
+
+void
+BCM2837VCHIQ::connectEntry(void *arg, wait_result_t)
+{
+	BCM2837VCHIQ *self = (BCM2837VCHIQ *)arg;
+	struct vchiq_instance *instance = NULL;
+	int err = vchiq_initialise(&instance);
+	if (err == 0) {
+		err = vchiq_connect(instance);
+	}
+	if (err == 0) {
+		self->fInstance = instance;
+		IOLog("BCM2837VCHIQ: connected to the VideoCore\n");
+		self->registerService();
+	} else {
+		IOLog("BCM2837VCHIQ: no connection to the VideoCore (%d)\n", err);
+	}
+	self->release();
+	thread_terminate(current_thread());
 }
 
 void

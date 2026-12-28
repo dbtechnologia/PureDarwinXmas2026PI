@@ -1,6 +1,7 @@
 /*
  * BCM43430Wifi - driver for the Raspberry Pi 3's on-board WiFi (FullMAC,
- * SDIO), as an IOEthernetController (en1): the Pi 3B's CYW43438 /
+ * SDIO), as an IO80211Controller, so PureDarwin's Wi-Fi menu, Settings and
+ * autojoin job drive it: the Pi 3B's CYW43438 /
  * BCM43430A1 (ARM CM3 + SOCRAM, 2.4 GHz) and the Pi 3B+'s CYW43455 /
  * BCM4345 rev 6 (ARM CR4 + TCM at 0x198000, 2.4 + 5 GHz). The chip id
  * read at probe picks the path; the class keeps its name for the ABI.
@@ -19,18 +20,21 @@
  *     responses / events / data, and transmits queued data frames when the
  *     firmware's credit window allows. inputPacket() is only ever called
  *     from it.
- *   - Control requests (ioctls/iovars) are made from user-client or IOKit
+ *   - A second kernel thread (opMain) loads the firmware from the root file
+ *     system, attaches the interface, then runs scans, joins and power
+ *     changes, which block for seconds. apple80211Request() only hands it the
+ *     request, as net80211 drivers do: the menus poll the state afterwards.
+ *   - Control requests (ioctls/iovars) are made from opMain or IOKit
  *     threads, never from threadMain: they send a frame and sleep on
  *     fEventLock until threadMain hands back the matching response.
  *   - outputPacket() only copies the frame into a ring under fTxLock (a
  *     spinlock) and wakes the thread.
- * Firmware is pushed by userland through BCM43430WifiUserClient.
  */
 #ifndef _BCM43430WIFI_H
 #define _BCM43430WIFI_H
 
-#include <IOKit/network/IOEthernetController.h>
-#include <IOKit/network/IOEthernetInterface.h>
+#include "IO80211Controller.h"
+#include "IO80211Interface.h"
 #include <IOKit/network/IONetworkMedium.h>
 #include <IOKit/network/IOBasicOutputQueue.h>
 #include <IOKit/IOLocks.h>
@@ -40,10 +44,9 @@
 
 class BCM2837SDIODevice;
 
-class BCM43430Wifi : public IOEthernetController
+class BCM43430Wifi : public IO80211Controller
 {
 	OSDeclareDefaultStructors(BCM43430Wifi);
-	friend class BCM43430WifiUserClient;
 
 public:
 	virtual bool init(OSDictionary *properties = NULL) APPLE_KEXT_OVERRIDE;
@@ -61,7 +64,12 @@ public:
 	virtual IOReturn setMulticastList(IOEthernetAddress *addrs, UInt32 count) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn setPromiscuousMode(bool active) APPLE_KEXT_OVERRIDE;
 
-	// User-client entry points (BCM43430WifiShared.h).
+	virtual const OSString *newVendorString() const APPLE_KEXT_OVERRIDE;
+	virtual const OSString *newModelString() const APPLE_KEXT_OVERRIDE;
+	virtual SInt32   apple80211Request(bool set, int type, int value, void *data, uint32_t *len) APPLE_KEXT_OVERRIDE;
+
+private:
+	// Blocking operations, only ever called from opMain.
 	IOReturn uploadBegin(void);
 	IOReturn uploadChunk(uint32_t type, uint32_t offset, const void *data, uint32_t len);
 	IOReturn boot(void);
@@ -71,18 +79,15 @@ public:
 	IOReturn setPower(bool on);
 	void     getStatus(wifi_status *out);
 
-private:
 	BCM2837SDIODevice *fSDIO;
 	IOLock *fBusLock;
 	IOLock *fEventLock;          // control responses, join/scan state, thread wakeups
 	IOLock *fCmdLock;            // one control request in flight at a time
-	IOLock *fOpLock;             // one user-client operation (upload/boot/join/scan) at a time
 	IOSimpleLock *fTxLock;
 	thread_t fThread;
 	volatile bool fWake;         // thread wakeup reason pending
 	volatile bool fCardIrq;
 
-	IOEthernetInterface *fNetif;
 	IONetworkMedium *fMedium;
 	bool fNetifEnabled;
 	IONetworkStats *fNetStats;   // outputPackets/outputErrors; the family counts input itself
@@ -127,10 +132,22 @@ private:
 	char     fSsid[33];
 	uint8_t  fBssid[6];
 
+	// Requests for opMain (under fEventLock).
+	enum { kOpProbed = 1, kOpScan = 2, kOpJoin = 4, kOpLeave = 8, kOpPower = 16 };
+	uint32_t fOps;
+	wifi_join fJoinReq;
+	bool     fWantPower;
+	volatile bool fJoinAbort;    // a newer request replaces the join that is running
+	bool     fJoining;
+	bool     fJoinSeen;          // the access point answered this join (E_AUTH, E_ASSOC)
+	bool     fKeyRefused;        // the last join failed in the WPA2 handshake
+
 	// Scan (under fEventLock).
 	bool     fScanning;
 	bool     fScanDone;
-	wifi_scan_results *fScan;
+	wifi_scan_results *fScan;    // being filled
+	wifi_scan_results *fFound;   // the last finished scan, what SCAN_RESULT returns
+	uint64_t fFoundAt;
 
 	// TX ring (under fTxLock).
 	enum { kTxSlots = 32, kTxSlotBytes = 1600 };
@@ -183,6 +200,12 @@ private:
 	static void cardInterrupt(OSObject *target);
 	static void threadEntry(void *arg, wait_result_t wr);
 	void threadMain(void);
+	static void opEntry(void *arg, wait_result_t wr);
+	void opMain(void);
+	bool loadFirmware(void);
+	bool loadBlob(const char *name, uint32_t type, uint32_t maxSize);
+	void postOp(uint32_t op);
+	uint32_t phyModes(void) const;
 	bool createMedium(void);
 };
 

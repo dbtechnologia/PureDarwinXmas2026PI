@@ -793,14 +793,73 @@ BCM2837USBController::RemoveNub(IOUSBDevice *device)
     if (usbPlane != NULL) {
         device->detachAll(usbPlane);
     }
-    for (UInt32 retries = 100; device->getBusyState() && retries > 0; retries--) {
-        IOSleep(100);
+    for (UInt32 retries = 3000; device->getBusyState() && retries > 0; retries--) {
+        IOSleep(10);
     }
     if (device->getBusyState()) {
-        IOLog("BCM2837USBController: device %u still busy after 10 s; terminating\n",
+        IOLog("BCM2837USBController: device %u still busy after 30 s; terminating\n",
               device->GetAddress());
     }
     device->terminate(kIOServiceRequired | kIOServiceSynchronous);
+}
+
+IOUSBDevice *
+BCM2837USBController::copyNub(UInt8 address)
+{
+    IOUSBDevice *found = NULL;
+    OSIterator *iterator = getClientIterator();
+    if (iterator != NULL) {
+        OSObject *object;
+        while (found == NULL && (object = iterator->getNextObject()) != NULL) {
+            IOUSBDevice *device = OSDynamicCast(IOUSBDevice, object);
+            if (device != NULL && device->GetAddress() == address) {
+                device->retain();
+                found = device;
+            }
+        }
+        iterator->release();
+    }
+    return found;
+}
+
+void
+BCM2837USBController::DeviceUnplugged(UInt8 address)
+{
+    IOUSBDevice *device = copyNub(address);
+    if (device != NULL) {
+        IOLog("BCM2837USBController: device %u unplugged\n", address);
+        // Not synchronous: a mounted volume can hold its disk for long, and the
+        // other ports still have to be watched.
+        device->terminate(kIOServiceRequired);
+        device->release();
+    }
+    UpdateBootHeader();
+}
+
+bool
+BCM2837USBController::AddressReleased(UInt8 address)
+{
+    IOUSBDevice *device = copyNub(address);
+    if (device != NULL) {
+        device->release();
+        return false;
+    }
+
+    // Pipes a driver left open would otherwise meet the next device.
+    IOLockLock(fEndpointLock);
+    EndpointEntry **cursor = &fEndpoints;
+    while (*cursor != NULL) {
+        EndpointEntry *entry = *cursor;
+        if (entry->address == address) {
+            unparkLocked(entry);
+            *cursor = entry->next;
+            IOFree(entry, sizeof(*entry));
+        } else {
+            cursor = &entry->next;
+        }
+    }
+    IOLockUnlock(fEndpointLock);
+    return true;
 }
 
 void

@@ -8,53 +8,61 @@
  * Linux drivers/tty/serial/amba-pl011.c; the bring-up sequence follows Linux
  * drivers/bluetooth/btbcm.c and hci_bcm.c (citations at each step).
  *
- * Only runs with boot-arg bt=1. The controller stays powered off until
- * userland pushes the patch and calls up (BCM43430BluetoothUserClient).
+ * It is a PDUSBBluetooth, PureDarwin's Bluetooth controller class, with a UART
+ * in place of the USB pipes: the user client, the shared queue and so
+ * pdbluetoothd and the Bluetooth menu are upstream's, unchanged. Only what
+ * moves packets is overridden (probe, start, send, info).
+ *
+ * Runs where the device tree has a "bluetooth" node under the PL011, the 3B
+ * and 3B+; boot-arg bt=0 leaves the radio off.
  *
  * Threads and locks:
  *   - interruptOccurred() runs at primary interrupt level. It drains the RX
  *     FIFO into fRing, a single-producer/single-consumer byte ring: only it
  *     advances fRingHead and only the worker advances fRingTail, so no lock
  *     is needed (OSMemoryBarrier orders the data before the index).
- *   - The worker thread (threadMain) deframes H4 packets out of fRing. It
- *     hands a Command Complete/Status that matches the command in flight to
- *     sendCommand(), and queues everything else for readEvent(). It sleeps
- *     with a 10 ms timeout, so a wakeup lost at interrupt level (no lock can
- *     be taken there) costs latency, not data.
- *   - fEventLock (IOLock) covers the command handoff and the event queue.
- *   - fCmdLock serializes commands (one in flight); fOpLock serializes
- *     user-client operations (upload, up).
- *
- * netbt (docs/bluetooth-stack-plan.md S1): after the first successful up()
- * the driver attaches as HCI unit "bcmbt0" of NetBSD's netbt through
- * netbt_bridge.h. Once userland enables the unit (btconfig bcmbt0 up),
- * netbt owns the controller:
- *   - every received packet goes to netbt (the worker calls
- *     netbt_bridge_input; fWantOpcode matching and the user event queue are
- *     bypassed), and the user client's raw command/event methods refuse;
- *   - netbt's packets go out through fTxRing, an interrupt-driven TX ring
- *     under fTxLock (a spin lock taken with interrupts off in thread
- *     context, plain at interrupt level). bridgeTransmit() copies a packet
- *     in and fills the FIFO itself, then unmasks the TX interrupt only while
- *     bytes remain (Linux pl011_start_tx primes the FIFO the same way, since
- *     TXIS only fires on crossing the trigger level).
- * Before that, commands use the polled uartWrite() path as before.
+ *   - The worker thread (threadMain) deframes H4 packets out of fRing. During
+ *     the bring-up it hands the Command Complete/Status of the command in
+ *     flight to sendCommand(); once online, everything goes to the
+ *     superclass's queue. It sleeps with a 10 ms timeout, so a wakeup lost at
+ *     interrupt level (no lock can be taken there) costs latency, not data.
+ *   - The bring-up thread (bringUpMain) waits for the root file system,
+ *     patches the controller from /Library/Firmware/brcm, then publishes the
+ *     service. It ends there.
+ *   - fEventLock (IOLock) covers the command handoff; fCmdLock serializes
+ *     commands (one in flight). fLock and fWriteLock are the superclass's.
+ *   - The host's packets go out through fTxRing, an interrupt-driven TX ring
+ *     under fTxLock (a spin lock taken with interrupts off in thread context,
+ *     plain at interrupt level). send() fills the FIFO itself, then unmasks
+ *     the TX interrupt only while bytes remain (Linux pl011_start_tx primes
+ *     the FIFO the same way, since TXIS only fires on crossing the trigger
+ *     level). The bring-up uses the polled uartWrite() instead.
  */
 #ifndef _BCM43430BLUETOOTH_H
 #define _BCM43430BLUETOOTH_H
 
-#include <IOKit/IOService.h>
+#include "PDUSBBluetooth.h"
 #include <IOKit/IOLocks.h>
 #include <kern/thread.h>
 
-#include "BCM43430BluetoothShared.h"
+// H4 indicators and sizes; a packet here goes without its indicator.
+enum {
+	kBtH4Command = PDBT_H4_CMD,
+	kBtH4Acl     = PDBT_H4_ACL,
+	kBtH4Event   = PDBT_H4_EVT,
+	kBtPacketMax = PDBT_MAX_PACKET - 1,
+	kBtPatchMax  = 128 * 1024,
+};
 
-struct netbt_bridge;
+typedef struct {
+	uint8_t  type;
+	uint16_t len;
+	uint8_t  data[2 + 255];         // an event, the answer to a command
+} bt_packet;
 
-class BCM43430Bluetooth : public IOService
+class BCM43430Bluetooth : public PDUSBBluetooth
 {
 	OSDeclareDefaultStructors(BCM43430Bluetooth);
-	friend class BCM43430BluetoothUserClient;
 
 public:
 	virtual IOService *probe(IOService *provider, SInt32 *score) APPLE_KEXT_OVERRIDE;
@@ -62,20 +70,10 @@ public:
 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
 	virtual void free(void) APPLE_KEXT_OVERRIDE;
 
-	// User-client entry points (BCM43430BluetoothShared.h).
-	IOReturn uploadBegin(void);
-	IOReturn uploadChunk(uint32_t offset, const void *data, uint32_t len);
-	IOReturn up(void);
-	IOReturn identify(void);
-	IOReturn userCommand(const bt_command *cmd, bt_packet *out);
-	IOReturn readEvent(uint32_t timeoutMs, bt_packet *out);
-	void     getStatus(bt_status *out);
-	bool     netbtOwns(void) const { return fNetbtEnabled; }
-	bool     claimReader(void *owner);
-	void     releaseReader(void *owner);
+	virtual IOReturn send(UInt8 type, const UInt8 *b, UInt32 n) APPLE_KEXT_OVERRIDE;
+	virtual void info(struct pdbt_info *in) APPLE_KEXT_OVERRIDE;
 
 private:
-	IOService *fProvider;
 	IOMemoryMap *fRegMap;
 	volatile void *fRegBase;
 	uint32_t fUartClockHz;
@@ -84,15 +82,12 @@ private:
 
 	IOLock *fEventLock;
 	IOLock *fCmdLock;
-	IOLock *fOpLock;
-	thread_t fThread;
 	volatile bool fWake;
 
-	uint32_t fState;
 	bool     fFlowControl;          // RTS/CTS on the 43455 (3B+); boot-arg bt-flow=0 turns it off
 	char fLastError[96];
 
-	// Patch upload (under fOpLock).
+	// The .hcd file (bring-up thread only).
 	uint8_t *fPatch;
 	uint32_t fPatchLen;
 
@@ -105,13 +100,13 @@ private:
 	volatile uint32_t fRxBadAt;      // ring position just past a byte with a DR error flag
 
 	// H4 deframer (worker only).
-	uint8_t fPkt[2 + kBtPacketMax];
+	uint8_t fPkt[kBtPacketMax];
 	uint32_t fPktType, fPktHave, fPktNeed;
 	bool fPktInHeader;
 
 	// Counters.
 	volatile uint64_t fRxBytes, fTxBytes;
-	volatile uint32_t fRxOverruns, fRxErrors, fRingDrops, fResyncs, fEventDrops;
+	volatile uint32_t fRxOverruns, fRxErrors, fRingDrops, fResyncs;
 
 	// Command in flight (under fEventLock).
 	uint16_t fWantOpcode;            // 0 = none
@@ -119,23 +114,13 @@ private:
 	bt_packet *fResp;
 	int fCmdCredits;                 // Num_HCI_Command_Packets from the last CC/CS
 
-	// Event queue for userland (under fEventLock).
-	enum { kEvqSlots = 64 };
-	bt_packet *fEvq;
-	uint32_t fEvqHead, fEvqTail;
-	void *fReader;                   // the one user client allowed to read events
-
-	// netbt (see the header comment).
-	struct netbt_bridge *fBridge;
-	volatile bool fNetbtEnabled;
 	enum { kTxRingSize = 16 * 1024 };
 	uint8_t *fTxRing;
 	uint32_t fTxHead, fTxTail;       // under fTxLock
 	IOSimpleLock *fTxLock;
-	uint32_t fImsc;                  // shadow of IMSC, under fTxLock once netbt runs
-	volatile uint32_t fTxDrops;
+	uint32_t fImsc;                  // shadow of IMSC, under fTxLock once online
 
-	// Controller identity, from up().
+	// Controller identity, from bringUp().
 	uint8_t fBdaddr[6];              // display order
 	uint8_t fHciVersion, fLmpVersion;
 	uint16_t fHciRevision, fLmpSubversion;
@@ -175,18 +160,16 @@ private:
 	void flushRx(void);
 
 	IOReturn sendCommand(uint16_t opcode, const void *params, uint8_t plen,
-	    bt_packet *resp, uint32_t timeoutMs = 2000);
+	    bt_packet *resp, uint32_t timeoutMs = 10000);
 	IOReturn cmdStatusByte(uint16_t opcode, const void *params, uint8_t plen,
-	    bt_packet *resp, uint32_t timeoutMs = 2000);
+	    bt_packet *resp, uint32_t timeoutMs = 10000);
 	IOReturn bringUp(void);
 	IOReturn powerUpAndIdentify(bt_packet *resp, uint16_t *subver);
 	void     powerOff(void);
 	IOReturn downloadPatch(void);
 
-	void txFillLocked(void);
-	static int bridgeEnable(void *ctx);
-	static void bridgeDisable(void *ctx);
-	static int bridgeTransmit(void *ctx, const uint8_t *pkt, size_t len);
+	bool     loadPatch(uint16_t subver);
+	void     txFillLocked(void);
 
 	void deframe(void);
 	void dispatchPacket(uint32_t type, const uint8_t *p, uint32_t len);
@@ -195,6 +178,8 @@ private:
 	static void interruptOccurred(OSObject *target, void *refCon, IOService *nub, int source);
 	static void threadEntry(void *arg, wait_result_t wr);
 	void threadMain(void);
+	static void bringUpEntry(void *arg, wait_result_t wr);
+	void bringUpMain(void);
 };
 
 #endif /* _BCM43430BLUETOOTH_H */

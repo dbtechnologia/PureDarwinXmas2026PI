@@ -1,3 +1,18 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="README.md"><img src="assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+</p>
+<p align="center"><b>Início</b> · <a href="docs/catalog.md">Catálogo</a> · <a href="docs/implementation-audit.md">Auditoria</a> · <a href="docs/device-support.md">Placas</a> · <a href="docs/qemu-boot-evidence.md">Testes</a> · <a href="architecture.md">Arquitetura</a> · <a href="docs/backlog.md">Pendências</a></p>
+<table>
+  <tr>
+    <td width="33%" align="center"><a href="assets/docs/boot.png"><img src="assets/docs/boot.png" alt="Partida"></a><br><sub><b>Partida</b></sub></td>
+    <td width="33%" align="center"><a href="assets/docs/login.png"><img src="assets/docs/login.png" alt="Login"></a><br><sub><b>Login</b></sub></td>
+    <td width="33%" align="center"><a href="assets/docs/desktop.png"><img src="assets/docs/desktop.png" alt="Área de trabalho"></a><br><sub><b>Área de trabalho</b></sub></td>
+  </tr>
+</table>
+<p align="center"><sub>Telas da imagem atual no emulador, com o DTB do Pi 3B+.</sub></p>
+<!-- /cabecalho -->
+
 # PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+
 
 Este repositório tem um único produto: **PureDarwin 2026.12.1 / Darwin 25.5.0 / XNU 12377.121.6 para a família Raspberry Pi BCM2837**, limitado a estes modelos:
@@ -19,7 +34,7 @@ tools/build_puredarwin2026_rpi3_boot.sh
 
 Ele produz um artefato experimental usando `rpi_arm64_defconfig` e o control-DTB `bcm2837-rpi-3-b` compartilhado. O U-Boot entrega ao EFI loader o FDT real fornecido pelo firmware; esse FDT, e não o control-DTB, identifica a placa. Isso não substitui a validação física de cada modelo. A validação física em Pi 2 v1.2/v1.3, Pi 3B e Pi 3B+ continua obrigatória; não deve ser presumida.
 
-A imagem traz o desktop Argon do PureDarwin com AppKit, desenhado pela CPU, teclado, mouse e armazenamento USB, Ethernet dos três modelos e a saída de áudio P2. Wi-Fi, Bluetooth, som pelo HDMI e aceleração gráfica não estão na imagem. O que cada item já provou, e onde, está na [auditoria](docs/implementation-audit.md).
+A imagem traz o desktop Argon do PureDarwin com AppKit, desenhado pela CPU, teclado, mouse e armazenamento USB, Ethernet dos três modelos, som pelo P2 e pelo HDMI, e Wi-Fi e Bluetooth LE do 3B e do 3B+. Aceleração gráfica não está na imagem. O que cada item já provou, e onde, está na [auditoria](docs/implementation-audit.md).
 
 ## Regra de integração
 

@@ -1,3 +1,10 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+</p>
+<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <b>Pendências</b></p>
+<!-- /cabecalho -->
+
 # Pendências integrais — PureDarwin 2026 / BCM2837
 
 Este backlog substitui a lista resumida. A ordem é por dependência: boot e providers fundamentais primeiro; consumidores e serviços depois; interface gráfica e aceitação por último. Não marcar item como concluído apenas por existir fonte na árvore.

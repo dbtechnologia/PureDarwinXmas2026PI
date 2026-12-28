@@ -319,7 +319,7 @@ index 228d6bacc58..2eedbb1d24f 100644
 -	ret = video_bmp_display(dev, map_to_sysmem(data), -4, 4, true);
 +	show_stripes(dev, 0);
 +	video_sync(dev, true);
-+	mdelay(1500);
++	mdelay(500);
 +	video_clear(dev);
 +	/* Beside the header the kernel keeps, or centred where there is no room */
 +	ret = video_bmp_display(dev, map_to_sysmem(data),

@@ -1,3 +1,10 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+</p>
+<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<!-- /cabecalho -->
+
 # Bluetooth — Raspberry Pi 3B e 3B+
 
 ## Hardware por placa
@@ -12,7 +19,7 @@
 
 ## Integração do host stack
 
-O transporte HCI é específico do rádio, mas o host stack deve usar uma única implementação Darwin 25 para as placas. HCI, L2CAP, SDP, RFCOMM, HID e BLE precisam ter interfaces coerentes com IOKit e com os serviços userland.
+O driver é uma subclasse de `PDUSBBluetooth` e troca só o transporte, da USB para a UART. O `pdbluetoothd` do PureDarwin fala com ele pela mesma interface HCI (`PDBluetoothHCI.h`) dos adaptadores USB, e os menus falam com o `pdbluetoothd`. A pilha é só Bluetooth LE. A pilha NetBSD (`netbt`) dos testes `tools/bt_*_qemu_test.sh` é do XNU anterior e não entra nesta imagem. `bt=0` nos boot-args desliga o rádio.
 
 ## Validação
 

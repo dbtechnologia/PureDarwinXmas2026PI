@@ -1,3 +1,10 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+</p>
+<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<!-- /cabecalho -->
+
 # VideoCore IV / V3D — integração Darwin e AppKit
 
 As três placas alvo usam VideoCore IV/V3D na família BCM2837. O driver deve compartilhar o caminho do SoC e obter endereços, interrupções e reservas de memória exclusivamente do FDT de cada placa.

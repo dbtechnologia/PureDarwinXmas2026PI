@@ -224,7 +224,8 @@ extern int scnprintf(char *, size_t, const char *, ...) __printflike(3, 4);
 			break; \
 		assert_wait((event_t)(ev), (interruptible) ? THREAD_ABORTSAFE : THREAD_UNINT); \
 		if (cond) { \
-			clear_wait(current_thread(), THREAD_AWAKENED); \
+			/* clear_wait() is no KPI; the others woken re-check */ \
+			thread_wakeup((event_t)(ev)); \
 			break; \
 		} \
 		if (thread_block(THREAD_CONTINUE_NULL) == THREAD_INTERRUPTED) { \

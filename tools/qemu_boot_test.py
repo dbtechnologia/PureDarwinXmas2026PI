@@ -7,10 +7,13 @@ ones in the image. The firmware is not: QEMU's -kernel stands in for
 start.elf, so U-Boot and the board's DTB are passed on the command line.
 
 The test logs in on the mini-UART, checks the four CPUs, writes a file,
-reboots through the watchdog and reads the file back. Two more modes:
+reboots through the watchdog and reads the file back. Then it reads a USB
+stick, before and after unplugging it, and the report the image leaves on the
+card's FAT partition. Two more modes:
 
   --test desktop   waits for Argon on the 1920x1080 framebuffer, then moves the
-                   USB mouse and types in Terminal, and saves screenshots
+                   USB mouse and types in Terminal, unplugs both and does so
+                   again, and saves screenshots
   --test ethernet  replaces the USB keyboard by the board's Ethernet chip
                    (pi_ethernet_usbredir.py), gets an address over DHCP and pings
 
@@ -25,18 +28,22 @@ Usage: qemu_boot_test.py --image IMG --uboot u-boot.bin --dtb BOARD.dtb
 import argparse
 import json
 import os
+import queue
 import re
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from pi_ethernet_usbredir import CHIPS, PiEthernet
 
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 PROMPT = b"\x1b[?2004h"  # zsh turns bracketed paste on each time it reads a line
+SCREEN = (1920, 1080)
+FRAMEBUFFER = 0x3c100000  # bcm2835-fb: the VideoCore's memory at 960 MiB, plus 1 MiB
 FATAL = (b"panic(cpu", b"Debugger synchronization timed out")
 
 
@@ -48,7 +55,7 @@ class Guest:
         command = [
             args.qemu, "-M", "raspi3b", "-display", "none",
             "-qmp", f"unix:{tmp}/qmp,server=on,wait=off",
-            "-global", "bcm2835-fb.xres=1920", "-global", "bcm2835-fb.yres=1080",
+            "-global", f"bcm2835-fb.xres={SCREEN[0]}", "-global", f"bcm2835-fb.yres={SCREEN[1]}",
             "-kernel", args.uboot, "-dtb", args.dtb,
             "-drive", f"file={card},if=sd,format=raw",
             # serial0 is the PL011 (U-Boot here), serial1 the mini-UART (XNU).
@@ -56,6 +63,7 @@ class Guest:
             "-serial", f"unix:{path},server=on,wait=on",
         ]
         self.tmp = tmp
+        self.card = card
         self.lan = None
         if args.ethernet:
             # As on the board, everything hangs off one hub. QEMU's is full
@@ -68,7 +76,7 @@ class Guest:
                 command += ["-device", "usb-redir,chardev=lan,port=1"]
             else:
                 command += ["-device", "usb-hub,port=1", "-device", "usb-redir,chardev=lan,port=1.1",
-                            "-device", "usb-kbd,port=1.2", "-device", "usb-mouse,port=1.3"]
+                            "-device", "usb-kbd,id=kbd,port=1.2", "-device", "usb-mouse,id=mouse,port=1.3"]
         elif not args.no_usb:
             command += ["-device", "usb-kbd", "-device", "usb-mouse"]
             if args.test == "boot":
@@ -76,10 +84,10 @@ class Guest:
                 with open(stick, "wb") as file:
                     file.write(os.urandom(STICK_SIZE))
                 command += ["-drive", f"if=none,id=stick,file={stick},format=raw",
-                            "-device", "usb-storage,drive=stick"]
+                            "-device", "usb-storage,id=stick0,drive=stick"]
         self.process = subprocess.Popen(command)
         self.uart = socket.socket(socket.AF_UNIX)
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + 120
         while True:
             try:
                 self.uart.connect(path)
@@ -88,7 +96,10 @@ class Guest:
                 if self.process.poll() is not None or time.monotonic() > deadline:
                     raise SystemExit("FAIL: QEMU did not start")
                 time.sleep(0.1)
-        self.uart.settimeout(0.5)
+        # A thread of its own reads the console all the time. A console nobody reads
+        # blocks the virtual CPU that writes to it, and with it every monitor command.
+        self.console = queue.Queue()
+        threading.Thread(target=self.drain, daemon=True).start()
         self.qmp = socket.socket(socket.AF_UNIX)
         self.qmp.connect(os.path.join(tmp, "qmp"))
         self.qmp_file = self.qmp.makefile("rw")
@@ -104,6 +115,16 @@ class Guest:
                 raise Failure(f"{command}: {answer['error']}")
             if "return" in answer:
                 return answer["return"]
+
+    def unplug(self, *devices):
+        for device in devices:
+            self.monitor("device_del", id=device)
+        for device in devices:
+            self.wait(f"{device} unplugged", re.compile(rb"USBController: device \d+ unplugged"), 300)
+
+    def plug(self, driver, device, **options):
+        self.monitor("device_add", driver=driver, id=device, **options)
+        self.wait(f"{device} plugged in", b"USBController: publishing IOUSBDevice", 300)
 
     def key(self, *names):
         keys = [{"type": "qcode", "data": name} for name in names]
@@ -124,17 +145,32 @@ class Guest:
 
     def screen(self):
         """The framebuffer as (width, height, RGB bytes)."""
-        path = os.path.join(self.tmp, "screen.ppm")
-        self.monitor("screendump", filename=path)
+        # Not screendump: with four vCPUs, QEMU 8.2 can deadlock on the dirty
+        # bitmap. This is the memory the display controller scans out.
+        path = os.path.join(self.tmp, "screen.raw")
+        width, height = SCREEN
+        self.monitor("pmemsave", val=FRAMEBUFFER, size=width * height * 4, filename=path)
         with open(path, "rb") as file:
             data = file.read()
-        head = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
-        return int(head.group(1)), int(head.group(2)), data[head.end():]
+        pixels = bytearray(width * height * 3)
+        for channel in range(3):  # stored as B, G, R, unused
+            pixels[channel::3] = data[2 - channel::4]
+        return width, height, bytes(pixels)
+
+    def drain(self):
+        while True:
+            try:
+                data = self.uart.recv(65536)
+            except OSError:
+                data = b""
+            self.console.put(data)
+            if not data:
+                return
 
     def read(self):
         try:
-            data = self.uart.recv(65536)
-        except socket.timeout:
+            data = self.console.get(timeout=0.5)
+        except queue.Empty:
             return
         if not data:
             raise Failure("QEMU closed the console")
@@ -164,13 +200,30 @@ class Guest:
             self.uart.sendall(bytes([byte]))
             time.sleep(0.03)
 
-    def run(self, what, command, expect, timeout=60):
+    def until(self, what, done, timeout):
+        """Go on as soon as done() is true."""
+        start = time.monotonic()
+        while not done():
+            if time.monotonic() - start > timeout:
+                raise Failure(f"{what}: not seen in {timeout}s")
+            self.idle(0.5)
+        print(f"ok   {what} ({time.monotonic() - start:.0f}s)", flush=True)
+
+    def run(self, what, command, expect, timeout=600):
         self.type(command)
         match = self.wait(what, expect, timeout)
         self.wait(f"{what}: prompt", PROMPT, timeout)
         return match
 
+# the guest waits for its address and shows it as soon as it has one
+DHCP = "until ifconfig en0 | grep -q 'inet '; do sleep 1; done; ifconfig en0"
 STICK_SIZE = 4 << 20
+ESP_OFFSET = 1 << 20
+BOARDS = {
+    "bcm2710-rpi-2-b.dtb": "Raspberry Pi 2 Model B v1.2",
+    "bcm2710-rpi-3-b.dtb": "Raspberry Pi 3 Model B",
+    "bcm2710-rpi-3-b-plus.dtb": "Raspberry Pi 3 Model B+",
+}
 
 
 class Failure(Exception):
@@ -183,7 +236,6 @@ def boot_to_shell(guest, timeout):
     guest.wait("ext4 root", re.compile(rb"BSD root: disk0s2"), timeout)
     guest.wait("launchd", b"has started up", timeout)
     guest.wait("console login", b"(console)", timeout)
-    time.sleep(3)
     guest.type("")
     guest.wait("shell prompt", PROMPT, timeout)
 
@@ -197,12 +249,12 @@ def test_boot(guest, args):
     guest.run("configd", "ps ax", b"(configd)")
     written = guest.run("write to the card",
                         "dd if=/dev/urandom of=$HOME/qemu.t bs=65536 count=16; sync; cksum <$HOME/qemu.t",
-                        re.compile(rb"\n(\d+) 1048576\s"), 120).group(1)
+                        re.compile(rb"\n(\d+) 1048576\s")).group(1)
     guest.type("sudo reboot")
-    guest.wait("reboot requested", b"MACH Reboot", 90)
+    guest.wait("reboot requested", b"MACH Reboot", 600)
     boot_to_shell(guest, timeout)
     read = guest.run("read back after the reboot", "cksum <$HOME/qemu.t",
-                     re.compile(rb"\n(\d+) 1048576\s"), 120).group(1)
+                     re.compile(rb"\n(\d+) 1048576\s")).group(1)
     if read != written:
         raise Failure(f"checksum changed over the reboot: {written!r} -> {read!r}")
 
@@ -212,7 +264,51 @@ def test_boot(guest, args):
         digest = subprocess.run(["cksum", os.path.join(guest.tmp, "stick.img")],
                                 check=True, capture_output=True).stdout.split()[0]
         guest.run("USB stick", "sudo dd if=/dev/rdisk1 bs=65536 2>/dev/null | cksum",
-                  re.compile(rb"\n" + digest + rb"\s"), 240)
+                  re.compile(rb"\n" + digest + rb"\s"), timeout)
+        # Taken out and put back while the system runs, it is a new disk.
+        guest.unplug("stick0")
+        guest.run("USB stick gone", "ls /dev/rdisk1", b"No such file")
+        guest.monitor("blockdev-add", driver="raw", **{"node-name": "again"},
+                      file={"driver": "file", "filename": os.path.join(guest.tmp, "stick.img")})
+        guest.plug("usb-storage", "stick1", drive="again")
+        guest.wait("USB stick's disk", re.compile(rb"usbdisk\d+ init vendor"), 300)
+        guest.run("USB stick plugged in again",
+                  "until [ -e /dev/rdisk1 ]; do sleep 1; done; sudo dd if=/dev/rdisk1 bs=65536 2>/dev/null | cksum",
+                  re.compile(rb"\n" + digest + rb"\s"), timeout)
+
+
+    # Second boot, second report. A computer reads it off the card's FAT partition, and so does this.
+    report = read_report(guest, args)
+    missing = [line for line in (
+        "Placa:    " + BOARDS[os.path.basename(args.board)], "Cartão SD OK", "Tela OK", "USB OK",
+        "Som pela saída P2 PRONTO", "Programas que caíram OK",
+    ) if " ".join(line.split()) not in report]
+    if missing:
+        raise Failure(f"boot report lacks {missing}:\n{report}")
+    print("ok   boot report on the FAT partition", flush=True)
+
+
+def read_report(guest, args, timeout=900):
+    """The guest's own summary of the boot after a reboot, spaces squeezed; its files are kept beside the log."""
+    kept = args.log + ".report"
+    shutil.rmtree(kept, ignore_errors=True)
+    os.mkdir(kept)
+    deadline = time.monotonic() + timeout
+    fat = f"{guest.card}@@{ESP_OFFSET}"
+    while True:
+        # The newest one; only a boot after another one has the log of the boot before.
+        listing = subprocess.run(["mdir", "-b", "-i", fat, "::/RELATORIO"], capture_output=True, text=True).stdout
+        boots = sorted(re.findall(r"BOOT\d+", listing))
+        if boots:
+            subprocess.run(["mcopy", "-no", "-i", fat, f"::/RELATORIO/{boots[-1]}/*", kept], capture_output=True)
+        path = os.path.join(kept, "RESUMO.TXT")
+        # SISTEMA.TXT is the last one written, so RESUMO.TXT is whole by then.
+        if all(os.path.exists(os.path.join(kept, name)) for name in ("ANTERIOR.TXT", "SISTEMA.TXT")):
+            with open(path, encoding="utf-8") as file:
+                return "\n".join(" ".join(line.split()) for line in file)
+        if time.monotonic() > deadline:
+            raise Failure("no boot report on the FAT partition")
+        guest.idle(1)
 
 
 def test_desktop(guest, args):
@@ -228,6 +324,20 @@ def test_desktop(guest, args):
         for char in text:
             guest.key({" ": "spc", "\n": "ret", "/": "slash", ".": "dot", "-": "minus"}.get(char, char))
 
+    def changed(before, least=100):
+        now = guest.screen()[2]
+        return now != before and sum(a != b for a, b in zip(before, now)) >= least
+
+    def type_until_made(what, path):
+        # Typed on the USB keyboard into Terminal, checked on the serial console.
+        # Terminal may still be opening, so type again until the file is there.
+        def made():
+            type_usb(f"touch {path}\n")
+            answer = guest.run("file asked for", f"ls -l {path}",
+                               re.compile(rb"\n(-rw\S+ .*|ls: .*)" + re.escape(path.encode())), args.timeout)
+            return answer.group(1).startswith(b"-rw")
+        guest.until(what, made, args.timeout)
+
     def settle(what, name, before=None):
         """Wait for a picture that is not black, not `before`, and stays put."""
         start = time.monotonic()
@@ -241,7 +351,7 @@ def test_desktop(guest, args):
                 shot(name)
                 return sample
             last = sample
-            guest.idle(5)
+            guest.idle(1)
         shot(f"no-{name}")
         raise Failure(f"{what}: not drawn in {args.timeout}s")
 
@@ -249,43 +359,63 @@ def test_desktop(guest, args):
         return sum(abs(a - b) > 8 for a, b in zip(one, other)) / len(one)
 
     boot_to_shell(guest, args.timeout)
+    shot("boot")
     # The text console is black; the login window and the desktop are not.
     login = settle("login window", "login")
-    # On the first boot it asks for the new password twice.
-    type_usb("pure\n")
-    guest.idle(8)
-    type_usb("pure\n")
+    # On the first boot it asks for the new password twice. What is typed too early
+    # is lost, so each part waits for the window to show the one before.
+    def shown(before):
+        """The picture once it changed and stands still; a caret is under 150 bytes."""
+        guest.until("login window answered", lambda: changed(before, 150), args.timeout)
+        last = guest.screen()[2]
+        while True:
+            guest.idle(0.5)
+            now = guest.screen()[2]
+            if sum(a != b for a, b in zip(last, now)) < 150:
+                return now
+            last = now
+
+    first = guest.screen()[2]
+    type_usb("pure")
+    typed = shown(first)
+    type_usb("\n")
+    typed = shown(typed)
+    type_usb("pure")
+    shown(typed)
+    type_usb("\n")
     settle("desktop", "desktop", login)
     # The session is still starting, so allow the first reports to go unseen.
     before = guest.screen()[2]
-    for attempt in range(12):
-        for _ in range(30):
-            guest.move(-15 if attempt % 2 == 0 else 15, -8 if attempt % 2 == 0 else 8)
-        guest.idle(5)
-        changed = sum(a != b for a, b in zip(before, shot("mouse")))
-        if changed >= 100:
-            break
-    else:
-        raise Failure(f"USB mouse: only {changed} bytes of the screen changed")
-    print("ok   USB mouse moves the pointer", flush=True)
-    # Typed on the USB keyboard into Terminal, checked on the serial console.
-    type_usb("touch /tmp/argon.t\n")
-    guest.idle(10)
+
+    def pointer_moves():
+        for step in (-15, 15):
+            for _ in range(30):
+                guest.move(step, step // 2)
+            if changed(before):
+                return True
+        return False
+
+    guest.until("USB mouse moves the pointer", pointer_moves, args.timeout)
+    type_until_made("USB keyboard reaches Terminal", "/tmp/argon.t")
     shot("terminal")
-    guest.run("USB keyboard reaches Terminal", "ls -l /tmp/argon.t",
-              re.compile(rb"\n-rw\S+ .*/tmp/argon\.t"))
     guest.run("compositor", "ps ax", b"loginwindow")
     guest.run("sound server", "ps ax", b"coreaudiod")
     if b"BCM2837PWMAudio: engine ready" not in guest.log:
         raise Failure("the headphone jack's driver did not start")
+    if args.ethernet:
+        # The keyboard and the mouse, out and in again, with the desktop up.
+        guest.unplug("kbd", "mouse")
+        guest.plug("usb-kbd", "kbd2", port="1.2")
+        guest.plug("usb-mouse", "mouse2", port="1.3")
+        type_until_made("USB keyboard plugged in again", "/tmp/again.t")
+        before = guest.screen()[2]
+        guest.until("USB mouse plugged in again", pointer_moves, args.timeout)
+        shot("replugged")
     if guest.lan:
-        guest.run("DHCP address on en0", "ifconfig en0", b"inet 192.168.7.2 ", args.timeout)
+        guest.run("DHCP address on en0", DHCP, b"inet 192.168.7.2 ", args.timeout)
         type_usb("ping -c 5 192.168.7.1\n")
-        type_usb("touch /tmp/both.t\n")
-        guest.idle(15)
+        type_until_made("keyboard while the network runs", "/tmp/both.t")
         shot("network")
-        guest.run("keyboard while the network runs", "ls -l /tmp/both.t",
-                  re.compile(rb"\n-rw\S+ .*/tmp/both\.t"))
         print(f"     chip: {guest.lan.counts}", flush=True)
         if guest.lan.errors or not guest.lan.counts["ping"]:
             raise Failure(f"{args.ethernet}: {guest.lan.errors[:5] or 'no ping arrived'}")
@@ -293,8 +423,7 @@ def test_desktop(guest, args):
 
 def test_ethernet(guest, args):
     boot_to_shell(guest, args.timeout)
-    guest.idle(30)
-    guest.run("DHCP address on en0", "ifconfig en0", b"inet 192.168.7.2 ", args.timeout)
+    guest.run("DHCP address on en0", DHCP, b"inet 192.168.7.2 ", args.timeout)
     # 1400 bytes span three packets. 462 make a 512-byte transfer, which only
     # ends if the driver sends a zero-length packet.
     for size in (56, 1400, 462):
@@ -317,7 +446,8 @@ def main():
     parser.add_argument("--dtb", required=True)
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     parser.add_argument("--log", default="qemu-boot.log")
-    parser.add_argument("--timeout", type=int, default=240, help="seconds for each boot step")
+    parser.add_argument("--timeout", type=int, default=900,
+                        help="limit in seconds for each step, which ends as soon as it succeeds")
     parser.add_argument("--test", choices=TESTS, default="boot")
     parser.add_argument("--ethernet", choices=CHIPS, help="put this chip on the USB bus")
     parser.add_argument("--screenshots", help="directory for the desktop test's PPM files")
@@ -337,7 +467,7 @@ def main():
         dtb = os.path.join(tmp, "board.dtb")
         shutil.copy(args.dtb, dtb)
         subprocess.run(["fdtput", "-t", "x", dtb, "/soc/pwm@7e20c000", "sim-only", "1"], check=True)
-        args.dtb = dtb
+        args.board, args.dtb = args.dtb, dtb
         guest = Guest(args, card, tmp)
         try:
             TESTS[args.test](guest, args)

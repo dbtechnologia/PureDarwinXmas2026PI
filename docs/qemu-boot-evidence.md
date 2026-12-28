@@ -1,3 +1,10 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+</p>
+<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <b>Testes</b> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<!-- /cabecalho -->
+
 # Boot em QEMU: evidência, defeitos corrigidos e limites
 
 Data: 28-12-2026 (atualizado no mesmo dia com desktop e rede). PureDarwin `bc192982`, xnu-loader `19a56ca`, U-Boot v2026.10, QEMU 8.2.2 `raspi3b`.
@@ -92,6 +99,14 @@ Evidência: vídeos e fotos do monitor HDMI.
 | 18 | Leituras e escritas bulk com tamanho e prazo errados | A família fixada ignora `reqCount` e os prazos; RX bloqueava 5 s por consulta e o pacote de tamanho zero virava o buffer inteiro | `Read`/`Write` síncronos no controlador, consulta de 4 ms, ZLP real |
 | 19 | Panic ao ativar a `en0` | O kext era compilado sem `__PRIVATE_SPI__`. Os slots 2 a 5 da vtable de `IONetworkController` ficavam sem método e `IONetworkInterface::notifyDriver` chamava um deles. **Também ocorreria na placa** | Definição adicionada; o build recusa métodos de rede não resolvidos |
 | 20 | Link anunciado como 100 Mb/s por um instante | Uma leitura de PHY que falhava era tratada como zero | A consulta é descartada e repetida |
+| 21 | O kernel ignora o cache de bibliotecas: `vnode is not SIP-protected` | O XNU só mapeia um cache com `SF_RESTRICTED`, que o ext4 não trazia | O gerador da imagem grava o atributo |
+| 22 | Em seguida, `mapping #4/6 is not code-signed` | O cache tinha um mapeamento de tamanho zero, e `ubc_cs_is_range_codesigned` recusa tamanho zero | O construtor deixa essa região fora; o build confere |
+| 23 | Pendrive recolocado aparece sem conteúdo | O driver desistia no primeiro `READ CAPACITY`, recusado por `UNIT ATTENTION`. **Também ocorreria na placa** | `TEST UNIT READY` e `REQUEST SENSE` antes da leitura |
+| 24 | `lock-panic` com o emulador sobrecarregado | O limite de 0,5 s para um spinlock vence quando o computador não executa a CPU virtual que o segura | Boot-arg `ml-timeout-lock-panic-scale=4` |
+| 25 | O relatório automático não gravava | `df` mostra `root_device` em vez do disco | O número do disco vem do log do kernel. O log é gravado logo no início, antes da coleta mais demorada |
+| 26 | Uma linha `triggered unnest` por programa, com o cache ativo | Sem TPRO, o `dyld` de cada programa escreve em dados constantes do cache ao iniciar | O aviso fica desligado no BCM2837. `vm.shared_region_unnest_logging=1` liga |
+
+Um console que ninguém lê bloqueia a CPU virtual que escreve nele e, com ela, os comandos do monitor (`device_add`, `screendump`). Isso parecia travamento do sistema. O teste agora lê o console em uma thread própria e copia a tela com `pmemsave`.
 
 No QEMU 8.2 uma leitura de registrador falha de vez em quando com STALL. `hw/usb/hcd-dwc2.c` não cancela o pacote em andamento quando o canal é desabilitado, e a conclusão atrasada cai na transferência seguinte. É uma limitação do emulador.
 

@@ -1,26 +1,12 @@
 /*
- * User-client ABI between BCM43430Wifi (kernel) and /usr/sbin/wifi
- * (tools/userland_staging/wifi.c). Plain C, fixed-size structs, no
- * pointers, so both sides compile it unchanged.
+ * The driver's own records of a scan, a join and the link. The menus never see
+ * them: they talk apple80211 (IO80211Family's apple80211_ioctl.h), which
+ * BCM43430Wifi::apple80211Request() answers from these.
  */
 #ifndef _BCM43430WIFISHARED_H
 #define _BCM43430WIFISHARED_H
 
 #include <stdint.h>
-
-#define kBCM43430WifiClass "BCM43430Wifi"
-
-enum {
-	kWifiMethodUploadBegin = 0,  // no args: halt the chip's CPU, start a firmware upload
-	kWifiMethodUploadChunk = 1,  // scalar in: type, offset; struct in: <= kWifiChunkMax bytes
-	kWifiMethodBoot        = 2,  // no args: NVRAM, start CPU, CLM, init; attaches the interface
-	kWifiMethodScan        = 3,  // struct out: wifi_scan_results (blocks up to ~10 s)
-	kWifiMethodJoin        = 4,  // struct in: wifi_join (blocks up to ~20 s); kIOReturnNotPermitted = WPA2 handshake failed (wrong passphrase)
-	kWifiMethodLeave       = 5,  // no args
-	kWifiMethodStatus      = 6,  // struct out: wifi_status
-	kWifiMethodPower       = 7,  // scalar in: 1 = radio on (WLC_UP), 0 = off (disassociate, WLC_DOWN)
-	kWifiMethodCount
-};
 
 enum {
 	kWifiBlobFirmware = 0,
@@ -50,6 +36,8 @@ typedef struct {
 	uint8_t  channel;
 	int16_t  rssi;
 	uint16_t security;
+	uint16_t capability;    // 802.11 capability field
+	uint16_t beacon_int;    // in time units
 } wifi_scan_entry;
 
 #define kWifiMaxScan 64
@@ -61,6 +49,7 @@ typedef struct {
 
 typedef struct {
 	char ssid[33];
+	uint8_t bssid[6];      // the access point asked for, all zero for any
 	char passphrase[65];   // empty = open network; 8-63 chars = WPA2-PSK passphrase; 64 hex = PSK
 } wifi_join;
 

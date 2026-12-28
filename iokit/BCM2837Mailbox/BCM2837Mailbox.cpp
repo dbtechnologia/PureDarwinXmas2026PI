@@ -126,7 +126,7 @@ enum {
 
 /* Bounded, in microseconds - never spin forever waiting on the GPU. */
 enum {
-	kMailboxTimeoutUS = 100000, // 100ms
+	kMailboxTimeoutUS = 1000000, // 1 s; an answer ends the wait at once
 };
 
 static IOLock * volatile sLock = NULL;

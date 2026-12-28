@@ -246,3 +246,139 @@ index 8f9fd60d..4c62ec54 100644
  }
  
  OSIterator *IOUSBDevice::CreateInterfaceIterator(IOUSBFindInterfaceRequest *request)
+diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageClass.cpp b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageClass.cpp
+index d018474d5..336cb2ff2 100644
+--- a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageClass.cpp
++++ b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageClass.cpp
+@@ -51,7 +51,8 @@ struct BOTCommandStatusWrapper {
+ /* The transfers below are synchronous: passing a NULL completion to IOUSBPipe
+  * blocks until the transfer finishes, which is what the block storage path
+  * above us already expects, and what makes this usable before the root mount. */
+-#define kBOTTimeoutMs 5000
++// a slow stick may pause this long in the middle of a write; an answer ends the wait at once
++#define kBOTTimeoutMs 30000
+ 
+ bool
+ IOUSBMassStorageClass::start(IOService *provider)
+@@ -118,11 +119,27 @@ IOUSBMassStorageClass::stop(IOService *provider)
+         fDisk->release();
+         fDisk = NULL;
+     }
+-    if (fInterface)
++    if (fInterface && fInterface->isOpen(this))
+         fInterface->close(this);
+     super::stop(provider);
+ }
+ 
++// An unplugged interface cannot go away while it is open. The pipes go with it,
++// so no command may use them any more: a volume still mounted gets errors.
++bool
++IOUSBMassStorageClass::didTerminate(IOService *provider, IOOptionBits options, bool *defer)
++{
++    if (fBOTLock) {
++        IOLockLock(fBOTLock);
++        fBulkIn = NULL;
++        fBulkOut = NULL;
++        IOLockUnlock(fBOTLock);
++    }
++    if (fInterface && fInterface->isOpen(this))
++        fInterface->close(this);
++    return super::didTerminate(provider, options, defer);
++}
++
+ void
+ IOUSBMassStorageClass::free()
+ {
+diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageClass.h b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageClass.h
+index 5e2430bf0..06b1869a8 100644
+--- a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageClass.h
++++ b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageClass.h
+@@ -25,6 +25,7 @@ class IOUSBMassStorageClass: public IOService, public IOUSBBOTTransport
+ public:
+     bool start(IOService *provider) override;
+     void stop(IOService *provider) override;
++    bool didTerminate(IOService *provider, IOOptionBits options, bool *defer) override;
+     void free() override;
+ 
+     IOReturn botTransfer(const void *cb, UInt8 cbLen,
+diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageDisk.cpp b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageDisk.cpp
+index 13b929194..98f04db50 100644
+--- a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageDisk.cpp
++++ b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageDisk.cpp
+@@ -24,6 +24,10 @@ MSD_Log(const char *fmt, ...)
+ }
+ 
+ #define kMaxTransferBytes     (512U * 1024U)
++#define kReadyPollMs          20U
++#define kReadyLimitMs         30000U
++#define SCSI_TEST_UNIT_READY  0x00
++#define SCSI_REQUEST_SENSE    0x03
+ #define SCSI_INQUIRY          0x12
+ #define SCSI_READ_CAPACITY10  0x25
+ #define SCSI_MODE_SENSE6      0x1A
+@@ -58,7 +62,9 @@ IOUSBMassStorageDisk::initWithTransport(IOUSBBOTTransport *transport, UInt32 uni
+ 
+     if (!scsiInquiry())
+         MSD_Log("usbdisk%u: INQUIRY failed (continuing)", unit);
+-    if (!scsiReadCapacity10())
++    if (!waitUntilReady())
++        MSD_Log("usbdisk%u: no medium, or not ready", unit);
++    else if (!scsiReadCapacity10())
+         MSD_Log("usbdisk%u: READ CAPACITY(10) failed", unit);
+     if (!scsiModeSenseWP(&fWriteProtected))
+         MSD_Log("usbdisk%u: MODE SENSE failed, taking it as writable", unit);
+@@ -88,6 +94,42 @@ IOUSBMassStorageDisk::free()
+     super::free();
+ }
+ 
++// A disk just plugged in fails its first command to report the power-on (UNIT
++// ATTENTION), and may need time to spin up (NOT READY). Go on as soon as it is
++// ready; give up at once without a medium or when the device no longer answers.
++bool
++IOUSBMassStorageDisk::waitUntilReady()
++{
++    const UInt8 testReady[6] = { SCSI_TEST_UNIT_READY, 0, 0, 0, 0, 0 };
++    const UInt8 requestSense[6] = { SCSI_REQUEST_SENSE, 0, 0, 0, 18, 0 };
++    IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithOptions(
++        kernel_task, kIODirectionInOut, 18);
++    if (!buf) return false;
++    const UInt8 *sense = (const UInt8 *)buf->getBytesNoCopy();
++
++    bool ready = false;
++    for (UInt32 waited = 0; waited < kReadyLimitMs; waited += kReadyPollMs) {
++        if (fTransport->botTransfer(testReady, sizeof(testReady), 0, true, NULL, 0) == kIOReturnSuccess) {
++            ready = true;
++            break;
++        }
++        bzero(buf->getBytesNoCopy(), 18);
++        IOReturn ret = fTransport->botTransfer(requestSense, sizeof(requestSense), 18, true, buf, 0);
++        if (ret != kIOReturnSuccess && ret != kIOReturnUnderrun)
++            break;
++        const UInt8 key = sense[2] & 0x0F;
++        if (sense[12] == 0x3A)              // medium not present
++            break;
++        if (key == 0x06)                    // unit attention: cleared by reading it
++            continue;
++        if (key != 0x02 && key != 0x00)     // neither "not ready" nor "no sense"
++            break;
++        IOSleep(kReadyPollMs);
++    }
++    buf->release();
++    return ready;
++}
++
+ // MODE SENSE header only, the write-protect bit is bit 7 of the device-specific parameter.
+ // Some devices only take the 10-byte form
+ bool
+diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageDisk.h b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageDisk.h
+index 4fdb12615..687cd902c 100644
+--- a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageDisk.h
++++ b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBMassStorage/IOUSBMassStorageDisk.h
+@@ -60,6 +60,7 @@ private:
+     char fProductStr[17];
+     char fRevisionStr[5];
+ 
++    bool waitUntilReady();
+     bool scsiInquiry();
+     bool scsiModeSenseWP(bool *wp);
+     bool fWriteProtected;

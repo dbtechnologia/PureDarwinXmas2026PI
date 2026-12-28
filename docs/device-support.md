@@ -1,3 +1,10 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+</p>
+<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <b>Placas</b> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<!-- /cabecalho -->
+
 # Compatibilidade de placas Raspberry Pi
 
 ## Escopo oficial
@@ -40,9 +47,10 @@ A imagem inicializa até o shell root em QEMU `raspi3b`, com os três DTBs de fi
 
 - **Em execução no QEMU:** QA7/ARMCTRL, quatro CPUs, mailbox, cartão no SDHOST, DWC2/USB com teclado e mouse, console HDMI e serial, reboot, desktop Argon (AppKit, desenhado pela CPU) e as duas Ethernet, LAN7800 e LAN9514, em modelos nossos dos chips, com DHCP e ping.
 - **Na imagem, sem prova na placa:** áudio P2 (no QEMU os registradores são simulados) e a correção de USB que mantém teclado e mouse vivos junto com a rede.
-- **Fora da imagem:** Wi-Fi, Bluetooth, VCHIQ (som pelo HDMI) e V3D.
+- **Na imagem, sem como exercitar no QEMU:** Wi-Fi e Bluetooth do 3B e do 3B+, e som pelo HDMI (VCHIQ). O emulador só mostra que carregam e que a ausência do hardware não atrapalha.
+- **Fora da imagem:** V3D.
 
-O cartão SD fica no SDHOST (`mmc@7e202000`), como no FDT oficial; o controlador Arasan (`mmcnr@7e300000`) é o do rádio. `wifi=0` nos boot-args devolve o cartão ao Arasan. O desktop está descrito em [framebuffer](framebuffer-mapping.md). Consulte [auditoria integral](implementation-audit.md) para a matriz por camada.
+O cartão SD fica no SDHOST (`mmc@7e202000`), como no FDT oficial; o controlador Arasan (`mmcnr@7e300000`) é o do rádio. Ele só entra em modo SDIO quando o DTB tem o nó `wifi`. `wifi=0` e `bt=0` nos boot-args desligam os rádios. O desktop está descrito em [framebuffer](framebuffer-mapping.md). Consulte [auditoria integral](implementation-audit.md) para a matriz por camada.
 
 ## Device Trees de firmware
 

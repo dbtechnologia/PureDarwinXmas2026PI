@@ -226,7 +226,7 @@ BCM2837SDHost::sendCommand(uint8_t idx, uint32_t arg, int respType, uint32_t res
     uint32_t dataFlags, uint32_t blockSize, uint32_t blockCount)
 {
 	uint32_t cmd;
-	if (!waitCmdIdle(100000, &cmd)) {
+	if (!waitCmdIdle(1000000, &cmd)) {
 		IOLog("BCM2837SDHost: previous command never completed (before CMD%u)\n", idx);
 		dumpRegs("stuck NEW_FLAG");
 		return false;
@@ -313,7 +313,7 @@ BCM2837SDHost::sendCommand(uint8_t idx, uint32_t arg, int respType, uint32_t res
 			if (hsts & (kHstsBusyIrpt | kHstsErrorMask)) {
 				break;
 			}
-			if (waitedMs >= 1000) {
+			if (waitedMs >= 5000) {
 				IOLog("BCM2837SDHost: CMD%u busy never ended\n", idx);
 				dumpRegs("busy timeout");
 				return false;
@@ -346,12 +346,15 @@ BCM2837SDHost::sendCommand(uint8_t idx, uint32_t arg, int respType, uint32_t res
 	return true;
 }
 
+// The next word ends the wait at once; a worn card gets ten times Linux's limit.
+static const uint32_t kPioLimitMs = 5000;
+
 bool
 BCM2837SDHost::pioTransfer(bool isRead, uint32_t *buf, uint32_t words)
 {
 	// bcm2835_transfer_block_pio(): the FIFO fill level is SDEDM bits 8:4.
 	uint64_t deadline;
-	clock_interval_to_deadline(500, kMillisecondScale, &deadline);
+	clock_interval_to_deadline(kPioLimitMs, kMillisecondScale, &deadline);
 	while (words > 0) {
 		uint32_t edm = readReg(kRegEdm);
 		uint32_t level = (edm >> 4) & 0x1f;
@@ -380,11 +383,11 @@ BCM2837SDHost::pioTransfer(bool isRead, uint32_t *buf, uint32_t words)
 		if (avail > words) {
 			avail = words;
 		}
-		// The 500 ms is per block in Linux (bcm2835_transfer_block_pio()
+		// The limit is per block in Linux, 500 ms there (bcm2835_transfer_block_pio()
 		// is called once per block), and a card may hold off a block for
 		// up to 250 ms during a multi-block write. Restart it on progress
 		// rather than spending it on the whole chunk.
-		clock_interval_to_deadline(500, kMillisecondScale, &deadline);
+		clock_interval_to_deadline(kPioLimitMs, kMillisecondScale, &deadline);
 		words -= avail;
 		while (avail--) {
 			if (isRead) {
@@ -531,7 +534,7 @@ BCM2837SDHost::cardIdentify(void)
 
 	uint32_t ocr = 0;
 	bool ready = false;
-	for (int i = 0; i < 100; i++) {
+	for (int i = 0; i < 500; i++) {
 		uint32_t r55[4], r41[4];
 		if (!sendCommand(55, 0, kRespShort, r55)) {
 			break;
@@ -829,7 +832,7 @@ BCM2837SDHost::writeBlocks(uint64_t start, uint32_t n, const void *buf)
 	if (!waitFsmIdle(false)) {
 		ok = false;
 	}
-	if (!waitCardReady(1000)) {
+	if (!waitCardReady(10000)) {
 		ok = false;
 	}
 	return dataOk("write", start, n) && ok;

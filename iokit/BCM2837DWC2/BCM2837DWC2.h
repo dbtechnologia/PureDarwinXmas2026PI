@@ -441,6 +441,15 @@ struct DWC2USBDevice {
 	uint16_t bulkInMax;
 	uint16_t bulkOutMax;
 	uint16_t intrInMax;
+	uint8_t  hubPorts;        // ports of a hub that has been walked, else 0
+	uint8_t  slotState;       // kUSBSlot*, once the device has been unplugged
+	bool     published;       // its nub was handed to IOKit
+};
+
+enum {
+	kUSBSlotNormal   = 0,
+	kUSBSlotLeaving  = 1,     // unplugged, its IOUSBDevice is still going away
+	kUSBSlotReusable = 2,     // free: slot and address may be given again
 };
 
 #define kDWC2MaxDevices 16
@@ -668,6 +677,21 @@ private:
 	// Serializes reenumerateDevice() (DAR-373): at most one device at
 	// address 0 at a time.
 	IOLock                  *fEnumLock;
+
+	/*
+	 * Hot plug. One thread reads the status of every hub port and removes or
+	 * enumerates what changed. fTopologyLock keeps it and a controller
+	 * recovery, which both add and remove nubs, apart. Taken before fEnumLock.
+	 */
+	IOLock                  *fTopologyLock;
+	volatile bool            fHotplugRunning;
+	static void hotplugMain(void *owner, wait_result_t);
+	void hotplugPass(void);
+	bool hotplugScanHub(DWC2USBDevice *hub);
+	void hotplugAttach(DWC2USBDevice *hub, uint8_t port);
+	void markUnplugged(DWC2USBDevice *dev);
+	DWC2USBDevice *childAtPort(uint8_t hubAddr, uint8_t port);
+	DWC2USBDevice *reusableSlot(void);
 
 	/*
 	 * The real IOUSBFamily controller layered over this driver, and the
@@ -1008,7 +1032,7 @@ private:
 	                      uint16_t *status, uint16_t *change);
 	// `tier` is the hub's depth below the root port (the root-port hub is 1).
 	bool hubEnumeratePorts(DWC2USBDevice *hub, uint32_t tier);
-	bool lan7800Enumerated(void) const;
+	bool boardEthernetEnumerated(void) const;
 	bool resetHubPort(DWC2USBDevice *hub, uint8_t port, uint8_t *speed,
 	                  uint8_t *splitHubAddr, uint8_t *splitHubPort);
 	DWC2USBDevice *deviceByAddress(uint8_t address);

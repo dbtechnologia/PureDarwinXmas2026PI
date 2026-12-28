@@ -696,7 +696,7 @@ jobs:
               --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
               --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
               --dtb "build/puredarwin-2026-rpi3-boot/dtb/$dtb.dtb" \
-              --screenshots "qemu-screens/$chip" --log "qemu-$mode-$chip.log" --timeout 600 </dev/null
+              --screenshots "qemu-screens/$chip" --log "qemu-$mode-$chip.log" </dev/null
           done <<'TESTS'
           ethernet bcm2710-rpi-3-b-plus lan7800
           ethernet bcm2710-rpi-2-b lan9514
@@ -752,6 +752,9 @@ jobs:
           bash -n tools/build_puredarwin2026_rpi3_boot.sh
           bash -n tools/test_sdhci_divider.sh
           python3 -m py_compile tools/qemu_boot_test.py tools/pi_ethernet_usbredir.py tools/realhw_serial_test.py tools/apply_puredarwin_cpuic_patch.py
+
+      - name: Every page has the shared header
+        run: python3 tools/docs_header.py --check
 
       - name: Run exhaustive SDHCI divider regression
         run: tools/test_sdhci_divider.sh

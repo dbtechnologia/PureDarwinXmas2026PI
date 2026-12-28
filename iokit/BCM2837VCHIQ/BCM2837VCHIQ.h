@@ -2,9 +2,10 @@
  * BCM2837VCHIQ - the ARM side of VCHIQ, the message queue between the ARM
  * and the VideoCore VPU firmware. Everything the firmware offers the ARM
  * beyond the property mailbox goes over it: on the Pi 3 the H.264/MPEG-4
- * hardware decoder and encoder, the ISP, the camera, audio. Its clients
- * here are userland's (MMAL, through the raspberrypi/userland VCHIQ library
- * and BCM2837VCHIQUserClient).
+ * hardware decoder and encoder, the ISP, the camera, audio. Its client here
+ * is BCM2837HDMIAudio, the sound of the HDMI output. The Linux file
+ * operations (vchiq_dev.c, BCM2837VCHIQUserClient) are not built: they serve
+ * Raspberry Pi's own userland libraries, which PureDarwin does not carry.
  *
  * ================================ SCOPE ================================
  * The protocol core is Linux's (drivers/staging/vc04_services/interface/
@@ -32,9 +33,10 @@
  *     VPU writes into the shared block instead of the client's memory.
  *
  * ============================== TESTING ===============================
- * QEMU raspi3 has no VPU: the firmware property is unanswered and start()
- * declines. The "vchiq" DT node is only present in builds that define
- * RPI3_HAVE_VCHIQ (rpi3-realhw.dts). Boot-arg vchiq=0 disables the driver;
+ * QEMU raspi3 has no VPU: the connection never completes there, so the
+ * service is not registered and nothing else starts. The node is
+ * mailbox@7e00b840 of the firmware's device tree, on all three boards, named
+ * "vchiq" by the loader. Boot-arg vchiq=0 disables the driver;
  * vchiq-log=<0-7> sets the core's log levels (Linux's module parameters,
  * VCHIQ_LOG_*; default 4, warnings).
  */
@@ -44,7 +46,15 @@
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
-#include "BCM2837VCHIQUAPI.h"
+#include <kern/thread.h>
+
+/* The in-kernel client interface (Linux include/linux/raspberrypi/vchiq.h). */
+extern "C" {
+#ifndef __user
+#define __user
+#endif
+#include "vchiq.h"
+}
 
 class BCM2837VCHIQ : public IOService {
 	OSDeclareDefaultStructors(BCM2837VCHIQ)
@@ -56,10 +66,16 @@ public:
 	/* The doorbell registers, for vchiq_xnu_ring_doorbell(). */
 	static volatile uint32_t *sBells;
 
+	/* Connected for as long as the service is registered. */
+	struct vchiq_instance *instance(void) const { return fInstance; }
+
 private:
 	static void interruptOccurred(OSObject *target, void *refCon, IOService *nub, int source);
 
+	static void connectEntry(void *arg, wait_result_t wr);
+
 	IOMemoryMap *fRegMap;
+	struct vchiq_instance *fInstance;
 	bool fIRQRegistered;
 };
 
