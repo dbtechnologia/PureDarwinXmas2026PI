@@ -9,6 +9,7 @@
 #include "BCM2837Mailbox.h"
 #include "BCM2837USBController.h"
 
+#include <IOKit/IOBSD.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -22,7 +23,6 @@ extern "C" int cpu_number(void);
 // netboot-root case - see the long comment at the call site below for why
 // it had to be exposed here too. extern "C" because IOKitBSDInit.cpp
 // defines it inside its own top-level `extern "C" { ... }` block.
-extern "C" bool IORegisterNetworkInterface(IOService *netif);
 
 #define super IOService
 OSDefineMetaClassAndStructors(BCM2837DWC2, IOService);
@@ -2337,39 +2337,9 @@ BCM2837DWC2::start(IOService *provider)
 	BCM2837Mailbox::primeBoardIdentity();
 
 	/*
-	 * The one IONetworkStack instance this kernel ever creates.
-	 *
-	 * This used to live inside the SMSC block below, which made it
-	 * real-hardware-only: under QEMU no SMSC part enumerates, so no stack was
-	 * ever created, so any IOEthernetInterface published by any other driver
-	 * could never reach BSD. That is no longer a hypothetical - the real
-	 * AppleUSBCDCECMData driver publishes exactly such an interface for
-	 * QEMU's usb-net once the IOUSBController below starts publishing nubs
-	 * (DAR-243). Nothing in this hand-built personality tree
-	 * (BCM2837Personalities.cpp) ever matches or starts an IONetworkStack,
-	 * and IOService::serviceMatching("IONetworkStack") only finds an
-	 * ALREADY-registered instance rather than creating one, so if this does
-	 * not run, IORegisterNetworkInterface() blocks forever in
-	 * waitForService().
-	 *
-	 * It must exist before any interface is published, hence here rather than
-	 * after the driver blocks below.
+	 * IONetworkStack is not created here: IONetworkingFamily's own personality
+	 * starts the one instance once IOResources publishes IOBSD.
 	 */
-	IONetworkStack *stack = new IONetworkStack;
-	if (stack != NULL && stack->init() && stack->attach(this)) {
-		if (stack->start(this)) {
-			fNetworkStack = stack;
-		} else {
-			IOLog("BCM2837DWC2: IONetworkStack start() failed - no interface can reach BSD\n");
-			stack->detach(this);
-			stack->release();
-		}
-	} else {
-		IOLog("BCM2837DWC2: IONetworkStack init/attach failed - no interface can reach BSD\n");
-		if (stack != NULL) {
-			stack->release();
-		}
-	}
 
 	/*
 	 * On real macOS, naming an interface and attaching it to BSD is driven
@@ -2759,7 +2729,7 @@ BCM2837DWC2::recoverController(void)
 }
 
 /*
- * Fallback for registerInterfaceWithBSD(): ask IONetworkStack to name and
+ * For registerInterfaceWithBSD(): ask IONetworkStack to name and
  * BSD-attach one interface the way Apple's own namer does. configd's
  * InterfaceNamer passes the interface's registry entry ID, the unit, and
  * kIONetworkStackRegisterInterfaceWithLowestUnit (configd
@@ -2767,23 +2737,19 @@ BCM2837DWC2::recoverController(void)
  * :1427-1449, :2988-2993), and IONetworkStack::setProperties() finds it
  * with registryEntryIDMatching() (IONetworkStack.cpp:968-1000).
  *
- * The first attempt stays IORegisterNetworkInterface() (IOKitBSDInit.cpp:
- * 272-341), which looks the interface up by service-plane PATH
- * (IORegistryEntry::fromPath, IONetworkStack.cpp:1003-1010), because only
- * that one works from inside the publish notification: the entry-ID lookup
- * goes through getMatchingServices() and finds nothing yet (QEMU,
- * 2026-09-25). After a DAR-352 controller recovery on real hardware the
- * path fails instead: the re-bound interface's own path resolved to
- * nothing, because fromPath walks by name@location and the old,
- * still-terminating VendorSpecificDevice@110000 has the same one. An entry
- * ID names exactly one object, so registerInterfaceWithBSD() retries by ID
- * from a thread call, after the notification has returned.
+ * The lookup finds nothing while the interface's publish notification is
+ * still running, so registerInterfaceWithBSD() does it from a thread call.
  */
 static bool
 nameInterfaceByEntryID(IOService *netif)
 {
-	IOService *stack = IOService::waitForService(
-		IOService::serviceMatching("IONetworkStack"));
+	// The stack starts with IOBSD, which can be long after USB enumeration.
+	OSDictionary *match = IOService::serviceMatching("IONetworkStack");
+	if (match == NULL) {
+		return false;
+	}
+	IOService *stack = IOService::waitForMatchingService(match, 30ULL * NSEC_PER_SEC);
+	match->release();
 	if (stack == NULL) {
 		return false;
 	}
@@ -2799,37 +2765,12 @@ nameInterfaceByEntryID(IOService *netif)
 		dict->setObject(kIOInterfaceUnit, unit);
 		stack->setProperties(dict);
 	}
+	stack->release();
 	OSSafeReleaseNULL(dict);
 	OSSafeReleaseNULL(cmd);
 	OSSafeReleaseNULL(unit);
 	OSSafeReleaseNULL(id);
-	return netif->getProperty(gIOBSDNameKey) != NULL;
-}
-
-/*
- * Diagnostic for a naming failure: does the interface's own service-plane
- * path resolve back to it? (IORegisterNetworkInterface()'s lookup, above.)
- */
-static void
-logInterfacePathLookup(IOService *netif)
-{
-	enum { kMaxPathLen = 512 };
-	char *buf = (char *)IOMalloc(kMaxPathLen);
-	if (buf == NULL) {
-		return;
-	}
-	int len = kMaxPathLen;
-	if (netif->getPath(buf, &len, gIOServicePlane)) {
-		IORegistryEntry *e = IORegistryEntry::fromPath(buf);
-		IOLog("BCM2837DWC2: interface id 0x%llx path %s -> %s%s\n",
-		    netif->getRegistryEntryID(), buf,
-		    (e == NULL) ? "nothing" : (e == netif ? "itself" : "a DIFFERENT entry"),
-		    (e != NULL && e != netif && e->inPlane(gIOServicePlane) &&
-		    OSDynamicCast(IOService, e) && ((IOService *)e)->isInactive())
-		    ? " (inactive)" : "");
-		OSSafeReleaseNULL(e);
-	}
-	IOFree(buf, kMaxPathLen);
+	return netif->getProperty(kIOBSDNameKey) != NULL;
 }
 
 // registerInterfaceWithBSD()'s entry-ID retry: every 100 ms, up to 5 s.
@@ -2848,7 +2789,7 @@ logInterfacePathLookup(IOService *netif)
  * start()'s direct call and interfacePublished()'s notification callback
  * are documented (see the call site in start()) as asynchronous with
  * respect to each other, so two threads can both observe
- * getProperty(gIOBSDNameKey) == NULL before either has called
+ * getProperty(kIOBSDNameKey) == NULL before either has called
  * IORegisterNetworkInterface(). fBSDRegisterLock closes that window: the
  * check and the register call now happen as one atomic section.
  */
@@ -2859,27 +2800,15 @@ BCM2837DWC2::registerInterfaceWithBSD(IOService *netif)
 		return;
 	}
 	IOLockLock(fBSDRegisterLock);
-	// gIOBSDNameKey, not the kIOBSDNameKey string macro: that one lives in
-	// <IOKit/IOBSD.h>, while the OSSymbol is already declared by IOService.h
-	// and is what the property is actually keyed on.
-	if (netif->getProperty(gIOBSDNameKey) != NULL) {
+	// The string key: the gIOBSDNameKey symbol is not a KPI export.
+	if (netif->getProperty(kIOBSDNameKey) != NULL) {
 		IOLockUnlock(fBSDRegisterLock);
 		return; // already named and attached
 	}
-	// dwc2-test-name-by-id=1 skips the path attempt so QEMU, where it never
-	// fails, can exercise the entry-ID retry below.
-	uint32_t testByID = 0;
-	PE_parse_boot_argn("dwc2-test-name-by-id", &testByID, sizeof(testByID));
-	bool ok = (testByID == 0) && IORegisterNetworkInterface(netif);
-	if (ok) {
-		IOLockUnlock(fBSDRegisterLock);
-		return;
-	}
-	// See nameInterfaceByEntryID(). The entry-ID lookup cannot see the
-	// interface until its publish notification (this call) has finished,
-	// so retry it from fBSDRetryCall, as configd's namer runs after the
-	// interface is registered rather than inside its notification.
-	logInterfacePathLookup(netif);
+	// IORegisterNetworkInterface() is not a KPI export in XNU 12377, so the
+	// entry-ID path is the only one. It cannot see the interface until its
+	// publish notification (this call) has finished, so it runs from
+	// fBSDRetryCall, as configd's namer runs after the interface is registered.
 	fBSDPending->setObject(netif);
 	fBSDRetries = 0;
 	IOLockUnlock(fBSDRegisterLock);
@@ -2927,7 +2856,7 @@ BCM2837DWC2::retryPendingBSDNames(void)
 			 * IONetworkStack.cpp:684-690), so nothing needs the lock here.
 			 */
 			bool gone = netif->isInactive();
-			bool named = !gone && (netif->getProperty(gIOBSDNameKey) != NULL ||
+			bool named = !gone && (netif->getProperty(kIOBSDNameKey) != NULL ||
 			    nameInterfaceByEntryID(netif));
 			IOLockLock(fBSDRegisterLock);
 			if (gone || named) {
@@ -3017,12 +2946,6 @@ BCM2837DWC2::stop(IOService *provider)
 		fEthernetDriver = NULL;
 	}
 
-	if (fNetworkStack != NULL) {
-		fNetworkStack->stop(this);
-		fNetworkStack->detach(this);
-		fNetworkStack->release();
-		fNetworkStack = NULL;
-	}
 
 	if (fRegBase != NULL) {
 		// Drop port power and mask everything, so a subsequent driver (or

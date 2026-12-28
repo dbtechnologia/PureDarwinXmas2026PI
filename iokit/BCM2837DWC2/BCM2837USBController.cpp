@@ -14,11 +14,14 @@
 
 #define super IOUSBController
 OSDefineMetaClassAndStructors(BCM2837USBController, IOUSBController);
-OSDefineMetaClassAndStructors(BCM2837USBPortPolicy, IOUSBHubPolicyMaker);
 
 namespace {
 static const UInt32 kBCM2837USBStagingBytes = 64U * 1024U;
-static const UInt32 kBCM2837USBTransferTimeoutMS = 1000U;
+// Same bound as upstream's RavynXHCIUSBBus for bulk transfers.
+static const UInt32 kBCM2837USBTransferTimeoutMS = 5000U;
+// An interrupt IN read is asked again at this rate until the device has data.
+static const UInt32 kBCM2837USBInterruptAttemptMS = 1U;
+static const UInt32 kBCM2837USBInterruptPollMS = 8U;
 
 static UInt8
 endpointDirection(const IOUSBController::Endpoint *endpoint)
@@ -248,15 +251,19 @@ BCM2837USBController::UIMAbortPipe(USBDeviceAddress address, Endpoint *endpoint)
 
     /*
      * The pinned IOUSBController implementation dispatches transfers
-     * synchronously. UIMReadWrite holds fEndpointLock until the request has
-     * completed, so reaching this lock proves there is no queued transfer
-     * left to abort. This is not an asynchronous cancellation implementation.
+     * synchronously. A bulk or control request holds fEndpointLock until it
+     * completes, so there is nothing left to abort once we have the lock. An
+     * interrupt IN read drops it between polls: the new generation ends it.
      */
     const UInt8 number = (UInt8)(endpoint->number & 0x0f);
     const UInt8 direction = endpoint->transferType == kUSBControl
         ? 0 : endpointDirection(endpoint);
     IOLockLock(fEndpointLock);
-    const bool exists = findEndpointLocked(address, number, direction) != NULL;
+    EndpointEntry *entry = findEndpointLocked(address, number, direction);
+    const bool exists = entry != NULL;
+    if (exists) {
+        entry->abortGeneration++;
+    }
     IOLockUnlock(fEndpointLock);
     return exists ? kIOReturnSuccess : kIOReturnNoDevice;
 }
@@ -379,6 +386,50 @@ BCM2837USBController::UIMReadWrite(IOMemoryDescriptor *buffer,
 
     UInt32 completed = 0;
     IOReturn ret = kIOReturnSuccess;
+
+    if (entry->geometry.transferType == kUSBInterrupt && !isWrite &&
+        totalLength != 0) {
+        // An idle keyboard NAKs for as long as nobody types. That is not an
+        // error: like upstream's xHCI bus, wait until there is data, the pipe
+        // is aborted or closed, or the controller goes away. Neither this lock
+        // nor the engine's is held between polls, so other devices proceed.
+        const UInt32 generation = entry->abortGeneration;
+        const UInt32 chunk = totalLength > fStagingSize
+            ? fStagingSize : (UInt32)totalLength;
+        for (;;) {
+            UInt32 moved = 0;
+            ret = fDWC2->transfer(&entry->hardware, fStaging, chunk, &moved,
+                                  kBCM2837USBInterruptAttemptMS);
+            if (moved != 0) {
+                completed = (UInt32)buffer->writeBytes(0, fStaging, moved);
+                ret = completed == moved ? kIOReturnSuccess : kIOReturnUnderrun;
+            }
+            if (moved != 0 || ret != kIOReturnTimeout) {
+                break;
+            }
+            IOLockUnlock(fEndpointLock);
+            IOSleep(kBCM2837USBInterruptPollMS);
+            if (isInactive()) {
+                return kIOReturnNotAttached;
+            }
+            IOLockLock(fEndpointLock);
+            entry = findEndpointLocked(address, number, direction);
+            if (entry == NULL) {
+                IOLockUnlock(fEndpointLock);
+                return kIOReturnNoDevice;
+            }
+            if (entry->abortGeneration != generation) {
+                ret = kIOReturnAborted;
+                break;
+            }
+        }
+        if (actualLength != NULL) {
+            *actualLength = completed;
+        }
+        IOLockUnlock(fEndpointLock);
+        return ret;
+    }
+
     if (totalLength == 0) {
         if (isWrite) {
             UInt32 moved = 0;
@@ -455,15 +506,9 @@ BCM2837USBController::PublishEnumeratedDevice(const DWC2USBDevice *dev)
         return kIOReturnError;
     }
 
-    BCM2837USBPortPolicy *policy = BCM2837USBPortPolicy::withDevice(this, nub);
-    if (policy != NULL) {
-        nub->SetHubParent(policy);
-        policy->release();
-    } else {
-        IOLog("BCM2837USBController: no port policy for device %u; "
-              "device re-enumeration/suspend recovery is unavailable\n",
-              dev->address);
-    }
+    // No hub parent: the pinned IOUSBFamily declares IOUSBHubPolicyMaker but
+    // does not implement it, and a subclass leaves an unresolved superclass
+    // metaclass in the kernel collection. BCM2837DWC2 recovers ports itself.
 
     // CreateAndConfigureDevice() fetches descriptors but does not start the
     // nub. Complete the normal IOKit lifecycle before matching class drivers.
@@ -596,133 +641,4 @@ BCM2837USBController::RootPortReconnected(void)
     // This product does not include AppleUSBHub. BCM2837DWC2 owns bus
     // enumeration and republishes IOUSBDevice nubs after recovery instead.
     IOLog("BCM2837USBController: root-hub notification ignored; DWC2 owns enumeration\n");
-}
-
-BCM2837USBPortPolicy *
-BCM2837USBPortPolicy::withDevice(BCM2837USBController *controller,
-                                  IOUSBDevice *device)
-{
-    BCM2837USBPortPolicy *policy = new BCM2837USBPortPolicy;
-    if (policy == NULL) {
-        return NULL;
-    }
-    if (!policy->init()) {
-        policy->release();
-        return NULL;
-    }
-    policy->fDevice = device;
-    policy->fController = controller;
-    return policy;
-}
-
-bool
-BCM2837USBPortPolicy::ConfigureHubDriver(void)
-{
-    return false;
-}
-
-IOReturn
-BCM2837USBPortPolicy::HubPowerChange(unsigned long powerStateOrdinal)
-{
-    (void)powerStateOrdinal;
-    return kIOReturnUnsupported;
-}
-
-IOReturn
-BCM2837USBPortPolicy::SuspendPort(UInt32 portNum, bool suspend)
-{
-    (void)portNum;
-    (void)suspend;
-    // The pinned PureDarwin USB.h reconstruction exposes no hub-resume
-    // notification or per-device suspend status contract. Do not synthesize
-    // Apple-private message IDs: this single-port host has no external hub
-    // power-management implementation yet.
-    return kIOReturnUnsupported;
-}
-
-IOReturn
-BCM2837USBPortPolicy::ResetPort(UInt32 portNum)
-{
-    (void)portNum;
-    // The current DWC2/IOUSBController adapter has no independent hub-port
-    // reset callback. ReEnumeratePort() is the supported reset/re-enumeration
-    // path and performs the board-specific port reset before re-addressing.
-    return kIOReturnUnsupported;
-}
-
-IOReturn
-BCM2837USBPortPolicy::GetPortInformation(UInt32 portNum, UInt32 *info)
-{
-    (void)portNum;
-    if (info != NULL) {
-        *info = 0;
-    }
-    return kIOReturnNoDevice;
-}
-
-IOReturn
-BCM2837USBPortPolicy::ReEnumeratePort(UInt32 portNum, UInt32 options)
-{
-    (void)portNum;
-    // The pinned IOUSBHubPolicyMaker API does not define Apple's private
-    // kUSBAddExtraResetTimeMask. Re-enumeration uses the controller's
-    // documented reset timing until that flag is part of the public contract.
-    (void)options;
-    IOUSBDevice *oldDevice = fDevice;
-    BCM2837USBController *controller = fController;
-    if (oldDevice == NULL || controller == NULL ||
-        oldDevice->isInactive() || controller->isInactive()) {
-        return kIOReturnNotPermitted;
-    }
-
-    const UInt8 address = oldDevice->GetAddress();
-    const UInt32 generation = controller->recoveryGeneration();
-    retain();
-    oldDevice->retain();
-
-    IOReturn ret = controller->DetachAddress(address, generation);
-    if (ret == kIOReturnAborted) {
-        fDevice = NULL;
-        oldDevice->release();
-        release();
-        return ret;
-    }
-
-    fDevice = NULL;
-    controller->RemoveNub(oldDevice);
-    oldDevice->release();
-
-    if (controller->isInactive()) {
-        release();
-        return kIOReturnNotPermitted;
-    }
-
-    ret = controller->ReEnumerateAddress(
-        address, false, generation);
-    if (ret != kIOReturnSuccess) {
-        IOLog("BCM2837USBPortPolicy: re-enumeration of device %u failed (%#x)\n",
-              address, ret);
-    }
-    release();
-    return ret;
-}
-
-UInt32
-BCM2837USBPortPolicy::RequestExtraPower(UInt32 portNum, UInt32 type,
-                                        UInt32 requestedPower)
-{
-    (void)portNum;
-    (void)type;
-    (void)requestedPower;
-    return 0;
-}
-
-IOReturn
-BCM2837USBPortPolicy::ReturnExtraPower(UInt32 portNum, UInt32 type,
-                                       UInt32 returnedPower)
-{
-    (void)portNum;
-    (void)type;
-    (void)returnedPower;
-    return kIOReturnSuccess;
 }

@@ -575,7 +575,7 @@ LAN7800Ethernet::enable(IONetworkInterface *interface)
 	updateLink();
 	if (fLinkTimer) fLinkTimer->setTimeoutMS(kLinkPollIntervalMS);
 	fRxBurstCount = 0;
-	if (fRxTimer) fRxTimer->setTimeoutMS(kRxPollIntervalMS * (UInt32)debug_cpu_performance_degradation_factor);
+	if (fRxTimer) fRxTimer->setTimeoutMS(kRxPollIntervalMS);
 	return kIOReturnSuccess;
 }
 
@@ -708,6 +708,6 @@ LAN7800Ethernet::rxTimerFired(OSObject *owner, IOTimerEventSource *sender)
 		sender->setTimeoutMS(0);
 	} else {
 		self->fRxBurstCount = 0;
-		sender->setTimeoutMS(kRxPollIntervalMS * (UInt32)debug_cpu_performance_degradation_factor);
+		sender->setTimeoutMS(kRxPollIntervalMS);
 	}
 }

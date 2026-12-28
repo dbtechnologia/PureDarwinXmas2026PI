@@ -1,11 +1,11 @@
 diff --git a/nix/arm64.nix b/nix/arm64.nix
+index f9bcd0a4406a..bc984e6d47a4 100644
 --- a/nix/arm64.nix
 +++ b/nix/arm64.nix
-@@ -2249,65 +2249,34 @@
-   kextsArm64Build = mkPureDarwinBuild ({
+@@ -2250,79 +2250,51 @@ EOF
      pname = "puredarwin-kexts-arm64";
      src = kextsOnlySource;
--    buildTargets = [
+     buildTargets = [
 -      "IOPCIFamily" "IOStorageFamily" "IOCDStorageFamily.kext"
 -      "IODVDStorageFamily.kext" "IOBDStorageFamily.kext" "IOVirtIOFamily.kext"
 -      "IOVirtIONet.kext" "IONetworkingFamily.kext" "IOHIDFamily.kext"
@@ -19,9 +19,16 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 -      "msdosfs.kext" "apfs.kext" "hfs.kext" "HFSEncodings.kext"
 -      "IOUSBFamily" "AppleUSBEHCI.kext" "AppleUSBOHCI.kext"
 -      "IOUSBCompositeDriver.kext"
--      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
++      "IOPCIFamily" "IOStorageFamily" "IONetworkingFamily.kext" "IOHIDFamily.kext"
++      "ext4.kext" "Ext4FileSystemDriver.kext"
++      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
++      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
++      "PDArmPlatformExpert" "BCM2837DWC2"
++      "msdosfs.kext"
++      "IOUSBFamily" "IOUSBCompositeDriver.kext"
+       "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
 -      "RavynXHCIPort.kext" "IOVirtIOGPU.kext" "IOVirtIOBlock.kext"
--      "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
+       "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
 -      "IONVMEFamily.kext"
 -      "RavynHDAudio.kext" "PDE1000.kext"
 -      "PDFBSDem.kext" "PDFBSDigc.kext" "PDFBSDrge.kext" "PDFBSDre.kext" "PDFBSDawg.kext"
@@ -33,12 +40,13 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 -      "PDPowerVR.kext" "PDSun60iDisplay.kext" "PDTegraDisplay.kext" "PDTegraXUSB.kext" "PDUSBNCM.kext"
 -      # the bundle ids Inferno's s8000 kernel patcher looks up
 -      "PDStubAppleMobileFileIntegrity.kext" "PDStubAppleImage4.kext" "PDStubImage4.kext" "PDStubAppleFirmwareUpdateKext.kext" "PDStubAppleS5L8960XWatchDogTimer.kext"
--    ];
--    enableUserspace = false;
--    installUserland = false;
--    installKernel = false;
--    installKexts = true;
--    installKextNames = [
++      "IO80211Family.kext" "PDI2CFamily.kext"
+     ];
+     enableUserspace = false;
+     installUserland = false;
+     installKernel = false;
+     installKexts = true;
+     installKextNames = [
 -      "PDStubAppleMobileFileIntegrity.kext" "PDStubAppleImage4.kext" "PDStubImage4.kext" "PDStubAppleFirmwareUpdateKext.kext" "PDStubAppleS5L8960XWatchDogTimer.kext"
 -      "PDTegraSDMMC.kext" "PDSun50iSD.kext"
 -      "PDI2CFamily.kext" "PDQcomTLMM.kext" "PDQcomGeniI2C.kext" "PDGadgetFamily.kext" "PDQcomUSB.kext" "PDTegraUSB.kext" "PDI2CHID.kext"
@@ -56,70 +64,47 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 -      "msdosfs.kext" "apfs.kext" "hfs.kext" "HFSEncodings.kext"
 -      "IOUSBFamily.kext" "AppleUSBEHCI.kext" "AppleUSBOHCI.kext"
 -      "IOUSBCompositeDriver.kext"
--      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
--      "RavynXHCIPort.kext" "IOVirtIOGPU.kext" "IOVirtIOBlock.kext"
--      "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
--      "IONVMEFamily.kext"
--      "RavynHDAudio.kext" "PDE1000.kext"
--      "PDFBSDem.kext" "PDFBSDigc.kext" "PDFBSDrge.kext" "PDFBSDre.kext" "PDFBSDawg.kext"
--      "IO80211Family.kext" "PDQwx.kext"
--    ];
-+    buildTargets = [
-+      "IOStorageFamily" "IONetworkingFamily.kext" "IOHIDFamily.kext"
-+      "ext4.kext" "Ext4FileSystemDriver.kext"
-+      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
-+      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
-+      "PDArmPlatformExpert" "BCM2837DWC2"
-+      "msdosfs.kext"
-+      "IOUSBFamily" "IOUSBCompositeDriver.kext"
-+      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
-+      "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
-+      "IO80211Family.kext" "PDI2CFamily.kext"
-+    ];
-+    enableUserspace = false;
-+    installUserland = false;
-+    installKernel = false;
-+    installKexts = true;
-+    installKextNames = [
-+      "IOStorageFamily.kext" "IONetworkingFamily.kext" "IOHIDFamily.kext"
++      "IOPCIFamily.kext" "IOStorageFamily.kext" "IONetworkingFamily.kext" "IOHIDFamily.kext"
 +      "ext4.kext" "Ext4FileSystemDriver.kext"
 +      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
 +      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
 +      "PDArmPlatformExpert.kext" "BCM2837DWC2.kext"
 +      "msdosfs.kext"
 +      "IOUSBFamily.kext" "IOUSBCompositeDriver.kext"
-+      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
-+      "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
+       "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
+-      "RavynXHCIPort.kext" "IOVirtIOGPU.kext" "IOVirtIOBlock.kext"
+       "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
+-      "IONVMEFamily.kext"
+-      "RavynHDAudio.kext" "PDE1000.kext"
+-      "PDFBSDem.kext" "PDFBSDigc.kext" "PDFBSDrge.kext" "PDFBSDre.kext" "PDFBSDawg.kext"
+-      "IO80211Family.kext" "PDQwx.kext"
 +      "IO80211Family.kext" "PDI2CFamily.kext"
-+    ];
+     ];
      enableIOGraphicsFamily = true;
      puredarwinArch = "arm64";
      inherit arm64CrossToolchain;
-@@ -2314,2 +2283,5 @@
 -  } // kextsOnlyArgs xnuHeadersArm64Build);
 +  } // (kextsOnlyArgs xnuHeadersArm64Build) // {
 +    extraCmakeFlags = (kextsOnlyArgs xnuHeadersArm64Build).extraCmakeFlags
 +      ++ [ "-DPD_ENABLE_BCM2837=ON" ];
 +  });
    # ARM64 minimal mirrors the x86 minimal split: native libSystem,
-@@ -2318,11 +2290,11 @@
+   # launchd/launchctl, and the CLI userland are present alongside the
+   # ARM64 kernel and kexts. Keep the kernel payload separate so this
    # composition cannot accidentally pull the x86 kernel into the ARM
    # image.
    # the minimal base system around one kernel, each board shipping the kernel its kc carries
 -  mkSplitBaseSystemArm64Minimal = { name, kernel }: pkgs.runCommand name {
--    # each part under its own licence
--    passthru.licenceComponents = [ libSystemArm64Build icuCoreArm64Build libcxxabiDylibArm64Build libcxxDylibArm64Build
--      libobjcArm64Build coreFoundationArm64Build foundationArm64Build iokitArm64Build launchdArm64Build launchctlArm64Build
--      userlandArm64Build kernel kextsArm64Build ];
 +  mkSplitBaseSystemArm64Minimal = { name, kernel, kexts ? kextsArm64Build }: pkgs.runCommand name {
-+    # each part under its own licence
-+    passthru.licenceComponents = [ libSystemArm64Build icuCoreArm64Build libcxxabiDylibArm64Build libcxxDylibArm64Build
-+      libobjcArm64Build coreFoundationArm64Build foundationArm64Build iokitArm64Build launchdArm64Build launchctlArm64Build
+     # each part under its own licence
+     passthru.licenceComponents = [ libSystemArm64Build icuCoreArm64Build libcxxabiDylibArm64Build libcxxDylibArm64Build
+       libobjcArm64Build coreFoundationArm64Build foundationArm64Build iokitArm64Build launchdArm64Build launchctlArm64Build
+-      userlandArm64Build kernel kextsArm64Build ];
 +      userlandArm64Build kernel kexts ];
    } ''
      mkdir -p "$out"
      cp -a ${libSystemArm64Build}/. "$out/"
-@@ -2357,7 +2329,7 @@
+@@ -2357,7 +2329,7 @@ EOF
      chmod -R u+w "$out"
      cp -a ${kernel}/. "$out/"
      chmod -R u+w "$out"
@@ -128,63 +113,60 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
      chmod -R u+w "$out"
    '';
  
-@@ -2396,10 +2368,16 @@
-     chmod -R u+w "$out"
-   '';
+@@ -2401,6 +2373,12 @@ EOF
+     kernel = kernelArm64VirtDebugBuild;
+   };
  
--  splitBaseSystemArm64VirtMinimal = mkSplitBaseSystemArm64Minimal {
--    name = "puredarwin-basesystem-arm64-virt-minimal-0.1";
--    kernel = kernelArm64VirtDebugBuild;
--  };
-+  splitBaseSystemArm64VirtMinimal = mkSplitBaseSystemArm64Minimal {
-+    name = "puredarwin-basesystem-arm64-virt-minimal-0.1";
-+    kernel = kernelArm64VirtDebugBuild;
-+  };
-+
 +  # The Raspberry Pi image and its boot KC must carry the same BCM2837 RELEASE kernel.
 +  splitBaseSystemArm64Bcm2837Minimal = mkSplitBaseSystemArm64Minimal {
 +    name = "puredarwin-basesystem-arm64-bcm2837-minimal-0.1";
 +    kernel = kernelArm64Bcm2837Build;
 +  };
- 
++
    # the x13s boots the kernel in its sc8280xp kc, so the root carries that one, not virt-debug
    splitBaseSystemArm64Sc8280xp = mkSplitBaseSystemArm64Minimal {
-@@ -2901,8 +2879,9 @@
-     launchdArmv6Build
+     name = "puredarwin-basesystem-arm64-sc8280xp-0.1";
+@@ -2902,6 +2880,7 @@ in
      userlandArm32Bcm2835Build
      kextsArm64Build
--    splitBaseSystemArm64VirtMinimal
--    splitBaseSystemArm64VirtMinimalRelease
-+    splitBaseSystemArm64VirtMinimal
+     splitBaseSystemArm64VirtMinimal
 +    splitBaseSystemArm64Bcm2837Minimal
-+    splitBaseSystemArm64VirtMinimalRelease
+     splitBaseSystemArm64VirtMinimalRelease
      splitBaseSystemArm64VirtUserland
      splitBaseSystemArm64Sc8280xp
-     splitBaseSystemArm64VirtWayland
 diff --git a/nix/image-contents.nix b/nix/image-contents.nix
+index d725222dea45..b44dda001f35 100644
 --- a/nix/image-contents.nix
 +++ b/nix/image-contents.nix
-@@ -85,7 +85,8 @@
- , kcToolsGuestBuild
+@@ -86,6 +86,7 @@
  , nativeLd
  , pkgs
--, splitBaseSystemArm64VirtMinimal
-+, splitBaseSystemArm64VirtMinimal
+ , splitBaseSystemArm64VirtMinimal
 +, splitBaseSystemArm64Bcm2837Minimal
  , splitBaseSystemArm64VirtMinimalRelease
  , splitBaseSystemArm64Sc8280xp
  , splitBaseSystemArm64VirtWayland
-@@ -753,4 +754,5 @@
+@@ -754,6 +755,7 @@ let
+         });
        xnuLoaderDefault = makeXnuLoaderHostBuild xnu-loader.packages.${system}.default pkgs.pkgsCross.gnu64;
        xnuLoaderArm64 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt pkgs.pkgsCross.aarch64-multiplatform;
 +      xnuLoaderArm64Bcm2837 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64 pkgs.pkgsCross.aarch64-multiplatform;
        xnuLoaderArm64Virt4k = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt-4k pkgs.pkgsCross.aarch64-multiplatform;
        xnuLoaderArm64Sc8280xp = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-sc8280xp pkgs.pkgsCross.aarch64-multiplatform;
-@@ -1274,23 +1276,19 @@
-         # has the kernel give fbt its own symbols
+       # 32-bit UEFI on a 64-bit CPU: the firmware loads only IA32 PE images,
+@@ -776,7 +778,7 @@ let
+           inherit kernel;
+           kexts = kextsArm64Build;
+           kcTools = kc-tools.packages.${system}.default;
+-        } // lib.optionalAttrs (b.kc != "kc-arm64-bcm2837") { inherit kernelSource; }
++        } // { inherit kernelSource; }
+           // lib.optionalAttrs (b ? kcBase) { inherit (b) kcBase; } // extra);
+       kcArm64DebugBuild = boardKc "virt" kernelArm64VirtDebugBuild { };
+       kcArm64ReleaseBuild = boardKc "virt" kernelArm64VirtBuild { };
+@@ -1275,15 +1277,11 @@ let
          bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=0 hid-legacy-shim=1 msgbuf=1048576 boot-uuid=${lib.toUpper rootUUID} qwxvariant=LE_X13S pdmsm=1 pdmsmfb=1 csr-active-config=0x20 dtrace_kernel_symbol_mode=1";
        };
--      imageArm64Bcm2837Build = pkgs.callPackage ../image.nix {
+       imageArm64Bcm2837Build = pkgs.callPackage ../image.nix {
 -        baseSystem = splitBaseSystemArm64VirtMinimal;
 -        # fastfetch needs libFoundation, which the minimal base system does not
 -        # carry; the no-GL build is the one that does not also want Mesa.
@@ -192,45 +174,28 @@ diff --git a/nix/image-contents.nix b/nix/image-contents.nix
 -          zshArm64Build libiconvArm64Build toyboxArm64Build
 -          fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build
 -        ];
--        kc = kcArm64Bcm2837ReleaseBuild;
--        xnuLoader = xnuLoaderArm64;
--        apfsprogs = pkgs.apfsprogs;
--        efiBinary = "BOOTAA64.EFI";
--        imageFileName = "puredarwin-rpi3.img";
--        espMB = 64;
--        rootMB = 1024;
--        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=1 no_interrupt_masked_debug=1";
--      };
-+      imageArm64Bcm2837Build = pkgs.callPackage ../image.nix {
 +        baseSystem = splitBaseSystemArm64Bcm2837Minimal;
 +        # Keep the bootstrap image to the Darwin command-line tools it needs.
 +        extraPackages = [ zshArm64Build libiconvArm64Build toyboxArm64Build ];
-+        kc = kcArm64Bcm2837ReleaseBuild;
+         kc = kcArm64Bcm2837ReleaseBuild;
+-        xnuLoader = xnuLoaderArm64;
 +        xnuLoader = xnuLoaderArm64Bcm2837;
-+        apfsprogs = pkgs.apfsprogs;
-+        efiBinary = "BOOTAA64.EFI";
-+        imageFileName = "puredarwin-rpi3.img";
-+        espMB = 64;
-+        rootMB = 1024;
-+        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=1 no_interrupt_masked_debug=1";
-+      };
-       imageArm64VirtMinimalReleaseBuild = pkgs.callPackage ../image.nix {
-         baseSystem = splitBaseSystemArm64VirtMinimalRelease;
-         extraPackages = [ zshArm64Build libiconvArm64Build toyboxArm64Build ];
+         apfsprogs = pkgs.apfsprogs;
+         efiBinary = "BOOTAA64.EFI";
+         imageFileName = "puredarwin-rpi3.img";
 diff --git a/nix/system/arm64.nix b/nix/system/arm64.nix
+index 23234a8da8c3..1027e530eff1 100644
 --- a/nix/system/arm64.nix
 +++ b/nix/system/arm64.nix
-@@ -337,7 +337,8 @@
-     libSystemArmv6Build
+@@ -338,6 +338,7 @@ let
      userlandArm32Bcm2835Build
      kextsArm64Build
--    splitBaseSystemArm64VirtMinimal
-+    splitBaseSystemArm64VirtMinimal
+     splitBaseSystemArm64VirtMinimal
 +    splitBaseSystemArm64Bcm2837Minimal
      splitBaseSystemArm64VirtMinimalRelease
      splitBaseSystemArm64VirtUserland
      splitBaseSystemArm64Sc8280xp
-@@ -400,7 +401,7 @@
+@@ -400,7 +401,7 @@ in
      pdgltriPanfrostArm64Build elftransX86Arm64Build pdpolyglotArm64Build pdsurfaceArm64Build pdvkspinArm64Build pdvktriArm64Build
      pkgconfArm64Build puredarwingopArm64Build pvrVulkanArm64 pvrVulkanIpdArm64 pythonArm64Build
      quartzcoreMsmArm64Build securityArm64Build settingsMsmArm64Build splitBaseSystemArm64Sc8280xp
@@ -240,9 +205,10 @@ diff --git a/nix/system/arm64.nix b/nix/system/arm64.nix
      sun50iDhcpArm64Bundle sun50iGlRootArm64Bundle swayArm64Build systemConfigurationArm64Build
      systemInformationMsmArm64Build terminalMsmArm64Build toyboxArm64Build tx1DesktopArm64Bundle tx1GlRootArm64Bundle
 diff --git a/nix/system/images.nix b/nix/system/images.nix
+index 8f074c6d9092..65f4f8fcea17 100644
 --- a/nix/system/images.nix
 +++ b/nix/system/images.nix
-@@ -58,7 +58,7 @@
+@@ -58,7 +58,7 @@ let
      pdvkspinArm64Build pdvktriArm64Build pkgconfArm64Build pkgs protocolBufferBuild puredarwingopArm64Build
      pvrVulkanArm64 pvrVulkanIpdArm64 pythonArm64Build quartzcoreBuild quartzcoreMsmArm64Build riscv64CrossToolchain
      screenshotBuild securityArm64Build settingsBuild sharedMimeInfoBuild splitBaseSystemArm64Sc8280xp
@@ -251,7 +217,7 @@ diff --git a/nix/system/images.nix b/nix/system/images.nix
      splitBaseSystemArm64VirtWayland sqliteArm64Build sqliteBuild startupNotificationArm64Build sudoArm64Build
      sun50iDhcpArm64Bundle sun50iGlRootArm64Bundle swayArm64Build swiftRuntimeArm64Build swiftRuntimeBuild
      swiftToolchain symptomReporterBuild system systemConfigurationArm64Build systemInformationBuild
-@@ -104,7 +104,7 @@
+@@ -104,7 +104,7 @@ let
      inherit pdCacheBuilder;
      elftransArm64Build = arm64.pdArm64.elftrans;
      inherit
@@ -261,13 +227,69 @@ diff --git a/nix/system/images.nix b/nix/system/images.nix
    inherit (imageContents)
      fullBuild
 diff --git a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
+index 6f7703a55469..1280bb701045 100644
 --- a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
 +++ b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
-@@ -32,7 +32,13 @@
+@@ -4,9 +4,14 @@
+ , lib
+ , kcTools
+ , kernel
++, kernelSource
+ , kexts
+ }:
+ 
++let
++  darwinKernelVersion = "25.5.0";
++  darwinKernelVersionShort = "25.5";
++in
+ stdenv.mkDerivation {
+   pname = "puredarwin-kc-arm64-bcm2837";
+   version = "0.1";
+@@ -15,28 +20,63 @@ stdenv.mkDerivation {
+ 
+   buildPhase = ''
+     runHook preBuild
+-    KERNEL_EXTS=${kernel}/System/Library/Extensions
++    # The codeless KPI bundles live in the XNU source tree, not the kernel
++    # derivation's output (see kc-arm64.nix): without them com.apple.kpi.bsd is
++    # missing and no kext in the collection resolves.
++    KERNEL_EXTS=${kernelSource}/src/Kernel/xnu/config/System.kext/PlugIns
+     KEXTS=${kexts}/System/Library/Extensions
+ 
+     KERNEL_BIN=$(ls "${kernel}"/System/Library/Kernels/kernel* | head -n1)
+ 
+     codeless=()
+-    for p in "$KERNEL_EXTS"/System.kext/PlugIns/*.kext; do
+-      codeless+=( -codeless "$p" )
++    CODELESS_DIR="$TMPDIR/puredarwin-codeless"
++    for p in "$KERNEL_EXTS"/*.kext; do
++      name=$(basename "$p")
++      mkdir -p "$CODELESS_DIR/$name"
++      sed \
++        -e 's/###KERNEL_VERSION_LONG###/${darwinKernelVersion}/g' \
++        -e 's/###KERNEL_VERSION_SHORT###/${darwinKernelVersionShort}/g' \
++        "$p/Info.plist" > "$CODELESS_DIR/$name/Info.plist"
++      codeless+=( -codeless "$CODELESS_DIR/$name" )
+     done
+ 
++    # Must equal ARM64_KC_BASE in xnu's MakeInc.def.in: arm_init looks for the
++    # collection header there, and skips every fixup when it is anywhere else.
++    # kc-builder links the kexts in the order given and only earlier ones provide
++    # symbols, so a family comes before its users: PDArmPlatformExpert carries the
++    # SDHCI driver here and needs IOStorageFamily.
+     ${kcTools}/bin/kc-builder \
++      -kc-base fffffff006000000 \
+       -kernel "$KERNEL_BIN" \
+       -kext "$KEXTS/corecrypto.kext" \
+-      -kext "$KEXTS/PDArmPlatformExpert.kext" \
++      -kext "$KEXTS/pthread.kext" \
++      -kext "$KEXTS/amfi.kext" \
++      -kext "$KEXTS/Sandbox.kext" \
        -kext "$KEXTS/IOStorageFamily.kext" \
++      -kext "$KEXTS/PDArmPlatformExpert.kext" \
        -kext "$KEXTS/ext4.kext" \
        -kext "$KEXTS/Ext4FileSystemDriver.kext" \
--      -kext "$KEXTS/IOPCIFamily.kext" \
++      -kext "$KEXTS/msdosfs.kext" \
 +      -kext "$KEXTS/IONetworkingFamily.kext" \
 +      -kext "$KEXTS/IOUSBFamily.kext" \
 +      -kext "$KEXTS/IOHIDFamily.kext" \
@@ -275,6 +297,20 @@ diff --git a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix b/nix/pkgs/toolchain/kc-arm
 +      -kext "$KEXTS/IOUSBHIDDriver.kext" \
 +      -kext "$KEXTS/AppleUSBMergeNub.kext" \
 +      -kext "$KEXTS/BCM2837DWC2.kext" \
+       -kext "$KEXTS/IOPCIFamily.kext" \
        -kext "$KEXTS/IOGraphicsFamily.kext" \
        -kext "$KEXTS/IOGOPFramebuffer.kext" \
++      -kext "$KEXTS/PDSerialHID.kext" \
++      -kext "$KEXTS/PDKeyStore.kext" \
        "''${codeless[@]}" \
+-      -o kernel
++      -o kernel 2>&1 | tee kc-builder.log
++    # kc-builder only warns: the slot of an unresolved class then points into code,
++    # and loading the kext panics in OSMetaClass::postModLoad
++    if grep 'BIND UNRESOLVED.*10gMetaClassE' kc-builder.log; then
++      echo "a kext in the collection has an unresolved superclass" >&2
++      exit 1
++    fi
+     # a collection whose kexts outgrow the window below the kernel overwrites the kernel at boot
+     ${python3}/bin/python3 ${./kc-check.py} kernel
+     runHook postBuild

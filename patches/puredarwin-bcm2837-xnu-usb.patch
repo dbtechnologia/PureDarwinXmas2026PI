@@ -1,15 +1,21 @@
 diff --git a/src/Kernel/Extensions/CMakeLists.txt b/src/Kernel/Extensions/CMakeLists.txt
+index 2f772406d81f..bcab5fbc1f86 100644
 --- a/src/Kernel/Extensions/CMakeLists.txt
 +++ b/src/Kernel/Extensions/CMakeLists.txt
-@@ -64,2 +64,6 @@
+@@ -62,6 +62,10 @@ endif()
+ add_subdirectory(Input/IOHIDFamily)
+ add_subdirectory(Graphics/PDIOSurface)
  add_subdirectory(Network/IONetworkingFamily)
 +option(PD_ENABLE_BCM2837 "Build Raspberry Pi BCM2837 USB host support" OFF)
 +if(PD_ENABLE_BCM2837 AND PUREDARWIN_ARM64)
 +    add_subdirectory(USB/BCM2837DWC2)
 +endif()
  add_subdirectory(Network/PDE1000)
+ # FreeBSD network drivers on the fbsdkpi layer for arm64 boards
+ if(PUREDARWIN_ARM64)
 diff --git a/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt b/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt
 new file mode 100644
+index 000000000000..4a49a3faddad
 --- /dev/null
 +++ b/src/Kernel/Extensions/USB/BCM2837DWC2/CMakeLists.txt
 @@ -0,0 +1,21 @@
@@ -36,6 +42,7 @@ new file mode 100644
 +install(TARGETS BCM2837DWC2 DESTINATION System/Library/Extensions COMPONENT BaseSystem)
 diff --git a/src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist b/src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist
 new file mode 100644
+index 000000000000..259f75b5c14e
 --- /dev/null
 +++ b/src/Kernel/Extensions/USB/BCM2837DWC2/Info.plist
 @@ -0,0 +1,74 @@
@@ -95,9 +102,9 @@ new file mode 100644
 +		<key>org.puredarwin.iokit.IOUSBFamily</key>
 +		<string>1.0.0</string>
 +		<key>com.apple.iokit.IONetworkingFamily</key>
-+		<string>151.40.1</string>
++		<string>3.4</string>
 +		<key>org.puredarwin.kext.PDArmPlatformExpert</key>
-+		<string>1.0.0</string>
++		<string>1</string>
 +		<key>com.apple.kpi.mach</key>
 +		<string>8.0.0</string>
 +		<key>com.apple.kpi.iokit</key>
@@ -114,14 +121,13 @@ new file mode 100644
 +</dict>
 +</plist>
 diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h b/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h
+index 2fd71e6da5da..bb19ac63bab0 100644
 --- a/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h
 +++ b/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBController.h
-@@ -113,7 +113,16 @@
-     virtual IOReturn UIMDeviceRequest(IOUSBDevRequest *request, USBDeviceAddress address) = 0;
- 
+@@ -115,6 +115,15 @@ public:
      virtual IOReturn UIMReadWrite(IOMemoryDescriptor *buffer, USBDeviceAddress address,
                                     Endpoint *endpoint, bool isWrite) = 0;
-+
+ 
 +    virtual IOReturn UIMReadWrite(IOMemoryDescriptor *buffer, USBDeviceAddress address,
 +                                  Endpoint *endpoint, bool isWrite, IOByteCount *actualLength)
 +    {
@@ -130,13 +136,15 @@ diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/include/IOKit/usb/IOUSBContro
 +            *actualLength = (ret == kIOReturnSuccess && buffer) ? buffer->getLength() : 0;
 +        return ret;
 +    }
- 
++
  protected:
      IOLock *_reqLock;
+ };
 diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp
+index eb5250e5ce77..837bfd808312 100644
 --- a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp
 +++ b/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.cpp
-@@ -136,9 +136,10 @@
+@@ -136,10 +136,11 @@ IOReturn IOUSBController::DeviceRequest(IOUSBDevRequestDesc *request, USBDeviceA
  IOReturn IOUSBController::Read(IOMemoryDescriptor *buffer, USBDeviceAddress address,
                                  Endpoint *endpoint, IOUSBCompletion *completion)
  {
@@ -149,7 +157,8 @@ diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.c
 +                               (UInt32)actualLength);
      return ret;
  }
-@@ -156,9 +157,10 @@
+ 
+@@ -156,10 +157,11 @@ IOReturn IOUSBController::Read(IOMemoryDescriptor *buffer, USBDeviceAddress addr
  IOReturn IOUSBController::Write(IOMemoryDescriptor *buffer, USBDeviceAddress address,
                                   Endpoint *endpoint, IOUSBCompletion *completion)
  {
@@ -162,3 +171,4 @@ diff --git a/src/Kernel/Extensions/USB/IOUSBFamily/IOUSBFamily/IOUSBController.c
 +                               (UInt32)actualLength);
      return ret;
  }
+ 

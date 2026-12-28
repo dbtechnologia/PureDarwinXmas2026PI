@@ -68,3 +68,6 @@ tools/sdhci_baremetal/*.log
 
 # stray linker output from libinfo_smoketest builds
 tools/userland_staging/*_link.err
+
+# Everything tools/build_puredarwin2026_rpi3_boot.sh and the host tests produce.
+/build/

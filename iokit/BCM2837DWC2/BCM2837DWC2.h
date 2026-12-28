@@ -710,14 +710,6 @@ private:
 	SMSC9514USBTransport     *fEthernetTransport;
 	SMSC9514Ethernet         *fEthernetDriver;
 
-	// The one IONetworkStack instance this kernel ever creates - see the
-	// long comment at the call site in start(). Nothing else in this
-	// hand-built personality tree (BCM2837Personalities.cpp) ever matches
-	// or starts an IONetworkStack, so without this, IOKitBSDInit.cpp's
-	// IORegisterNetworkInterface() would block forever in
-	// waitForService(serviceMatching("IONetworkStack")).
-	IONetworkStack           *fNetworkStack;
-
 	/*
 	 * The real IOUSBFamily controller layered over this driver, and the
 	 * notification that completes BSD registration for any IONetworkInterface

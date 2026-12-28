@@ -13,37 +13,11 @@
 #define _BCM2837_USB_CONTROLLER_H
 
 #include <IOKit/usb/IOUSBController.h>
-#include <IOKit/usb/IOUSBHubPolicyMaker.h>
 #include <IOKit/IOLocks.h>
 
 #include "BCM2837DWC2.h"
 
 class IOUSBDevice;
-class BCM2837USBController;
-
-class BCM2837USBPortPolicy : public IOUSBHubPolicyMaker
-{
-    OSDeclareDefaultStructors(BCM2837USBPortPolicy);
-
-public:
-    static BCM2837USBPortPolicy *withDevice(BCM2837USBController *controller,
-                                            IOUSBDevice *device);
-
-    bool ConfigureHubDriver(void) override;
-    IOReturn HubPowerChange(unsigned long powerStateOrdinal) override;
-    IOReturn SuspendPort(UInt32 portNum, bool suspend) override;
-    IOReturn ResetPort(UInt32 portNum) override;
-    IOReturn GetPortInformation(UInt32 portNum, UInt32 *info) override;
-    IOReturn ReEnumeratePort(UInt32 portNum, UInt32 options) override;
-    UInt32 RequestExtraPower(UInt32 portNum, UInt32 type,
-                             UInt32 requestedPower) override;
-    IOReturn ReturnExtraPower(UInt32 portNum, UInt32 type,
-                              UInt32 returnedPower) override;
-
-private:
-    IOUSBDevice *fDevice;
-    BCM2837USBController *fController;
-};
 
 class BCM2837USBController : public IOUSBController
 {
@@ -88,6 +62,7 @@ private:
         UInt8 endpointNumber;
         UInt8 direction;
         UInt32 openCount;
+        UInt32 abortGeneration;
         Endpoint geometry;
         DWC2Endpoint hardware;
     };

@@ -247,6 +247,8 @@ BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837SDHCI/BCM2837SDHCIDivider.h
     iokit/BCM2837SDHCI/BCM2837SDIODevice.cpp
     iokit/BCM2837SDHCI/BCM2837SDIODevice.h
+    iokit/BCM2837SDHost/BCM2837SDHost.cpp
+    iokit/BCM2837SDHost/BCM2837SDHost.h
 )
 BCM2837_USB_SOURCES=(
     iokit/BCM2837DWC2/BCM2837DWC2.cpp
@@ -320,6 +322,7 @@ git -C "$PD_SRC" add -f \
     nix/system/images.nix nix/pkgs/toolchain/kc-arm64-bcm2837.nix
 python3 - "$PD_SRC/nix/arm64.nix" "$PD_SRC/nix/image-contents.nix" "$PD_SRC/nix/pkgs/toolchain/kc-arm64-bcm2837.nix" <<'PY'
 import pathlib
+import re
 import sys
 
 arm64, image, kc = (pathlib.Path(p).read_text() for p in sys.argv[1:])
@@ -327,7 +330,7 @@ start = arm64.index("  kextsArm64Build = mkPureDarwinBuild ({")
 end = arm64.index("  # ARM64 minimal mirrors", start)
 kexts = arm64[start:end]
 for forbidden in (
-    "IOPCIFamily", "IOVirtIO", "RavynAHCI", "IONVME", "PDTegra",
+    "IOVirtIO", "RavynAHCI", "IONVME", "PDTegra",
     "PDSun50i", "PDQcom", "PDPowerVR", "PDSun60i", "PDArmPCI",
     "PDEcamPCI", "RavynHDAudio", "PDE1000", "PDFBSD",
 ):
@@ -377,9 +380,30 @@ if "xnuLoader = xnuLoaderArm64Bcm2837;" not in pi_image:
     raise SystemExit("Pi image is not using the BCM2837-specific EFI loader")
 if "xnuLoader = xnuLoaderArm64;" in pi_image:
     raise SystemExit("Pi image still uses the generic ARM64/QEMU EFI loader")
-if "IOPCIFamily" in kc:
-    raise SystemExit("PCI KEXT must not be included in the BCM2837 boot KC")
+# XNU looks for the collection header at ARM64_KC_BASE. Without it arm_init skips
+# every chained fixup and the kernel dies before it has a console.
+if "-kc-base fffffff006000000" not in kc:
+    raise SystemExit("BCM2837 boot KC must be linked at xnu's ARM64_KC_BASE")
+if "${kernelSource}/src/Kernel/xnu/config/System.kext/PlugIns" not in kc:
+    raise SystemExit("BCM2837 boot KC must take the codeless KPI bundles from the XNU source tree")
+# kc-builder resolves symbols only against kexts listed earlier.
+kc_order = [m.group(1) for m in re.finditer(r'-kext "\$KEXTS/([A-Za-z0-9]+)\.kext"', kc)]
+for library, user in (
+    ("IOStorageFamily", "PDArmPlatformExpert"), ("IOStorageFamily", "ext4"),
+    ("IOStorageFamily", "Ext4FileSystemDriver"),
+    ("IOUSBFamily", "BCM2837DWC2"), ("IONetworkingFamily", "BCM2837DWC2"),
+    ("PDArmPlatformExpert", "BCM2837DWC2"), ("IOUSBFamily", "IOUSBHIDDriver"),
+    ("IOHIDFamily", "IOUSBHIDDriver"),
+    # IOPCIFamily is only a library here: IOGraphicsFamily links against it.
+    ("IOPCIFamily", "IOGraphicsFamily"), ("IOGraphicsFamily", "IOGOPFramebuffer"),
+):
+    if library not in kc_order or user not in kc_order or kc_order.index(library) > kc_order.index(user):
+        raise SystemExit(f"BCM2837 boot KC must link {library} before {user}")
 for required in (
+    '-kext "$KEXTS/corecrypto.kext"',
+    '-kext "$KEXTS/pthread.kext"',
+    '-kext "$KEXTS/amfi.kext"',
+    '-kext "$KEXTS/Sandbox.kext"',
     '-kext "$KEXTS/IONetworkingFamily.kext"',
     '-kext "$KEXTS/IOUSBFamily.kext"',
     '-kext "$KEXTS/IOHIDFamily.kext"',
@@ -498,6 +522,8 @@ grep -Fq 'BCM2837InterruptController.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || 
 grep -Fq 'BCM2837ArmIO.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837ArmIO.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837Mailbox.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837Mailbox.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDHCI.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDHCI.cpp" >&2; exit 1; }
+grep -Fq 'BCM2837SDHost.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDHost.cpp, the boot card's controller" >&2; exit 1; }
+grep -Fq '<string>sdhost</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing the sdhost personality" >&2; exit 1; }
 grep -Fq 'BCM2837SDIODevice.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDIODevice.cpp" >&2; exit 1; }
 grep -Fq 'IOStorageFamily/include' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing IOStorageFamily headers" >&2; exit 1; }
 if grep -Eq 'BCM2837DWC2|SMSC9514|LAN7800|IOUSBFamily|IONetworkingFamily' "$BCM_PLATFORM_DIR/CMakeLists.txt" "$BCM_PLATFORM_DIR/Info.plist"; then
@@ -798,15 +824,17 @@ grep -Fq 'BOOTAA64.EFI' "$UBOOT_BUILD/.config" || {
 }
 make -C "$UBOOT_SRC" O="$UBOOT_BUILD" ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" \
     -j"$(getconf _NPROCESSORS_ONLN)" u-boot.bin
+# grep reads the binary itself: "strings | grep -q" fails at random under
+# pipefail, when grep exits on the first match and strings takes a SIGPIPE.
 [ -s "$UBOOT_BUILD/u-boot.bin" ] || {
     echo "error: U-Boot did not produce u-boot.bin" >&2
     exit 1
 }
-strings "$UBOOT_BUILD/u-boot.bin" | grep -Fq 'BOOTAA64.EFI' || {
+grep -aFq 'BOOTAA64.EFI' "$UBOOT_BUILD/u-boot.bin" || {
     echo "error: U-Boot binary does not contain the EFI boot command" >&2
     exit 1
 }
-strings "$UBOOT_BUILD/u-boot.bin" | grep -Fq 'bootefi' || {
+grep -aFq 'bootefi' "$UBOOT_BUILD/u-boot.bin" || {
     echo "error: U-Boot binary does not contain bootefi" >&2
     exit 1
 }

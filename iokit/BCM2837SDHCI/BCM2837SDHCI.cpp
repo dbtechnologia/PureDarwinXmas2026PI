@@ -1376,8 +1376,10 @@ BCM2837SDHCI::cardIdentify(void)
 bool
 BCM2837SDHCI::wifiModeEnabled(void)
 {
-	uint32_t wifi = 0;
-	return PE_parse_boot_argn("wifi", &wifi, sizeof(wifi)) && wifi != 0;
+	// Same default as BCM2837SDHost.cpp: the two must agree on who owns the card.
+	uint32_t wifi = 1;
+	PE_parse_boot_argn("wifi", &wifi, sizeof(wifi));
+	return wifi != 0;
 }
 
 const char *

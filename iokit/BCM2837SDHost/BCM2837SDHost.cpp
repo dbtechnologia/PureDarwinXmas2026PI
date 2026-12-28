@@ -24,8 +24,13 @@ static const uint32_t kFallbackCoreHz = 250000000;
 static bool
 wifiModeEnabled(void)
 {
-	uint32_t wifi = 0;
-	return PE_parse_boot_argn("wifi", &wifi, sizeof(wifi)) && wifi != 0;
+	// The firmware device tree of every BCM2837 board wires the card slot to
+	// sdhost (mmc@7e202000) and the Arasan controller to the radio
+	// (mmcnr@7e300000), so that is the default. wifi=0 puts the card back on
+	// the Arasan controller.
+	uint32_t wifi = 1;
+	PE_parse_boot_argn("wifi", &wifi, sizeof(wifi));
+	return wifi != 0;
 }
 
 IOService *
