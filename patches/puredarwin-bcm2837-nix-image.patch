@@ -425,10 +425,10 @@ index 538e244b3..1e0dfc82a 100644
  	<true/>
 diff --git a/nix/image/pi-report.sh b/nix/image/pi-report.sh
 new file mode 100644
-index 000000000..104d27b6b
+index 000000000..e5d22d45a
 --- /dev/null
 +++ b/nix/image/pi-report.sh
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,190 @@
 +#!/bin/sh
 +# pi-report - the state of a Raspberry Pi's boot on the card's FAT partition, where any computer can read it: what
 +# each part of the board did, the whole kernel log, and the log the boot before this one left. Run by launchd, it
@@ -507,9 +507,11 @@ index 000000000..104d27b6b
 +		item "Bluetooth" "NÃO SE APLICA"
 +	else
 +		if has 'BCM43430Wifi: joined'; then item "Wi-Fi" OK "conectado"
++		elif [ "${networks:-0}" -gt 0 ]; then item "Wi-Fi" OK "$networks rede(s) encontrada(s)"
 +		elif has 'BCM43430Wifi: network interface attached'; then item "Wi-Fi" PRONTO "$(log 'BCM43430Wifi: firmware ')"
 +		else item "Wi-Fi" FALHOU "$(log 'BCM43430Wifi:')"; fi
-+		if has 'BCM43430Bluetooth: up at'; then item "Bluetooth" PRONTO "$(log 'BCM43430Bluetooth: up at')"
++		if [ "${devices:-0}" -gt 0 ]; then item "Bluetooth" OK "$devices aparelho(s) encontrado(s)"
++		elif has 'BCM43430Bluetooth: up at'; then item "Bluetooth" PRONTO "$(log 'BCM43430Bluetooth: up at')"
 +		else item "Bluetooth" FALHOU "$(log 'BCM43430Bluetooth:')"; fi
 +	fi
 +
@@ -529,8 +531,19 @@ index 000000000..104d27b6b
 +	else item "Programas que caíram" FALHOU "$n, ver SISTEMA.TXT"; fi
 +}
 +
++# whether the radios hear anything: only how many, never the names, and no more scans once they did
++scan() {
++	if [ "${networks:-0}" = 0 ] && has 'BCM43430Wifi: network interface attached' && ! has 'BCM43430Wifi: joined'; then
++		networks=$(timeout 30 wifiutil scan 2>/dev/null | grep -Eic ' ([0-9a-f]{2}:){5}[0-9a-f]{2} ')
++	fi
++	if [ "${devices:-0}" = 0 ] && has 'BCM43430Bluetooth: up at'; then
++		devices=$(timeout 30 btutil scan 10 2>/dev/null | grep -Eic '([0-9a-f]{2}:){5}[0-9a-f]{2}')
++	fi
++}
++
 +collect() {
 +	dmesg > "$work/KERNEL.TXT" 2>&1
++	scan
 +	timeout 60 ioreg -l -w0 > "$work/IOREG.TXT" 2>&1
 +	ps ax > "$work/PROCESSO.TXT" 2>&1
 +	{

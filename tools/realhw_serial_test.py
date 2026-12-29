@@ -6,11 +6,11 @@ WHY THIS EXISTS
 Real-hardware verification can use this scripted path: every
 check meant a human sitting in `minicom -b 115200 -D /dev/tty.usbserial-0001`
 typing commands and pasting output back. That is the slowest loop in the
-project (far slower than a QEMU boot, which tools/boot_test.py already
+project (far slower than a QEMU boot, which tools/qemu_boot_test.py already
 automates), and it silently discourages the "run one more real check to
 confirm" step that this codebase's own history keeps proving necessary.
 
-This is the real-hardware counterpart to tools/boot_test.py: same --cmd
+This is the real-hardware counterpart to tools/qemu_boot_test.py: same --cmd
 interface, same "send a command, wait for the prompt, capture everything"
 shape. It does NOT boot or flash anything -- it attaches to a board that is
 already running and sitting at a shell prompt.

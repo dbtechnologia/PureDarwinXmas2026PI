@@ -19,7 +19,7 @@
 
 ## Integração do host stack
 
-O driver é uma subclasse de `PDUSBBluetooth` e troca só o transporte, da USB para a UART. O `pdbluetoothd` do PureDarwin fala com ele pela mesma interface HCI (`PDBluetoothHCI.h`) dos adaptadores USB, e os menus falam com o `pdbluetoothd`. A pilha é só Bluetooth LE. A pilha NetBSD (`netbt`) dos testes `tools/bt_*_qemu_test.sh` é do XNU anterior e não entra nesta imagem. `bt=0` nos boot-args desliga o rádio.
+O driver é uma subclasse de `PDUSBBluetooth` e troca só o transporte, da USB para a UART. O `pdbluetoothd` do PureDarwin fala com ele pela mesma interface HCI (`PDBluetoothHCI.h`) dos adaptadores USB, e os menus falam com o `pdbluetoothd`. A pilha é só Bluetooth LE. A pilha NetBSD (`netbt`) (`compat/netbt`) é do XNU anterior e não entra nesta imagem. `bt=0` nos boot-args desliga o rádio.
 
 ## Validação
 

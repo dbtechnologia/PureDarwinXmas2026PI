@@ -234,6 +234,14 @@ Limite: um cartão colocado depois em um leitor USB que já estava ligado não �
 
 O sintoma é igual ao das duas partidas do Pi 3B+ com a versão `8ddecfa`. Não há registro daquelas partidas, por isso a ligação é provável, não confirmada.
 
+### 9.11 Por que o compositor caía
+
+| Problema | Solução | Referência |
+|---|---|---|
+| O `neuswc` caía com `SIGBUS` (falha de alinhamento) em `_platform_memmove`, chamado por `framebuffer_present`. O `pmap` só mapeia com escrita combinada o que está dentro de `dram-base` e `dram-size`; o resto vira memória de dispositivo. O loader calculava essa extensão pelo mapa EFI, que não inclui a parte do VideoCore, e a tela fica ali | O loader informa a SDRAM até o início dos periféricos (`0x3F000000`), igual nos três modelos. A memória que o XNU pode usar não muda: ela vem de `memSize` | `osfmk/arm/pmap/pmap.c` (`wimg_to_pte`, `VM_WIMG_WCOMB`); `osfmk/arm/arm_init.c` (`dram-size`); Arm ARM, acesso desalinhado a memória Device; log da build 853 |
+
+A Cortex-A53 da placa segue a mesma regra. É uma causa plausível da tela preta com ponteiro no 3B+ com a versão `8ddecfa`, ainda não confirmada na placa.
+
 ## Fontes que não puderam ser abertas
 
 - **BCM2835 ARM Peripherals** (`datasheets.raspberrypi.com`): bloqueado pela rede deste ambiente. A cópia encontrada na web estava cortada antes do capítulo de USB. Os registradores vieram dos drivers do Linux, do FreeBSD e do U-Boot.

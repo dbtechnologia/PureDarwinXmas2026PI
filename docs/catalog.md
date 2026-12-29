@@ -37,7 +37,30 @@ Ponto de entrada das anotações. Cada parte tem uma etiqueta, usada também na 
 | `DOC` | Cabeçalho comum destas páginas, com Hexley e as telas da imagem | `tools/docs_header.py`, `assets/docs` | `TESTE` (capturas) | quem lê | |
 | `TESTE` | Partida no emulador e regras do build | `tools/qemu_boot_test.py`, `tools/build_puredarwin2026_rpi3_boot.sh`, CI | | | todos |
 
-`iokit/BCM2837V3D`, `compat/netbt`, `tools/userland_staging` e `tools/bt_*_qemu_test.sh` são do XNU 7195 e não entram na imagem. Ficam como registro; não são um segundo caminho.
+`iokit/BCM2837V3D`, `compat/netbt` e `tools/userland_staging` são do XNU 7195 e não entram na imagem. Ficam como registro; não são um segundo caminho. Os testes daquele sistema que já tinham terminado saíram do repositório em 29-12-2026 e continuam no histórico do Git.
+
+## Mapa de testes
+
+Regra: cada recurso entra com o seu teste automático, e o teste seguinte já fica descrito aqui. Teste concluído de versão antiga sai antes da próxima compilação. "Emulador" é `tools/qemu_boot_test.py` na CI; "relatório" é o que a própria placa grava no cartão.
+
+| Etiqueta | Teste automático atual | Próximo teste |
+|---|---|---|
+| `BOOT` | Emulador: partida com o DTB de cada modelo. Captura da tela | Comparar a captura com as listras em tela cheia e as margens |
+| `LOADER` | Emulador: banner do XNU, memória e raiz montada; a queda por memória da tela aparece no QEMU 10 da CI | |
+| `KERNEL` | Emulador: quatro núcleos, terminal e reinício | Relatório: tempo de cada etapa da partida, comparado com a anterior |
+| `ARMIO` | Emulador: drivers carregados. CI: DTBs oficiais | |
+| `SD` | Emulador: leitura e escrita. CI: divisor de clock (`test_sdhci_divider.sh`) | Relatório: velocidade de leitura do cartão |
+| `SDIO`, `WIFI` | Relatório: driver, firmware e número de redes encontradas. CI: as linhas do relatório com rádio simulado (`pi_report_test.sh`) | Relatório: endereço IP e sinal, depois de conectado |
+| `BT` | Relatório: driver e número de aparelhos encontrados. CI: idem | Relatório: teclado ou mouse pareado que volta depois de reiniciar |
+| `USB` | Emulador: teclado, mouse, pendrive retirado e recolocado | Relatório: aparelhos retirados e recolocados durante o uso |
+| `REDE` | Emulador: LAN7800 e LAN9514, DHCP e pacotes de tamanhos diferentes | Relatório: erros de recepção e velocidade do link |
+| `SOM-P2` | CI: contas do PWM (`pwm_math_test.c`). Relatório: driver pronto | Tocar um som e conferir o consumo dos buffers |
+| `SOM-HDMI` | Relatório: driver pronto | Idem |
+| `DESKTOP` | Emulador: login, senha, área de trabalho, Terminal; o compositor é derrubado de propósito e precisa voltar | Abrir cada aplicativo do Dock |
+| `CACHE` | Emulador: tempo até o login e até a área de trabalho, impresso em cada execução | Conferir pelo sistema que o cache foi mapeado e falhar quando o login demorar mais que na versão anterior |
+| `LOG` | Emulador: relatório lido do cartão. CI: `pi_report_test.sh` | |
+| `CANIVETE` | Nenhum na CI. Protótipo conferido à mão | `uname`, `ls` e `sha256` x86_64; depois um teste para cada parte de [canivete.md](canivete.md) |
+| `DOC` | CI: `docs_header.py --check` | |
 
 ## O que inicia primeiro
 
@@ -67,7 +90,7 @@ Cada linha compara com a versão anterior. A imagem mais nova fica em cima.
 
 | Versão | O que entrou | O que saiu ou mudou | Emulador | Placa (Pi 3B+) |
 |---|---|---|---|---|
-| Atual, depois de `9abb204` | Wi-Fi, Bluetooth LE e som HDMI; USB plug and play; cache de bibliotecas no ARM64; relatório automático; tabela de esperas com limites folgados | User clients próprios de Wi-Fi e Bluetooth; papéis de parede de 2560x1600; pausa das listras de 1,5 s para 0,5 s; contagem do U-Boot de 1 s para zero | três modelos passam em partida, pendrive recolocado e relatório; rede e desktop com cache | não testada |
+| Atual, depois de `9abb204` | Wi-Fi, Bluetooth LE e som HDMI; USB plug and play; cache de bibliotecas no ARM64; relatório automático; tabela de esperas com limites folgados; tela como memória normal; busca de redes e aparelhos no relatório; compositor que volta sozinho | User clients próprios de Wi-Fi e Bluetooth; papéis de parede de 2560x1600; pausa das listras de 1,5 s para 0,5 s; contagem do U-Boot de 1 s para zero; 109 arquivos de testes concluídos do XNU 7195 retirados | três modelos passam em partida, pendrive recolocado e relatório; rede e desktop com cache | não testada |
 | `9abb204` | Tela de partida com listras, Hexley e cabeçalho; som P2; cartão a 50 MHz; drivers com `-O2`; leitura de rede estacionada | Pontes USB duplicadas e o segundo servidor de som | três modelos passam | não testada |
 | `8ddecfa` | Desktop Argon; rede LAN7800 | | 3B+ e 3B passam | 1ª partida: tela preta com ponteiro. 2ª: tela de login sem teclado e mouse |
 | `76537b3` | Espera por USB que conecta tarde | | passa | console com prompt, teclado e mouse; rede ausente |

@@ -105,10 +105,14 @@ Evidência: vídeos e fotos do monitor HDMI.
 | 24 | `lock-panic` com o emulador sobrecarregado | O limite de 0,5 s para um spinlock vence quando o computador não executa a CPU virtual que o segura | Boot-arg `ml-timeout-lock-panic-scale=4` |
 | 25 | O relatório automático não gravava | `df` mostra `root_device` em vez do disco | O número do disco vem do log do kernel. O log é gravado logo no início, antes da coleta mais demorada |
 | 26 | Uma linha `triggered unnest` por programa, com o cache ativo | Sem TPRO, o `dyld` de cada programa escreve em dados constantes do cache ao iniciar | O aviso fica desligado no BCM2837. `vm.shared_region_unnest_logging=1` liga |
+| 27 | Tela parada depois que o compositor cai | O `argon-session` terminava com sucesso e o `launchd` não o reiniciava | O `argon-session` repassa o erro. O teste de desktop derruba o `neuswc` e exige o login de volta |
+| 28 | O compositor cai com `SIGBUS` em `memmove`, ao copiar a imagem para a tela (builds 851 a 853). **Também pode ocorrer na placa** | A memória do vídeo fica acima da extensão que o firmware declara (`0x3C000000`; tela em `0x3C100000`). O XNU a tratava como registrador de dispositivo, em que um acesso desalinhado é uma falha | O loader informa em `dram-size` a SDRAM inteira, até `0x3F000000`. A tela passa a ser memória normal com escrita combinada |
 
 Um console que ninguém lê bloqueia a CPU virtual que escreve nele e, com ela, os comandos do monitor (`device_add`, `screendump`). Isso parecia travamento do sistema. O teste agora lê o console em uma thread própria e copia a tela com `pmemsave`.
 
 No QEMU 8.2 uma leitura de registrador falha de vez em quando com STALL. `hw/usb/hcd-dwc2.c` não cancela o pacote em andamento quando o canal é desabilitado, e a conclusão atrasada cai na transferência seguinte. É uma limitação do emulador.
+
+O defeito 28 só aparece em emulador que confere o alinhamento em memória de dispositivo. O QEMU 10.2 da CI confere; o 8.2.2, usado antes nos testes locais, não. Os testes locais passaram para o 10.2.
 
 ## Roteiro do próximo teste físico (Pi 3B+)
 

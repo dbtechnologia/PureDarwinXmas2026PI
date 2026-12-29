@@ -612,12 +612,9 @@ jobs:
           # current bootstrap image; require that this limitation stays explicit.
           if "não demonstram, por si" not in plan or "Não usar virt como prova de BCM2837 MMIO" not in plan:
               raise SystemExit("VM plan must distinguish generic QEMU from BCM2837 physical validation")
-          for path in ("tools/hid_userdevice_qemu_test.sh",
-                       "tools/bt_netbt_qemu_test.sh", "tools/jetsam_qemu_test.sh"):
-              if not pathlib.Path(path).is_file():
-                  raise SystemExit(f"referenced QEMU harness is missing: {path}")
-          if "Não há atualmente um tools/boot_test.py genérico neste branch." not in plan:
-              raise SystemExit("VM plan must disclose that no generic boot_test.py harness exists")
+          harness = "tools/qemu_boot_test.py"
+          if harness not in plan or not pathlib.Path(harness).is_file():
+              raise SystemExit(f"VM plan must name the current QEMU harness: {harness}")
           reuse = pathlib.Path("docs/bsd-reuse-matrix.md").read_text()
           required_reuse = (
               "fbsdkpi", "FreeBSD", "LAN9514", "LAN7800", "dwcotg",
@@ -759,6 +756,9 @@ jobs:
 
       - name: Run exhaustive SDHCI divider regression
         run: tools/test_sdhci_divider.sh
+
+      - name: Run the card report's radio lines with fake radios
+        run: sh tools/tests/pi_report_test.sh
 
       - name: Run PWM audio arithmetic regression
         run: |
