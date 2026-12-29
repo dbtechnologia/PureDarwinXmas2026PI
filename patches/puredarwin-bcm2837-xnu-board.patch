@@ -21,7 +21,7 @@ diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b
 index e325867..d84157d 100644
 --- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
 +++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
-@@ -8,6 +8,13 @@ target_sources(PDArmPlatformExpert PRIVATE
+@@ -8,6 +8,14 @@ target_sources(PDArmPlatformExpert PRIVATE
      PDArmGICController.cpp
      PDAppleAIC.cpp
      PDBcm2835IC.cpp
@@ -29,13 +29,14 @@ index e325867..d84157d 100644
 +    BCM2837InterruptController.cpp
 +    BCM2837ArmIO.cpp
 +    BCM2837Mailbox.cpp
++    BCM2837Clock.cpp
 +    BCM2837SDHCI.cpp
 +    BCM2837SDIODevice.cpp
 +    BCM2837SDHost.cpp
      PDSun50iUSB.cpp
      PDSun50iWatchdog.cpp
      PDTegraWatchdog.cpp
-@@ -16,5 +23,7 @@ target_sources(PDArmPlatformExpert PRIVATE
+@@ -16,5 +24,7 @@ target_sources(PDArmPlatformExpert PRIVATE
      PDQcomEPSS.cpp
      PDSun60iSDIO.cpp
  )

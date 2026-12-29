@@ -151,6 +151,10 @@ BCM2837USBController::UIMOpenPipe(USBDeviceAddress address, UInt8 speed,
         return kIOReturnNoDevice;
     }
 
+    if (endpoint->transferType == kUSBIsoc) {
+        return kIOReturnSuccess;    // its channel comes with the first transfer
+    }
+
     const UInt8 number = (UInt8)(endpoint->number & 0x0f);
     const UInt8 direction = endpoint->transferType == kUSBControl
         ? 0 : endpointDirection(endpoint);
@@ -218,6 +222,11 @@ BCM2837USBController::UIMClosePipe(USBDeviceAddress address, Endpoint *endpoint)
     if (endpoint == NULL || fEndpointLock == NULL) {
         return kIOReturnBadArgument;
     }
+    if (endpoint->transferType == kUSBIsoc) {
+        fDWC2->isocClose(address, endpoint->number & 0x0f,
+                         endpointDirection(endpoint) == kUSBIn);
+        return kIOReturnSuccess;
+    }
 
     const UInt8 number = (UInt8)(endpoint->number & 0x0f);
     const UInt8 direction = endpoint->transferType == kUSBControl
@@ -251,6 +260,11 @@ BCM2837USBController::UIMAbortPipe(USBDeviceAddress address, Endpoint *endpoint)
 {
     if (endpoint == NULL || fEndpointLock == NULL) {
         return kIOReturnBadArgument;
+    }
+    if (endpoint->transferType == kUSBIsoc) {
+        fDWC2->isocClose(address, endpoint->number & 0x0f,
+                         endpointDirection(endpoint) == kUSBIn);
+        return kIOReturnSuccess;
     }
 
     /*
@@ -420,6 +434,46 @@ BCM2837USBController::Write(IOMemoryDescriptor *buffer, USBDeviceAddress address
                               (UInt32)actualLength);
     }
     return ret;
+}
+
+IOReturn
+BCM2837USBController::IsocIO(IOMemoryDescriptor *buffer, UInt64 frameStart,
+                             UInt32 numFrames, void *frameList,
+                             USBDeviceAddress address, Endpoint *endpoint,
+                             IOUSBCompletion *completion)
+{
+    (void)frameStart;
+    if (fDWC2 == NULL || endpoint == NULL || endpoint->transferType != kUSBIsoc) {
+        return kIOReturnBadArgument;
+    }
+
+    const DWC2USBDevice *device = fDWC2->findDevice(address);
+    if (device == NULL || !device->inUse) {
+        return kIOReturnNoDevice;
+    }
+
+    // The family gives the bytes of a whole interval, the controller wants
+    // those of one packet: high speed can send three.
+    const UInt32 packets = endpoint->mult + 1;
+    DWC2Endpoint hardware;
+    if (!fDWC2->makeEndpointFromDescriptor(device, endpointAddress(endpoint),
+            kHCCHAR_EPTYPE_ISOC,
+            (uint16_t)((endpoint->maxPacketSize + packets - 1) / packets), &hardware)) {
+        return kIOReturnNoBandwidth;
+    }
+    return fDWC2->isocSubmit(&hardware, endpoint->interval, buffer, numFrames,
+                             (IOUSBIsocFrame *)frameList, completion);
+}
+
+IOReturn
+BCM2837USBController::IsocIO(IOMemoryDescriptor *buffer, UInt64 frameStart,
+                             UInt32 numFrames, void *frameList,
+                             USBDeviceAddress address, Endpoint *endpoint,
+                             IOUSBCompletion *completion, UInt32 updateFrequency)
+{
+    (void)updateFrequency;
+    return IsocIO(buffer, frameStart, numFrames, frameList, address, endpoint,
+                  completion);
 }
 
 // Take back a bulk IN that is still parked. What it had received is dropped, as
@@ -599,6 +653,44 @@ BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
                 break;
             }
             UInt32 moved = 0;
+            if (fDWC2->splitEligible(&entry->hardware, chunk)) {
+                // A keyboard or mouse. It has a channel of its own and sleeps
+                // without any lock, so nothing here waits for a busy device.
+                UInt8 data[kDWC2SplitBufferSize];
+                DWC2Endpoint hardware = entry->hardware;
+
+                fEndpointLock->unlock();
+                ret = fDWC2->splitRead(&hardware, data, chunk, &moved,
+                                       kBCM2837USBInterruptPollMS);
+                if (isInactive()) {
+                    return kIOReturnNotAttached;
+                }
+                fEndpointLock->lock();
+                entry = findEndpointLocked(address, number, direction);
+                if (entry == NULL) {
+                    fEndpointLock->unlock();
+                    return kIOReturnNoDevice;
+                }
+                if (entry->abortGeneration != generation) {
+                    ret = kIOReturnAborted;
+                    break;
+                }
+                entry->hardware.toggle = hardware.toggle;
+                if (moved != 0) {
+                    completed = (UInt32)buffer->writeBytes(0, data, moved);
+                    ret = completed == moved ? kIOReturnSuccess : kIOReturnUnderrun;
+                }
+                if (ret == kIOReturnTimeout) {
+                    continue;
+                }
+                if (ret == kIOReturnOverrun) {
+                    // A report is lost. An error would stall the pipe, so a
+                    // read of no bytes says it, and PDUSBHIDDevice asks the
+                    // keyboard for its present state.
+                    ret = kIOReturnSuccess;
+                }
+                break;
+            }
             ret = fDWC2->transfer(&entry->hardware, fStaging, chunk, &moved,
                                   kBCM2837USBInterruptAttemptMS);
             if (moved != 0) {
@@ -777,6 +869,7 @@ BCM2837USBController::PurgeAllEndpoints(void)
         return;
     }
 
+    fDWC2->isocClose(0, 0, false);
     fEndpointLock->lock();
     while (fEndpoints != NULL) {
         EndpointEntry *entry = fEndpoints;

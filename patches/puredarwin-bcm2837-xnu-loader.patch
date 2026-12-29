@@ -1,5 +1,5 @@
 diff --git a/src/app.c b/src/app.c
-index 99744168ba8f..10f0848278a3 100644
+index 99744168ba8f03899a928cd48c7f2ab76f8f1726..10f0848278a33fab512c58072c2eeaf77fc2bb2b 100644
 --- a/src/app.c
 +++ b/src/app.c
 @@ -167,6 +167,16 @@ static UINT64 app_detect_memory(AppContext *ctx, UINT64 base, BOOLEAN extent) {
@@ -20,7 +20,7 @@ index 99744168ba8f..10f0848278a3 100644
          d->Type == EfiLoaderData         ||
          d->Type == EfiBootServicesCode   ||
 diff --git a/src/boot.c b/src/boot.c
-index 23cab18a01d5..d327dbe68bbc 100644
+index 23cab18a01d52baa39f41c2b2948749f61eae07b..d327dbe68bbc06f835bc1e411927f0ac3b75a13d 100644
 --- a/src/boot.c
 +++ b/src/boot.c
 @@ -555,7 +555,9 @@ EFI_STATUS boot_build_args(
@@ -42,7 +42,7 @@ index 23cab18a01d5..d327dbe68bbc 100644
    *out_args_buf = args_buf;
    *out_args = args;
 diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
-index 025e0cf0ed4b..c3daf3c2e315 100644
+index 025e0cf0ed4b2abcdf1649e018b20b4e2c7afbc5..c3daf3c2e315a26ed0d940f8eeecfa12d219c939 100644
 --- a/src/devtree-fdt.c
 +++ b/src/devtree-fdt.c
 @@ -30,6 +30,9 @@ typedef struct {
@@ -302,7 +302,7 @@ index 025e0cf0ed4b..c3daf3c2e315 100644
        // an inherited interrupt-parent is written onto the device itself
        if (str_eq(pname, "interrupts") && !lv->own_irq_parent && lv->irq_parent &&
 diff --git a/src/devtree.c b/src/devtree.c
-index 5e6f1107a062..44ddd479a2a6 100644
+index 5e6f1107a0629f6604490e161ac004df235a470e..7db0392f684fff1b32774f4f81bcf789aaa832bc 100644
 --- a/src/devtree.c
 +++ b/src/devtree.c
 @@ -6,12 +6,16 @@
@@ -322,7 +322,18 @@ index 5e6f1107a062..44ddd479a2a6 100644
  
  #ifndef EFI_RNG_PROTOCOL_GUID
  #define EFI_RNG_PROTOCOL_GUID \
-@@ -1468,6 +1472,13 @@ EFI_STATUS dt_build(
+@@ -1430,6 +1434,10 @@ EFI_STATUS dt_build(
+       }
+     }
+ 
++    // says which one it was: the counter alone is guessable after a power cut
++    log_info(L"DT: random seed from %a\r\n",
++             got_rng ? "the hardware generator" : "the time counter");
++
+     dt_prop(ctx, chosen, "random-seed", seed, sizeof(seed));
+   }
+ 
+@@ -1468,6 +1476,13 @@ EFI_STATUS dt_build(
      UINT64 dram_base = XNU_LOADER_RAM_BASE;
      // the DRAM extent includes reserved gaps, a sum of usable bytes makes XNU treat upper RAM as device memory
      UINT64 dram_size = app_detect_physical_memory_extent(ctx, dram_base);
@@ -336,7 +347,7 @@ index 5e6f1107a062..44ddd479a2a6 100644
      log_info(L"DT: DRAM extent base=0x%lx size=0x%lx\r\n", dram_base, dram_size);
      dt_prop(ctx, chosen, "dram-base", &dram_base, sizeof(dram_base));
      dt_prop(ctx, chosen, "dram-size", &dram_size, sizeof(dram_size));
-@@ -1743,12 +1754,22 @@ EFI_STATUS dt_build(
+@@ -1743,12 +1758,22 @@ EFI_STATUS dt_build(
        CHAR8 name[8] = { 'c', 'p', 'u', '@', 0, 0, 0, 0 };
        DeviceTreeNode *cpu = dt_create_node(ctx);
  
@@ -359,7 +370,7 @@ index 5e6f1107a062..44ddd479a2a6 100644
        dt_prop_str(ctx, cpu, "name", name);
        dt_prop_str(ctx, cpu, "device_type", "cpu");
        dt_prop_str(ctx, cpu, "state", ci == boot_index ? "running" : "waiting");
-@@ -1867,6 +1888,21 @@ EFI_STATUS dt_build(
+@@ -1867,6 +1892,21 @@ EFI_STATUS dt_build(
      UINT64 ranges[3] = { 0, 0x3F000000ULL, 0x01000000ULL };
      dt_prop(ctx, armio, "ranges", ranges, sizeof(ranges));
    }
@@ -381,7 +392,7 @@ index 5e6f1107a062..44ddd479a2a6 100644
  #endif
  
  #if defined(XNU_LOADER_PLATFORM_GENERIC)
-@@ -1914,6 +1950,7 @@ EFI_STATUS dt_build(
+@@ -1914,6 +1954,7 @@ EFI_STATUS dt_build(
      return status;
    }
  #else
@@ -389,7 +400,7 @@ index 5e6f1107a062..44ddd479a2a6 100644
    // AppleI386GenericPlatform matches on these two root properties
    // without them no IOKit driver starts and XNU hangs waiting for root
    dt_prop_str(ctx, root, "compatible", "ACPI");
-@@ -1927,6 +1964,7 @@ EFI_STATUS dt_build(
+@@ -1927,6 +1968,7 @@ EFI_STATUS dt_build(
  #else
    dt_prop_str(ctx, root, "model", "ACPI");
  #endif
@@ -397,7 +408,7 @@ index 5e6f1107a062..44ddd479a2a6 100644
  #if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
    // a real board's enabled devices come over from its tree so the platform expert publishes nubs
    // for them, QEMU virt keeps the tree it always had
-@@ -1934,6 +1972,20 @@ EFI_STATUS dt_build(
+@@ -1934,6 +1976,20 @@ EFI_STATUS dt_build(
    if (g_board.from_fdt && !g_board.is_qemu_virt)
      dt_import_fdt(ctx, root, chosen, idle_states);
  #endif
@@ -418,7 +429,7 @@ index 5e6f1107a062..44ddd479a2a6 100644
  #endif
  #endif
    dt_add_child(ctx, root, chosen);
-@@ -1995,8 +2047,11 @@ EFI_STATUS dt_build(
+@@ -1995,8 +2051,11 @@ EFI_STATUS dt_build(
      if (g_board.uart_kind != FDT_UART_NONE)
        dt_prop_u32(ctx, defaults, "serial-device", XNU_LOADER_UART0_PHANDLE);
  #endif
@@ -432,7 +443,7 @@ index 5e6f1107a062..44ddd479a2a6 100644
      dt_add_child(ctx, root, defaults);
    }
 diff --git a/src/main.c b/src/main.c
-index 4ae5504f6394..31e88b964e0b 100644
+index 4ae5504f6394934ab75d7b0b636d390022778d4b..31e88b964e0b91bfedb82ab32107fb7475e38002 100644
 --- a/src/main.c
 +++ b/src/main.c
 @@ -764,6 +764,51 @@ typedef struct {

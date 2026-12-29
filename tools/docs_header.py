@@ -20,7 +20,7 @@ START, END = "<!-- cabecalho -->", "<!-- /cabecalho -->"
 STRIPES = ["#ffffff", "#ffe36e", "#70d8f5", "#7ee081", "#b88cf0", "#f0605a", "#4f74e8"]
 LINKS = [("Início", "README.md"), ("Catálogo", "docs/catalog.md"),
          ("Auditoria", "docs/implementation-audit.md"), ("Placas", "docs/device-support.md"),
-         ("Testes", "docs/qemu-boot-evidence.md"), ("Arquitetura", "architecture.md"),
+         ("Kernel", "docs/kernel-functions.md"), ("Testes", "docs/qemu-boot-evidence.md"), ("Arquitetura", "architecture.md"),
          ("Pendências", "docs/backlog.md")]
 SHOTS = [("boot", "Partida"), ("login", "Login"), ("desktop", "Área de trabalho")]
 

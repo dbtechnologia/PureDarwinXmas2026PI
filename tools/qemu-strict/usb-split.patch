@@ -1,0 +1,363 @@
+--- a/hw/usb/dev-hub.c	2026-12-29 11:29:30.216328100 +0000
++++ b/hw/usb/dev-hub.c	2026-12-29 11:29:30.221915172 +0000
+@@ -140,6 +140,39 @@
+     },
+ };
+ 
++/* As the hubs of the Raspberry Pi: high speed, slower devices use splits */
++static const USBDescIface desc_iface_hub_high = {
++    .bInterfaceNumber              = 0,
++    .bNumEndpoints                 = 1,
++    .bInterfaceClass               = USB_CLASS_HUB,
++    .eps = (USBDescEndpoint[]) {
++        {
++            .bEndpointAddress      = USB_DIR_IN | 0x01,
++            .bmAttributes          = USB_ENDPOINT_XFER_INT,
++            .wMaxPacketSize        = 1 + DIV_ROUND_UP(MAX_PORTS, 8),
++            .bInterval             = 12,
++        },
++    }
++};
++
++static const USBDescDevice desc_device_hub_high = {
++    .bcdUSB                        = 0x0200,
++    .bDeviceClass                  = USB_CLASS_HUB,
++    .bDeviceProtocol               = 1, /* one transaction translator */
++    .bMaxPacketSize0               = 64,
++    .bNumConfigurations            = 1,
++    .confs = (USBDescConfig[]) {
++        {
++            .bNumInterfaces        = 1,
++            .bConfigurationValue   = 1,
++            .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_SELFPOWER |
++                                     USB_CFG_ATT_WAKEUP,
++            .nif = 1,
++            .ifs = &desc_iface_hub_high,
++        },
++    },
++};
++
+ static const USBDesc desc_hub = {
+     .id = {
+         .idVendor          = 0x0409,
+@@ -150,6 +183,7 @@
+         .iSerialNumber     = STR_SERIALNUMBER,
+     },
+     .full = &desc_device_hub,
++    .high = &desc_device_hub_high,
+     .str  = desc_strings,
+ };
+ 
+@@ -206,6 +240,11 @@
+         } else {
+             usb_hub_port_clear(port, PORT_STAT_LOW_SPEED);
+         }
++        if (port->port.dev->speed == USB_SPEED_HIGH) {
++            usb_hub_port_set(port, PORT_STAT_HIGH_SPEED);
++        } else {
++            usb_hub_port_clear(port, PORT_STAT_HIGH_SPEED);
++        }
+     }
+     return notify;
+ }
+@@ -614,7 +653,8 @@
+         port = &s->ports[i];
+         usb_register_port(usb_bus_from_device(dev),
+                           &port->port, s, i, &usb_hub_port_ops,
+-                          USB_SPEED_MASK_LOW | USB_SPEED_MASK_FULL);
++                          USB_SPEED_MASK_LOW | USB_SPEED_MASK_FULL |
++                              USB_SPEED_MASK_HIGH);
+         usb_port_location(&port->port, dev->port, i+1);
+     }
+     usb_hub_handle_reset(dev);
+--- a/hw/usb/hcd-dwc2.c	2026-12-29 11:29:30.218334250 +0000
++++ b/hw/usb/hcd-dwc2.c	2026-12-29 12:55:29.959682380 +0000
+@@ -139,27 +139,220 @@
+ /* Set a timer for EOF and generate SOF event */
+ static void dwc2_sof(DWC2State *s)
+ {
+-    s->sof_time += s->usb_frame_time;
++    /*
++     * From now, not from the last one: when the emulator itself is late, the
++     * missed microframes are not run in a burst that no guest could follow.
++     */
++    s->sof_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+     trace_usb_dwc2_sof(s->sof_time);
+     dwc2_eof_timer(s);
+     dwc2_raise_global_irq(s, GINTSTS_SOF);
+ }
+ 
++static USBDevice *dwc2_find_device(DWC2State *s, uint8_t addr);
++
++/*
++ * An interrupt IN endpoint of a low or full speed device behind a high speed
++ * hub, USB 2.0 section 11.20. The start-split makes the hub's translator ask
++ * the device, and the translator acknowledges what the device sends. The host
++ * fetches it with a complete-split two to four microframes later. After that
++ * the translator drops it, and the device does not send it again.
++ */
++#define HCSPLT_COMPLETE (1U << 16)
++#define HCSPLT_ENABLE   (1U << 31)
++#define HCCHAR_ODD      (1U << 29)
++#define HCINT_TOGGLE    (1U << 10)
++
++static void dwc2_split(DWC2State *s, uint32_t index)
++{
++    uint32_t hcchar = s->hreg1[index], hctsiz = s->hreg1[index + 4];
++    uint8_t addr = get_field(hcchar, HCCHAR_DEVADDR);
++    uint8_t epnum = get_field(hcchar, HCCHAR_EPNUM);
++    DWC2TTResult *tt = &s->tt[addr & 127][epnum & 15];
++    USBDevice *dev = dwc2_find_device(s, addr);
++    uint32_t intr = HCINTMSK_CHHLTD;
++
++    s->hreg1[index] = hcchar & ~HCCHAR_CHENA;
++    if (!(s->hreg1[index + 1] & HCSPLT_COMPLETE)) {
++        USBPacket p;
++
++        if (tt->held) {
++            fprintf(stderr, "split: device %u endpoint %u: %u bytes lost, "
++                    "not fetched in time\n", addr, epnum, tt->len);
++        }
++        tt->held = false;
++        tt->frame = s->hfnum;
++        tt->status = USB_RET_IOERROR;
++        if (dev != NULL) {
++            uint32_t mps = get_field(hcchar, HCCHAR_MPS);
++
++            usb_packet_init(&p);
++            usb_packet_setup(&p, USB_TOKEN_IN,
++                             usb_ep_get(dev, USB_TOKEN_IN, epnum), 0, 0,
++                             false, false);
++            usb_packet_addbuf(&p, tt->data, MIN(mps, sizeof(tt->data)));
++            usb_handle_packet(dev, &p);
++            if (p.status == USB_RET_ASYNC) {
++                usb_cancel_packet(&p);
++                p.status = USB_RET_NAK;
++            }
++            tt->status = p.status;
++            if (p.status == USB_RET_SUCCESS) {
++                tt->held = true;
++                tt->len = p.actual_length;
++                tt->pid = tt->toggle;
++                tt->toggle ^= 1;
++            }
++            usb_packet_cleanup(&p);
++        }
++        intr |= HCINTMSK_ACK;
++    } else {
++        uint32_t age = (s->hfnum - tt->frame) & HFNUM_MAX_FRNUM;
++
++        if (age < 2 || age > 4) {
++            intr |= HCINTMSK_NYET;
++        } else if (tt->status == USB_RET_SUCCESS && tt->held) {
++            /* HCTSIZ.PID: 0 is DATA0, 2 is DATA1 */
++            if ((get_field(hctsiz, TSIZ_SC_MC_PID) == 2) != tt->pid) {
++                intr |= HCINT_TOGGLE;
++            } else {
++                uint32_t len = get_field(hctsiz, TSIZ_XFERSIZE);
++                uint32_t n = MIN(len, tt->len);
++
++                dma_memory_write(&s->dma_as, s->hreg1[index + 5], tt->data, n,
++                                 MEMTXATTRS_UNSPECIFIED);
++                set_field(&hctsiz, len - n, TSIZ_XFERSIZE);
++                set_field(&hctsiz, 0, TSIZ_PKTCNT);
++                set_field(&hctsiz, tt->pid ? 0 : 2, TSIZ_SC_MC_PID);
++                s->hreg1[index + 4] = hctsiz;
++                tt->held = false;
++                intr |= HCINTMSK_XFERCOMPL | HCINTMSK_ACK;
++            }
++        } else if (tt->status == USB_RET_NAK) {
++            intr |= HCINTMSK_NAK;
++        } else if (tt->status == USB_RET_STALL) {
++            intr |= HCINTMSK_STALL;
++        } else {
++            intr |= tt->status == USB_RET_SUCCESS ? HCINTMSK_NYET
++                                                  : HCINTMSK_XACTERR;
++        }
++    }
++    s->hreg1[index + 2] |= intr;
++    dwc2_update_hc_irq(s, index);
++}
++
++/*
++ * An isochronous OUT packet for a full speed device: the host gives it to the
++ * hub in start-splits of up to 188 bytes, in microframes that follow each
++ * other, and there is no complete-split (USB 2.0 section 11.21.2).
++ */
++static void dwc2_split_isoc_out(DWC2State *s, uint32_t index)
++{
++    uint32_t hcchar = s->hreg1[index];
++    uint8_t addr = get_field(hcchar, HCCHAR_DEVADDR);
++    uint8_t epnum = get_field(hcchar, HCCHAR_EPNUM);
++    uint32_t len = get_field(s->hreg1[index + 4], TSIZ_XFERSIZE);
++    uint32_t position = (s->hreg1[index + 1] >> 14) & 3; /* mid, end, begin, all */
++    DWC2TTPacket *tt = &s->tt_out[index >> 3];
++    USBDevice *dev = dwc2_find_device(s, addr);
++    const char *wrong = NULL;
++
++    s->hreg1[index] = hcchar & ~HCCHAR_CHENA;
++    if (position >= 2) {
++        if (tt->open) {
++            wrong = "the packet before it was not finished";
++        }
++        tt->len = 0;
++    } else if (!tt->open) {
++        wrong = "a piece without a beginning";
++    } else if (((s->hfnum - tt->frame) & HFNUM_MAX_FRNUM) != 1) {
++        wrong = "a piece not in the next microframe";
++    }
++    if (len > 188 || tt->len + len > sizeof(tt->data)) {
++        wrong = "a piece too long";
++        len = 0;
++    }
++    dma_memory_read(&s->dma_as, s->hreg1[index + 5], tt->data + tt->len, len,
++                    MEMTXATTRS_UNSPECIFIED);
++    tt->len += len;
++    tt->frame = s->hfnum;
++    tt->open = position == 0 || position == 2;
++    if (wrong != NULL) {
++        fprintf(stderr, "split: device %u endpoint %u: isochronous OUT, %s\n",
++                addr, epnum, wrong);
++        tt->open = false;
++    } else if (!tt->open && dev != NULL) {
++        USBPacket p;
++
++        usb_packet_init(&p);
++        usb_packet_setup(&p, USB_TOKEN_OUT,
++                         usb_ep_get(dev, USB_TOKEN_OUT, epnum), 0, 0,
++                         false, false);
++        usb_packet_addbuf(&p, tt->data, tt->len);
++        usb_handle_packet(dev, &p);
++        if (p.status == USB_RET_ASYNC) {
++            usb_cancel_packet(&p);
++        }
++        usb_packet_cleanup(&p);
++    }
++    s->hreg1[index + 2] |= HCINTMSK_CHHLTD | HCINTMSK_XFERCOMPL | HCINTMSK_ACK;
++    dwc2_update_hc_irq(s, index);
++}
++
++/* A periodic channel waits for a microframe of the parity it was given */
++static void dwc2_run_splits(DWC2State *s)
++{
++    for (int chan = 0; chan < DWC2_NB_CHAN; chan++) {
++        if ((s->split_pending & (1U << chan)) &&
++            !(s->hreg1[chan << 3] & HCCHAR_ODD) == !(s->hfnum & 1)) {
++            s->split_pending &= ~(1U << chan);
++            if (get_field(s->hreg1[chan << 3], HCCHAR_EPTYPE) ==
++                USB_ENDPOINT_XFER_ISOC) {
++                dwc2_split_isoc_out(s, chan << 3);
++            } else {
++                dwc2_split(s, chan << 3);
++            }
++        }
++    }
++}
++
++/*
++ * The guest has not seen the end of a split yet. On the board its interrupt
++ * handler runs within a few microseconds; here the host can take the virtual
++ * processor away for longer than that. The bus waits for it, 2 ms at most, so
++ * that only a handler that is late by its own doing loses data.
++ */
++static bool dwc2_wait_for_split(DWC2State *s)
++{
++    for (int index = 0; index < DWC2_NB_CHAN << 3; index += 8) {
++        if ((s->hreg1[index + 1] & HCSPLT_ENABLE) &&
++            (s->hreg1[index + 2] & s->hreg1[index + 3]) &&
++            s->split_waits < 16) {
++            s->split_waits++;
++            return true;
++        }
++    }
++    s->split_waits = 0;
++    return false;
++}
++
+ /* Do frame processing on frame boundary */
+ static void dwc2_frame_boundary(void *opaque)
+ {
+     DWC2State *s = opaque;
+-    int64_t now;
+-    uint16_t frcnt;
+ 
+-    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    if (dwc2_wait_for_split(s)) {
++        s->sof_time = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++        dwc2_eof_timer(s);
++        return;
++    }
+ 
+     /* Frame boundary, so do EOF stuff here */
+ 
+-    /* Increment frame number */
+-    frcnt = (uint16_t)((now - s->sof_time) / s->fi);
+-    s->frame_number = (s->frame_number + frcnt) & 0xffff;
++    /* Increment frame number: one a call */
++    s->frame_number = (s->frame_number + 1) & 0xffff;
+     s->hfnum = s->frame_number & HFNUM_MAX_FRNUM;
++    dwc2_run_splits(s);
+ 
+     /* Do SOF stuff here */
+     dwc2_sof(s);
+@@ -649,6 +842,13 @@
+         return;
+     }
+ 
++    if (((eptype == USB_ENDPOINT_XFER_INT && epdir) ||
++         (eptype == USB_ENDPOINT_XFER_ISOC && !epdir)) &&
++        (s->hreg1[index + 1] & HCSPLT_ENABLE)) {
++        s->split_pending |= 1U << (index >> 3);
++        return;
++    }
++
+     if (eptype == USB_ENDPOINT_XFER_CONTROL && pid == TSIZ_SC_MC_PID_SETUP) {
+         pid = USB_TOKEN_SETUP;
+     } else {
+@@ -1064,6 +1264,7 @@
+          * transfer the guest was setting up on the channel by then.
+          */
+         p->needs_service = false;
++        s->split_pending &= ~(1U << (index >> 3));
+         if (p->async == DWC2_ASYNC_INFLIGHT) {
+             p->async = DWC2_ASYNC_NONE;
+             if (usb_packet_is_inflight(&p->packet)) {
+--- a/hw/usb/hcd-dwc2.h	2026-12-29 11:29:30.218126903 +0000
++++ b/hw/usb/hcd-dwc2.h	2026-12-29 12:55:29.963700294 +0000
+@@ -57,6 +57,25 @@
+     bool needs_service;
+ };
+ 
++/* An interrupt IN transaction that a hub ran for the host: device, endpoint */
++typedef struct DWC2TTResult {
++    bool held;                  /* data the host has not fetched yet */
++    uint8_t toggle;             /* the device's next data packet */
++    uint8_t pid;                /* the held one */
++    uint8_t len;
++    int8_t status;
++    uint16_t frame;             /* of the start-split */
++    uint8_t data[64];
++} DWC2TTResult;
++
++/* An isochronous OUT packet that a hub gets in pieces, one a channel */
++typedef struct DWC2TTPacket {
++    bool open;                  /* more pieces have to come */
++    uint16_t len;
++    uint16_t frame;             /* of the last piece */
++    uint8_t data[1024];
++} DWC2TTPacket;
++
+ struct DWC2State {
+     /*< private >*/
+     SysBusDevice parent_obj;
+@@ -168,6 +187,10 @@
+     uint16_t next_chan;
+     bool working;
+     USBPort uport;
++    uint8_t split_waits;        /* microframes held for the guest */
++    uint16_t split_pending;     /* channels with a periodic split to send */
++    DWC2TTResult tt[128][16];   /* what the hubs' translators hold */
++    DWC2TTPacket tt_out[DWC2_NB_CHAN];
+     DWC2Packet packet[DWC2_NB_CHAN];                   /* one packet per chan */
+     uint8_t usb_buf[DWC2_NB_CHAN][DWC2_MAX_XFER_SIZE]; /* one buffer per chan */
+ };

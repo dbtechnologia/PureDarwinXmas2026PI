@@ -7,6 +7,7 @@
   <a href="docs/catalog.md"><kbd>Catálogo</kbd></a>
   <a href="docs/implementation-audit.md"><kbd>Auditoria</kbd></a>
   <a href="docs/device-support.md"><kbd>Placas</kbd></a>
+  <a href="docs/kernel-functions.md"><kbd>Kernel</kbd></a>
   <a href="docs/qemu-boot-evidence.md"><kbd>Testes</kbd></a>
   <a href="architecture.md"><kbd>Arquitetura</kbd></a>
   <a href="docs/backlog.md"><kbd>Pendências</kbd></a>
@@ -50,6 +51,6 @@ Um kernel BCM2837 comum pode atender aos três modelos, mas diferenças de placa
 
 ## Estado
 
-Problemas encontrados, soluções, referências e o estado de cada item por modelo estão na [<kbd>auditoria</kbd>](docs/implementation-audit.md). A [<kbd>evidência de boot em QEMU</kbd>](docs/qemu-boot-evidence.md) registra o emulador e os testes no Pi 3B+ físico. As fases e os critérios de VM estão no [<kbd>plano de execução</kbd>](docs/implementation-execution-plan.md). Pi 2B e Pi 3B ainda não foram testados em placa.
+Problemas encontrados, soluções, referências e o estado de cada item por modelo estão na [<kbd>auditoria</kbd>](docs/implementation-audit.md). A [<kbd>evidência de boot em QEMU</kbd>](docs/qemu-boot-evidence.md) registra o emulador e os testes no Pi 3B+ físico. As fases e os critérios de VM estão no [<kbd>plano de execução</kbd>](docs/implementation-execution-plan.md). O 3B+ já chegou à área de trabalho; Pi 2B e Pi 3B ainda não foram testados em placa.
 
-Consulte [<kbd>compatibilidade dos modelos</kbd>](docs/device-support.md), [<kbd>arquitetura</kbd>](architecture.md) e [<kbd>gates de migração</kbd>](docs/puredarwin-2026-migration.md). CI estático, compilação, geração da imagem e boot físico são resultados distintos. Nenhum deles deve ser declarado concluído sem evidência específica.
+Consulte [<kbd>compatibilidade dos modelos</kbd>](docs/device-support.md), [<kbd>funções do kernel por modelo</kbd>](docs/kernel-functions.md), [<kbd>arquitetura</kbd>](architecture.md) e [<kbd>gates de migração</kbd>](docs/puredarwin-2026-migration.md). CI estático, compilação, geração da imagem e boot físico são resultados distintos. Nenhum deles deve ser declarado concluído sem evidência específica.

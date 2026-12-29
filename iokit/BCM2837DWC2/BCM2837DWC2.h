@@ -70,6 +70,8 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/usb/USB.h>
+#include <kern/thread_call.h>
 
 /*
  * A sleeping lock that serves its waiters in the order they came. IOLock makes
@@ -191,6 +193,7 @@ enum {
 	kGRSTCTL_AHBIDLE    = 1U << 31,
 
 	kGINTSTS_CURMODE_HOST = 1U << 0,
+	kGINTSTS_SOF        = 1U << 3,
 	// Real bit position confirmed against QEMU's own real dwc2-regs.h
 	// (third_party/qemu-zhuowei/include/hw/usb/dwc2-regs.h:
 	// `#define GINTSTS_HCHINT BIT(25)`), same source this whole class
@@ -520,6 +523,78 @@ enum {
 // 16 KB staging chunk, which is the most it ever asks for at once.
 #define kDWC2AsyncBufferSize (16 * 1024)
 
+/*
+ * Channels for the interrupt IN endpoints of low and full speed devices behind
+ * a high speed hub: every external keyboard and mouse of the Pi 2, 3 and 3B+.
+ * Channel 0 is busy and works from a thread, and a split has a deadline.
+ */
+#define kDWC2SplitFirst      (1 + kDWC2AsyncChannels)
+#define kDWC2SplitChannels   3
+#define kDWC2SplitBufferSize 128
+
+/*
+ * One interrupt IN transaction in two halves, run by the interrupt handler. It
+ * lives on the stack of the thread that waits for it (splitRead()).
+ */
+struct DWC2Split {
+	enum { kStart, kComplete, kNak, kDone };
+	volatile uint8_t state;
+	bool     late;        // its thread waits for any end
+	uint8_t  errors;
+	uint8_t  pid;
+	uint16_t frame;       // microframe of the start-split
+	uint32_t hcchar;
+	uint32_t hcsplt;
+	uint32_t length;
+	uint32_t moved;
+	uint32_t hcint;       // of the last halt
+	IOReturn result;
+};
+
+/*
+ * Isochronous streams, BCM2837USBIsoc.cpp. Each borrows a split channel while it
+ * is open; the first split channel is never lent.
+ */
+#define kDWC2IsocStreams     (kDWC2SplitChannels - 1)
+#define kDWC2IsocStagingSize 4096
+
+class BCM2837DWC2;
+struct DWC2IsocTransfer;
+
+// Everything but the staging memory and `deliver` is guarded by fStatusLock.
+struct DWC2IsocStream {
+	enum { kStart, kComplete };     // which half of a split is next
+	BCM2837DWC2 *owner;
+	thread_call_t deliver;
+	thread_t volatile deliverer;    // the thread inside `deliver`
+	uint8_t  *staging;
+	uint64_t  stagingBus;
+	bool      open;
+	bool      closing;
+	bool      idle;                 // nothing is queued
+	bool      armed;                // the channel is enabled
+	bool      waiting;              // for the start-of-frame interrupt
+	bool      split;
+	bool      in;
+	uint8_t   state;
+	uint8_t   chan;
+	uint8_t   address;
+	uint8_t   endpoint;
+	uint16_t  maxPacket;
+	uint32_t  interval;             // microframes
+	uint32_t  frame;                // of the next transaction
+	uint32_t  packetFrame;          // of the packet's first one
+	uint32_t  moved;                // of a packet that takes several
+	uint32_t  armedSize;
+	uint32_t  hcchar;
+	uint32_t  hcsplt;
+	uint32_t  late;
+	uint32_t  errors;
+	DWC2IsocTransfer *head, *tail;
+	DWC2IsocTransfer *doneHead, *doneTail;
+	DWC2IsocTransfer *spare;
+};
+
 // Forward-declared rather than #included here so that BCM2837DWC2.h - a
 // chip-agnostic host controller header - does not pull in the SMSC-specific
 // classes just to hold two owned pointers to them. Both are only ever
@@ -703,6 +778,31 @@ private:
 	IOInterruptEventSource * volatile fAsyncNotify;
 	uint32_t                  fAsyncStarts;
 	uint32_t                  fAsyncInterrupts;
+
+	// Guarded by fStatusLock. A claimed channel has an owner thread, and a
+	// transaction while fSplit points to one.
+	DWC2Split               *fSplit[kDWC2SplitChannels];
+	bool                     fSplitClaimed[kDWC2SplitChannels];
+	uint32_t                 fSplitsLost;
+	void                     splitArm(uint32_t chan, DWC2Split *split, uint32_t frame);
+	bool                     splitInterrupt(uint32_t chan);
+
+	DWC2IsocStream           fIsoc[kDWC2IsocStreams];
+	IOLock                  *fIsocLock;         // opening, queueing, closing
+	IOBufferMemoryDescriptor *fIsocStaging;
+	uint64_t                 fIsocStagingBus;
+	bool                     isocInit(void);
+	void                     isocArm(DWC2IsocStream *s);
+	void                     isocSchedule(DWC2IsocStream *s);
+	void                     isocPacketDone(DWC2IsocStream *s, uint32_t actual, IOReturn status);
+	bool                     isocInterrupt(uint32_t chan);
+	void                     isocStartOfFrame(void);
+	void                     isocDeliver(DWC2IsocStream *s);
+	static void              isocDeliverFired(thread_call_param_t stream, thread_call_param_t);
+	DWC2IsocStream          *isocFind(const DWC2Endpoint *ep);
+	IOReturn                 isocOpen(const DWC2Endpoint *ep, uint8_t interval,
+	                                  DWC2IsocStream **out);
+	void                     isocEnd(DWC2IsocStream *s);
 
 	/*
 	 * DAR-297: registerInterfaceWithBSD() can be reached from two
@@ -981,6 +1081,25 @@ public:
 	// already moved past them.
 	IOReturn asyncAbort(int chan, DWC2Endpoint *ep, void *dst, uint32_t dstLen,
 	                    uint32_t *actualLen);
+
+	/*
+	 * --- Interrupt IN of slower devices behind a high speed hub ---
+	 *
+	 * Asks the endpoint once and sleeps out the interval, or less if there
+	 * was data. kIOReturnTimeout: nothing new. kIOReturnOverrun: the hub took
+	 * something from the device and dropped it before it was fetched, so the
+	 * caller has to ask for the present state. Takes no lock of its callers.
+	 */
+	// Isochronous transfers (BCM2837USBIsoc.cpp). The first one opens the
+	// stream. isocClose() hands back what is queued; address 0 is all of them.
+	IOReturn isocSubmit(const DWC2Endpoint *ep, uint8_t interval,
+	                    IOMemoryDescriptor *buffer, uint32_t count,
+	                    IOUSBIsocFrame *frames, const IOUSBIsocCompletion *completion);
+	void     isocClose(uint8_t address, uint8_t endpoint, bool in);
+
+	bool     splitEligible(const DWC2Endpoint *ep, uint32_t len) const;
+	IOReturn splitRead(DWC2Endpoint *ep, void *dst, uint32_t len,
+	                   uint32_t *actualLen, uint32_t intervalMS);
 
 	// Current USB frame number, HFNUM.FRNUM (14 bits, wraps every 16384
 	// SOFs: 16 s at full speed, 2 s at high speed, where SOFs are

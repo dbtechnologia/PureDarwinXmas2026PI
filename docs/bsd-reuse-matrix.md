@@ -7,6 +7,7 @@
   <a href="catalog.md"><kbd>Catálogo</kbd></a>
   <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
   <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="kernel-functions.md"><kbd>Kernel</kbd></a>
   <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
   <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
   <a href="backlog.md"><kbd>Pendências</kbd></a>
@@ -43,6 +44,8 @@ Referências primárias consultadas:
 | Wi-Fi | fbsdkpi fornece FreeBSD net80211, LinuxKPI e PDFBSDWlan; PureDarwin usa drivers FreeBSD/Linux através dessas camadas | Avaliar FreeBSD/Linux brcmfmac para CYW43438/CYW43455, com transporte SDIO, firmware/NVRAM/CLM e compatibilidade LinuxKPI. Se o transporte SDIO/LinuxKPI não cobrir o chip, completar o adaptador de bus; não criar stack 802.11/WPA nova. |
 | Bluetooth | HCI e protocolos/userland BSD existentes (NetBSD/FreeBSD tools e stacks usados pelo PureDarwin) | Usar PL011/H4 + firmware do chip; integrar HCI/L2CAP/SDP/RFCOMM/HID/BLE com stack e daemons existentes. Só o UART/BT_ON/RTS-CTS e firmware são específicos da placa. |
 | GPIO/I2C/SPI/PWM/DMA/IRQ | FreeBSD tem gpiobus, iicbus, spibus, pwm, DMA e drivers bcm2835; XNU tem IOKit/IOInterruptController | Reusar semântica e rotinas de periférico, mas criar/adaptar provider IOKit BCM2837 para MMIO, FDT, interrupções, cache/DMA e power. Não transportar estruturas busdev/iicbus diretamente para XNU. |
+| Velocidade do processador, temperatura e alimentação | FreeBSD `bcm2835_cpufreq.c`: pedidos ao firmware e números dos relógios | Adaptado em `iokit/BCM2837Clock`: um serviço IOKit do kernel Darwin sobre a mailbox que já existia. Veja [<kbd>funções do kernel</kbd>](kernel-functions.md). |
+| Números aleatórios | FreeBSD `bcm2835_rng.c`: registradores e tempo de aquecimento | Adaptado no U-Boot (`patches/u-boot-bcm2835-rng.patch`); o loader entrega a semente ao kernel Darwin pelo protocolo EFI de números aleatórios, sem driver novo no XNU. |
 | VCHIQ/VideoCore | Implementação Linux/Raspberry Pi VCHIQ e DRM vc4; FreeBSD/DRM tem infraestrutura de compatibilidade parcial | Reusar protocolo VCHIQ e validação VC4 existentes. Manter glue IOKit de mailbox/DMA/IRQ/user-client; portar DRM vc4 por LinuxKPI/fbsdkpi apenas se as APIs ARM platform-device e dependências estiverem satisfeitas. |
 | Framebuffer e desktop | IOGraphicsFamily, IOGOPFramebuffer, PDIOSurface, CoreGraphics/QuartzCore, neuswc/neuwld | Usar GOP como console/scanout inicial; integrar backend framebuffer/input e WindowServer. V3D acelerado é etapa separada; não bloquear AppKit básico em framebuffer por falta de V3D. |
 | AppKit e userland | Darwin 25/PureDarwin frameworks, objc4, Foundation, CoreGraphics, CoreText, QuartzCore, launchd | Consumir frameworks existentes. Corrigir closure, ABI, fontes, input/display e memória; não reimplementar AppKit. |

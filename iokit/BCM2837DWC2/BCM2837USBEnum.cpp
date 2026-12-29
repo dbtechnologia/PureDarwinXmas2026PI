@@ -282,7 +282,8 @@ BCM2837DWC2::makeEndpointFromDescriptor(const DWC2USBDevice *dev, uint8_t epAddr
     uint32_t epType, uint16_t maxPacket, DWC2Endpoint *ep) const
 {
 	if (dev == NULL || ep == NULL || epAddr == 0 || maxPacket == 0 ||
-	    (epType != kHCCHAR_EPTYPE_BULK && epType != kHCCHAR_EPTYPE_INTR)) {
+	    (epType != kHCCHAR_EPTYPE_BULK && epType != kHCCHAR_EPTYPE_INTR &&
+	     epType != kHCCHAR_EPTYPE_ISOC)) {
 		return false;
 	}
 	bzero(ep, sizeof(*ep));

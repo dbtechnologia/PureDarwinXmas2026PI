@@ -200,12 +200,17 @@ XNU_BOARD_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-board.patch"
 XNU_CPUIC_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-cpuic.patch"
 XNU_LOADER_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-loader.patch"
 PD_NIX_IMAGE_PATCH="$ROOT/patches/puredarwin-bcm2837-nix-image.patch"
+# The desktop's programs and libraries, in this order, over the image patch.
+PD_DESKTOP_PATCHES=("$ROOT/patches/puredarwin-kernel-functions.patch"
+    "$ROOT/patches/puredarwin-desktop-light.patch")
+PD_DESKTOP_PATCHES_APPLIED=0
 PD_USB_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-usb.patch"
 PD_AUDIO_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-audio.patch"
 PD_AUDIO_PATCH_APPLIED=0
 PD_RADIO_PATCH="$ROOT/patches/puredarwin-bcm2837-xnu-radio.patch"
 PD_RADIO_PATCH_APPLIED=0
 UBOOT_SCREEN_PATCH="$ROOT/patches/u-boot-boot-screen.patch"
+UBOOT_RNG_PATCH="$ROOT/patches/u-boot-bcm2835-rng.patch"
 UBOOT_LOGO="$ROOT/assets/boot/hexley.bmp"
 UBOOT_SCREEN_APPLIED=0
 [ -s "$XNU_BOARD_PATCH" ] || {
@@ -288,6 +293,8 @@ BCM2837_IOKIT_SOURCES=(
     iokit/BCM2837Mailbox/BCM2837Mailbox.cpp
     iokit/BCM2837Mailbox/BCM2837Mailbox.h
     iokit/BCM2837Mailbox/BCM2837BootHeader.h
+    iokit/BCM2837Clock/BCM2837Clock.cpp
+    iokit/BCM2837Clock/BCM2837Clock.h
     iokit/BCM2837SDHCI/BCM2837SDHCI.cpp
     iokit/BCM2837SDHCI/BCM2837SDHCI.h
     iokit/BCM2837SDHCI/BCM2837SDHCIDivider.h
@@ -300,6 +307,7 @@ BCM2837_USB_SOURCES=(
     iokit/BCM2837DWC2/BCM2837DWC2.cpp
     iokit/BCM2837DWC2/BCM2837DWC2.h
     iokit/BCM2837DWC2/BCM2837USBEnum.cpp
+    iokit/BCM2837DWC2/BCM2837USBIsoc.cpp
     iokit/BCM2837DWC2/BCM2837USBController.cpp
     iokit/BCM2837DWC2/BCM2837USBController.h
     iokit/SMSC9514Ethernet/SMSC9514Ethernet.cpp
@@ -321,7 +329,8 @@ for source in "${BCM2837_USB_SOURCES[@]}"; do
 done
 cleanup_temporary_patches() {
     if [ "$UBOOT_SCREEN_APPLIED" -eq 1 ]; then
-        git -C "$UBOOT_SRC" checkout --quiet -- drivers/video include/video.h include/video_console.h || true
+        git -C "$UBOOT_SRC" checkout --quiet -- drivers/video drivers/rng include/video.h include/video_console.h || true
+        rm -f "$UBOOT_SRC/drivers/rng/bcm2835_rng.c"
     fi
     if [ "$BCM2837_USB_COPIED" -eq 1 ]; then
         git -C "$PD_SRC" reset --quiet -- "${BCM2837_USB_DESTS[@]}" >/dev/null 2>&1 || true
@@ -363,6 +372,10 @@ cleanup_temporary_patches() {
     if [ "$XNU_BOARD_PATCH_APPLIED" -eq 1 ]; then
         git -C "$PD_SRC" apply --reverse "$XNU_BOARD_PATCH" >/dev/null 2>&1 || true
     fi
+    while [ "$PD_DESKTOP_PATCHES_APPLIED" -gt 0 ]; do
+        PD_DESKTOP_PATCHES_APPLIED=$((PD_DESKTOP_PATCHES_APPLIED - 1))
+        git -C "$PD_SRC" apply --reverse --index "${PD_DESKTOP_PATCHES[$PD_DESKTOP_PATCHES_APPLIED]}" >/dev/null 2>&1 || true
+    done
     if [ "$PD_NIX_IMAGE_PATCH_APPLIED" -eq 1 ]; then
         git -C "$PD_SRC" apply --reverse "$PD_NIX_IMAGE_PATCH" >/dev/null 2>&1 || true
         git -C "$PD_SRC" reset --quiet -- \
@@ -383,6 +396,10 @@ git -C "$PD_SRC" add -f \
     nix/arm64.nix nix/image-contents.nix nix/system/arm64.nix \
     nix/system/images.nix nix/pkgs/toolchain/kc-arm64-bcm2837.nix nix/pkgs/toolchain/pd-cache-builder.nix \
     image.nix src/Userspace/Argon/argon-session/argon-session nix/image/fs-ext4.sh nix/image/launchd.sh nix/image/pi-report.sh nix/image/shared-cache.sh
+for patch in "${PD_DESKTOP_PATCHES[@]}"; do
+    git -C "$PD_SRC" apply --index "$patch"
+    PD_DESKTOP_PATCHES_APPLIED=$((PD_DESKTOP_PATCHES_APPLIED + 1))
+done
 python3 - "$PD_SRC/nix/arm64.nix" "$PD_SRC/nix/image-contents.nix" "$PD_SRC/nix/pkgs/toolchain/kc-arm64-bcm2837.nix" <<'PY'
 import pathlib
 import re
@@ -405,6 +422,8 @@ required_targets = (
     "IOGraphicsFamily.kext", "IOGOPFramebuffer.kext", "IOUSBFamily",
     "BCM2837DWC2", "PDIOSurface.kext", "IOAudioFamily.kext", "BCM2837Audio.kext",
     "IO80211Family.kext", "BCM43430Wifi.kext", "PDUSBBluetooth.kext", "BCM43430Bluetooth.kext",
+    "PDDiskImages2.kext", "PDLifs.kext", "hfs.kext", "apfs.kext", "cd9660.kext", "PDUSBNCM.kext",
+    "PDUSBAudio.kext", "PDUSBVideo.kext",
 )
 for required in required_targets:
     if f'"{required}"' not in kexts:
@@ -462,6 +481,8 @@ for library, user in (
     ("IOHIDFamily", "IOUSBHIDDriver"), ("PDArmPlatformExpert", "BCM2837Audio"),
     ("IONetworkingFamily", "IO80211Family"), ("IO80211Family", "BCM43430Wifi"),
     ("PDArmPlatformExpert", "BCM43430Wifi"), ("IOUSBFamily", "PDUSBBluetooth"),
+    ("IOStorageFamily", "PDDiskImages2"), ("HFSEncodings", "hfs"), ("apfs", "ApfsFileSystemDriver"),
+    ("IONetworkingFamily", "PDUSBNCM"), ("IOUSBFamily", "PDUSBNCM"), ("IOUSBFamily", "PDUSBVideo"), ("ext4", "cd9660"), ("ext4", "PDLifs"),
     ("PDUSBBluetooth", "BCM43430Bluetooth"), ("PDArmPlatformExpert", "BCM43430Bluetooth"),
     # IOPCIFamily is only a library here: IOGraphicsFamily links against it.
     ("IOPCIFamily", "IOGraphicsFamily"), ("IOGraphicsFamily", "IOGOPFramebuffer"),
@@ -621,6 +642,7 @@ grep -Fq 'BCM2837LocalIntc.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "er
 grep -Fq 'BCM2837InterruptController.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837InterruptController.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837ArmIO.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837ArmIO.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837Mailbox.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837Mailbox.cpp" >&2; exit 1; }
+grep -Fq 'BCM2837Clock.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837Clock.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDHCI.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDHCI.cpp" >&2; exit 1; }
 grep -Fq 'BCM2837SDHost.cpp' "$BCM_PLATFORM_DIR/CMakeLists.txt" || { echo "error: CMakeLists missing BCM2837SDHost.cpp, the boot card's controller" >&2; exit 1; }
 grep -Fq '<string>sdhost</string>' "$BCM_PLATFORM_DIR/Info.plist" || { echo "error: Info.plist missing the sdhost personality" >&2; exit 1; }
@@ -632,7 +654,7 @@ if grep -Eq 'BCM2837DWC2|SMSC9514|LAN7800|IOUSBFamily|IONetworkingFamily' "$BCM_
 fi
 grep -Fq 'option(PD_ENABLE_BCM2837' "$PD_SRC/src/Kernel/Extensions/CMakeLists.txt" || { echo "error: missing BCM2837-only CMake option" >&2; exit 1; }
 grep -Fq 'if(PD_ENABLE_BCM2837 AND PUREDARWIN_ARM64)' "$PD_SRC/src/Kernel/Extensions/CMakeLists.txt" || { echo "error: DWC2 KEXT must be conditionally built for BCM2837 ARM64 only" >&2; exit 1; }
-for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBController.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
+for usb_source in BCM2837DWC2.cpp BCM2837USBEnum.cpp BCM2837USBIsoc.cpp BCM2837USBController.cpp SMSC9514Ethernet.cpp SMSC9514USBDriver.cpp LAN7800USBDriver.cpp LAN7800Ethernet.cpp; do
     grep -Fq "$usb_source" "$BCM_USB_DIR/CMakeLists.txt" || { echo "error: dedicated BCM2837DWC2 KEXT missing source $usb_source" >&2; exit 1; }
 done
 grep -Fq 'class BCM2837USBController : public IOUSBController' "$BCM_USB_DIR/BCM2837USBController.h" || { echo "error: DWC2 bridge must implement the pinned synchronous IOUSBController API" >&2; exit 1; }
@@ -880,6 +902,8 @@ echo "+ building ARM64 U-Boot with the shared BCM2837 Pi 3B control-DTB profile;
 # Boot screen: seven full-screen stripes, then Hexley where U-Boot had its logo.
 UBOOT_SCREEN_APPLIED=1
 git -C "$UBOOT_SRC" apply "$UBOOT_SCREEN_PATCH"
+# The board's random number generator, for the seed the loader gives the kernel.
+git -C "$UBOOT_SRC" apply "$UBOOT_RNG_PATCH"
 cp "$UBOOT_LOGO" "$UBOOT_SRC/drivers/video/u_boot_logo.bmp"
 UBOOT_BUILD="$OUT_DIR/u-boot-build"
 mkdir -p "$UBOOT_BUILD"
@@ -904,6 +928,7 @@ values = {
     "BOOTDELAY": "0",
     "DEFAULT_DEVICE_TREE": json.dumps(device_tree),
     "RPI_EFI_NR_SPIN_PAGES": "1",
+    "RNG_BCM2835": "y",
     "BOOTCOMMAND": json.dumps(boot_command),
 }
 for symbol, value in values.items():
@@ -918,6 +943,8 @@ for expected in \
     'CONFIG_CMD_BOOTEFI=y' \
     'CONFIG_EFI_LOADER=y' \
     'CONFIG_RPI_EFI_NR_SPIN_PAGES=1' \
+    'CONFIG_RNG_BCM2835=y' \
+    'CONFIG_EFI_RNG_PROTOCOL=y' \
     'CONFIG_CMD_FAT=y' \
     'CONFIG_CMD_MMC=y' \
     'CONFIG_VIDEO_LOGO=y' \
@@ -1175,7 +1202,7 @@ Raspberry Pi firmware commit: $FIRMWARE_COMMIT
 
 Local integration patch SHA-256
 -------------------------------
-$(cd "$ROOT" && sha256sum patches/puredarwin-bcm2837-xnu-board.patch patches/puredarwin-bcm2837-xnu-cpuic.patch patches/puredarwin-bcm2837-xnu-loader.patch patches/puredarwin-bcm2837-nix-image.patch patches/puredarwin-bcm2837-xnu-usb.patch patches/puredarwin-bcm2837-xnu-audio.patch patches/puredarwin-bcm2837-xnu-radio.patch patches/u-boot-boot-screen.patch assets/boot/hexley.bmp)
+$(cd "$ROOT" && sha256sum patches/puredarwin-bcm2837-xnu-board.patch patches/puredarwin-bcm2837-xnu-cpuic.patch patches/puredarwin-bcm2837-xnu-loader.patch patches/puredarwin-bcm2837-nix-image.patch patches/puredarwin-kernel-functions.patch patches/puredarwin-desktop-light.patch patches/puredarwin-bcm2837-xnu-usb.patch patches/puredarwin-bcm2837-xnu-audio.patch patches/puredarwin-bcm2837-xnu-radio.patch patches/u-boot-boot-screen.patch patches/u-boot-bcm2835-rng.patch assets/boot/hexley.bmp)
 
 Firmware/DTB inputs
 -------------------

@@ -7,6 +7,7 @@
   <kbd><b>Catálogo</b></kbd>
   <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
   <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="kernel-functions.md"><kbd>Kernel</kbd></a>
   <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
   <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
   <a href="backlog.md"><kbd>Pendências</kbd></a>
@@ -41,7 +42,14 @@ Ponto de entrada das anotações. Cada parte tem uma etiqueta, usada também na 
 | `DESKTOP` | Compositor, AppKit, Dock, login | PureDarwin, escolhido em `patches/puredarwin-bcm2837-nix-image.patch` | IOGOPFramebuffer | usuário | todos |
 | `CACHE` | Cache compartilhado das bibliotecas | `nix/image/shared-cache.sh`, no patch da imagem | dyld | `DESKTOP`, todos os programas | todos |
 | `LOG` | Relatório automático na partição FAT | `nix/image/pi-report.sh`, no patch da imagem | `SD`, msdosfs, `pd-dmesg-save` | quem testa | todos |
+| `RELOGIO` | Velocidade da CPU, temperatura, tensão e tela apagada | `iokit/BCM2837Clock` | `ARMIO` (mailbox) | Settings, `DESKTOP` | todos |
+| `HORA` | Última hora conhecida, para placa sem relógio com bateria | `nix/image/pi-clock.sh`, em `patches/puredarwin-kernel-functions.patch` | `SD` | `ntpd`, certificados | todos |
+| `ACASO` | Semente dos números aleatórios do kernel | `patches/u-boot-bcm2835-rng.patch` | `BOOT` | `LOADER`, chaves e senhas | todos |
+| `DISCOS` | Imagens de disco, volumes de Mac, CDs, aplicativo Disks | `PDDiskImages2`, `hfs`, `apfs`, `cd9660` do PureDarwin, ligados em `patches/puredarwin-kernel-functions.patch` | `SD`, `USB` | `hdiutil`, Disks, instalador | todos |
+| `SOM-USB` | Placa de som, fone e câmera USB | `iokit/BCM2837DWC2/BCM2837USBIsoc.cpp`; `PDUSBAudio` e `PDUSBVideo` do PureDarwin | `USB` | `coreaudiod`, CoreMediaIO | todos |
+| `BIBLIOTECAS` | Bibliotecas do sistema compiladas para velocidade | `optimizedForPiArm64`, em `patches/puredarwin-kernel-functions.patch` | | todos os programas | todos |
 | `CANIVETE` | Tradutor de aplicativos x86_64. Adotado em 28-12-2026 como pacote próprio, para depois desta imagem | PDPolyglot do PureDarwin; [<kbd>avaliação</kbd>](canivete.md) | `KERNEL` | aplicativos só x86_64 | todos |
+| `PACOTES` | Gerenciador de programas de terminal. Avaliado, não implementado; em pacote próprio | Receitas Nix e `installer` do PureDarwin; [<kbd>avaliação</kbd>](pacotes.md) | `REDE`, `SD` | quem usa o terminal | todos |
 | `DOC` | Cabeçalho comum destas páginas, com Hexley e as telas da imagem | `tools/docs_header.py`, `_layouts/default.html`, `assets/docs` | `TESTE` (capturas) | quem lê | |
 | `TESTE` | Partida no emulador e regras do build | `tools/qemu_boot_test.py`, `tools/build_puredarwin2026_rpi3_boot.sh`, CI | | | todos |
 
@@ -64,10 +72,17 @@ Regra: cada recurso entra com o seu teste automático, e o teste seguinte já fi
 | `REDE` | Emulador: LAN7800 e LAN9514, DHCP e pacotes de tamanhos diferentes | Relatório: erros de recepção e velocidade do link |
 | `SOM-P2` | CI: contas do PWM (`pwm_math_test.c`). Relatório: driver pronto | Tocar um som e conferir o consumo dos buffers |
 | `SOM-HDMI` | Relatório: driver pronto | Idem |
-| `DESKTOP` | Emulador: login, senha, área de trabalho, Terminal; o compositor é derrubado de propósito e precisa voltar; uma tecla tocada com o compositor suspenso vira uma letra só | Abrir cada aplicativo do Dock |
+| `DESKTOP` | Emulador: login, senha, área de trabalho, Terminal; o compositor é derrubado de propósito e precisa voltar; uma tecla tocada com o compositor suspenso vira uma letra só; todos os programas abrem e ficam abertos, e com eles 78 toques viram 78 letras; 200 linhas copiadas são coladas inteiras; com tudo aberto e ninguém usando, a soma dos programas gasta no máximo meio processador | Colar em campo de senha, na placa |
 | `CACHE` | Emulador: tempo até o login e até a área de trabalho, impresso em cada execução | Conferir pelo sistema que o cache foi mapeado e falhar quando o login demorar mais que na versão anterior |
 | `LOG` | Emulador: relatório lido do cartão, sem nenhum dado pessoal. CI: `pi_report_test.sh`, com o filtro | |
+| `RELOGIO` | Emulador: driver carregado e leituras respondendo | Relatório: velocidade, temperatura e avisos de tensão durante o uso |
+| `HORA` | Emulador: depois de reiniciar sem rede, a hora não volta atrás | |
+| `ACASO` | Emulador: o loader diz que a semente veio do gerador | |
+| `DISCOS` | Emulador: criar, abrir, escrever e fechar uma imagem de disco | Pendrive com volume de Mac |
+| `SOM-USB` | Emulador rigoroso: uma placa de som USB atrás do hub recebe 1000 períodos de um tom de 1 kHz | Gravação: o emulador não tem microfone USB; conferir na placa |
+| `BIBLIOTECAS` | Emulador: tempo até o login e até a área de trabalho | Falhar quando demorar mais que na versão anterior |
 | `CANIVETE` | Nenhum na CI. Protótipo conferido à mão | `uname`, `ls` e `sha256` x86_64; depois um teste para cada parte de [<kbd>canivete.md</kbd>](canivete.md) |
+| `PACOTES` | Nenhum: avaliado, não implementado | Um teste para cada etapa de [<kbd>pacotes.md</kbd>](pacotes.md) |
 | `DOC` | CI: `docs_header.py --check` (menu, imagens e links como botões). Conferido por script local em 11 tamanhos de tela, de 256x144 a 3840x2160, sem nada cortado | Fazer essa conferência de tamanhos na CI |
 
 ## O que inicia primeiro

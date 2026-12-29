@@ -7,6 +7,7 @@
   <a href="docs/catalog.md"><kbd>Catálogo</kbd></a>
   <a href="docs/implementation-audit.md"><kbd>Auditoria</kbd></a>
   <a href="docs/device-support.md"><kbd>Placas</kbd></a>
+  <a href="docs/kernel-functions.md"><kbd>Kernel</kbd></a>
   <a href="docs/qemu-boot-evidence.md"><kbd>Testes</kbd></a>
   <kbd><b>Arquitetura</b></kbd>
   <a href="docs/backlog.md"><kbd>Pendências</kbd></a>

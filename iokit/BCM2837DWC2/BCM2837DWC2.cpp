@@ -16,6 +16,7 @@
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/network/IONetworkStack.h>
 #include <pexpert/pexpert.h>
+#include <kern/sched_prim.h>
 extern "C" int cpu_number(void);
 
 // iokit/bsddev/IOKitBSDInit.cpp (real Apple source, kernel-private). Used
@@ -177,6 +178,9 @@ BCM2837DWC2::interruptOccurred(OSObject *target, void * /*refCon*/, IOService * 
 	}
 
 	uint32_t gintsts = self->regRead(kDWC2_GINTSTS);
+	if (gintsts & kGINTSTS_SOF & self->regRead(kDWC2_GINTMSK)) {
+		self->isocStartOfFrame();
+	}
 	if (!(gintsts & kGINTSTS_HCHINT)) {
 		return;
 	}
@@ -186,6 +190,10 @@ BCM2837DWC2::interruptOccurred(OSObject *target, void * /*refCon*/, IOService * 
 
 	for (uint32_t chan = 0; chan < self->fNumChannels && chan < kDWC2MaxChannels; chan++) {
 		if (!(haint & (1U << chan))) {
+			continue;
+		}
+		if (self->isocInterrupt(chan) || self->splitInterrupt(chan)) {
+			self->fRealInterruptHits++;
 			continue;
 		}
 
@@ -468,7 +476,9 @@ BCM2837DWC2::coreInit(void)
 	regWrite(kDWC2_GINTMSK, kGINTSTS_HCHINT);
 	// Channel 0 only. Async channels add their own bit while they are
 	// parked (asyncStart()/asyncRelease()).
-	regWrite(kDWC2_HAINTMSK, 1U << kDWC2Channel);
+	// The split channels are gated by their own HCINTMSK.
+	regWrite(kDWC2_HAINTMSK, (1U << kDWC2Channel) |
+	    (((1U << kDWC2SplitChannels) - 1) << kDWC2SplitFirst));
 
 	// No HNP/SRP: forced host, nothing to negotiate.
 	regModify(kDWC2_GUSBCFG, kGUSBCFG_HNPCAP | kGUSBCFG_SRPCAP, 0);
@@ -1803,7 +1813,8 @@ bool
 BCM2837DWC2::allocateAsyncDMABuffer(void)
 {
 	void *virt = NULL;
-	if (!allocateContiguousDMA(kDWC2AsyncChannels * kDWC2AsyncBufferSize,
+	if (!allocateContiguousDMA(kDWC2AsyncChannels * kDWC2AsyncBufferSize +
+	    kDWC2SplitChannels * kDWC2SplitBufferSize,
 	    "async DMA buffer", &fAsyncDMABuffer, &virt, &fAsyncDMABusAddr)) {
 		return false;
 	}
@@ -2038,6 +2049,276 @@ BCM2837DWC2::asyncAbort(int chanIn, DWC2Endpoint *ep, void *dst, uint32_t dstLen
 	return (ret == kIOReturnSuccess) ? kIOReturnSuccess : kIOReturnAborted;
 }
 
+#pragma mark - Split interrupt IN
+
+/*
+ * USB 2.0 section 11.20. The start-split makes the hub ask the keyboard. The
+ * hub acknowledges the report to the keyboard, holds it for the host and drops
+ * it about four microframes (0.5 ms) after the start-split. The complete-split
+ * that fetches it used to be sent by a thread. With busy processors the thread
+ * came too late, the report was gone, and the keyboard did not send it again:
+ * a lost "key up" left the key repeating until the next one was pressed.
+ *
+ * So the interrupt handler sends both halves, as dwc_otg.c of FreeBSD, dwc2 of
+ * Linux (hcd_intr.c) and Circle (dwhciframeschedper.cpp) do. The controller
+ * keeps the time: HCCHAR.ODDFRM holds a periodic channel until a microframe of
+ * that parity, so "two later" needs no waiting here.
+ */
+static inline int32_t
+frameDistance(uint32_t to, uint32_t from)
+{
+	return (int32_t)((to - from) << 18) >> 18; // 14 bits, signed
+}
+
+// fStatusLock held. `frame` is the next microframe or the one after it.
+void
+BCM2837DWC2::splitArm(uint32_t chan, DWC2Split *split, uint32_t frame)
+{
+	const bool complete = split->state == DWC2Split::kComplete;
+
+	regWrite(hcOffset(chan, kDWC2_HCSPLT),
+	    split->hcsplt | (complete ? kHCSPLT_COMPSPLT : 0));
+	regWrite(hcOffset(chan, kDWC2_HCTSIZ),
+	    split->length | (1U << kHCTSIZ_PKTCNT_SHIFT) |
+	    ((uint32_t)split->pid << kHCTSIZ_PID_SHIFT));
+	regWrite(hcOffset(chan, kDWC2_HCDMA), (uint32_t)(fAsyncDMABusAddr +
+	    kDWC2AsyncChannels * kDWC2AsyncBufferSize +
+	    (chan - kDWC2SplitFirst) * kDWC2SplitBufferSize));
+	regWrite(hcOffset(chan, kDWC2_HCINT), kHCINT_ALL);
+	regWrite(hcOffset(chan, kDWC2_HCINTMSK), kHCINT_CHHLTD);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	regWrite(hcOffset(chan, kDWC2_HCCHAR), split->hcchar |
+	    ((frame & 1) ? kHCCHAR_ODDFRM : 0) | kHCCHAR_CHEN);
+}
+
+// Returns false if the channel has no split transaction running.
+bool
+BCM2837DWC2::splitInterrupt(uint32_t chan)
+{
+	if (chan < kDWC2SplitFirst || chan >= kDWC2SplitFirst + kDWC2SplitChannels) {
+		return false;
+	}
+
+	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+	DWC2Split *split = fSplit[chan - kDWC2SplitFirst];
+	if (split == NULL) {
+		IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+		return false;
+	}
+
+	const uint32_t hcint = regRead(hcOffset(chan, kDWC2_HCINT));
+	regWrite(hcOffset(chan, kDWC2_HCINT), hcint);
+	if (!(hcint & kHCINT_CHHLTD)) {
+		IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+		return true;
+	}
+
+	const uint32_t now = regRead(kDWC2_HFNUM) & kHFNUM_MAX_FRNUM;
+	const int32_t age = frameDistance(now, split->frame);
+	bool startAgain = false, done = false;
+
+	split->hcint = hcint;
+	if (split->state == DWC2Split::kStart) {
+		if (hcint & kHCINT_ACK) {
+			split->state = DWC2Split::kComplete;
+			splitArm(chan, split, age < 1 ? split->frame + 2 : now + 1);
+		} else if (hcint & kHCINT_STALL) {
+			split->result = kIOReturnNotResponding;
+			done = true;
+		} else if (hcint & (kHCINT_XACTERR | kHCINT_BBLERR | kHCINT_AHBERR)) {
+			startAgain = true;
+			split->errors++;
+		} else {
+			startAgain = true; // it missed its microframe
+		}
+	} else if (hcint & kHCINT_XFERCOMP) {
+		split->moved = channelInBytesDone(chan, split->length);
+		split->pid = channelNextPid(chan);
+		split->result = kIOReturnSuccess;
+		done = true;
+	} else if (hcint & kHCINT_STALL) {
+		split->result = kIOReturnNotResponding;
+		done = true;
+	} else if (hcint & kHCINT_NAK) {
+		split->state = DWC2Split::kNak;
+	} else if (hcint & (kHCINT_NYET | kHCINT_FRMOVRUN | kHCINT_DATATGLERR)) {
+		// After a loss the device is one packet ahead of this side.
+		if (hcint & kHCINT_DATATGLERR) {
+			split->pid ^= kHCPID_DATA0 ^ kHCPID_DATA1;
+		}
+		if (age < 6) {
+			splitArm(chan, split, now + 1);
+		} else {
+			fSplitsLost++;
+			split->result = kIOReturnOverrun;
+			done = true;
+		}
+	} else {
+		startAgain = true;
+		split->errors++;
+	}
+
+	if (startAgain) {
+		if (split->errors >= 3) {
+			split->result = kIOReturnDeviceError;
+			done = true;
+		} else {
+			// Not in microframe 6 of 8, where the answer would not fit.
+			uint32_t next = now + 1;
+			if ((next & 7) == 6) {
+				next++;
+			}
+			split->state = DWC2Split::kStart;
+			split->frame = next & kHFNUM_MAX_FRNUM;
+			splitArm(chan, split, next);
+		}
+	}
+	if (done) {
+		split->state = DWC2Split::kDone;
+	}
+	if (done || split->state == DWC2Split::kNak) {
+		// The thread reads nothing of the channel but the buffer.
+		regWrite(hcOffset(chan, kDWC2_HCINTMSK), 0);
+		fSplit[chan - kDWC2SplitFirst] = NULL;
+	}
+	if (split->state == DWC2Split::kNak) {
+		fSplitClaimed[chan - kDWC2SplitFirst] = false;
+	}
+	if (done || (split->late && split->state == DWC2Split::kNak)) {
+		// Still under the lock: once it is dropped, the thread may leave
+		// the stack frame that holds the transaction.
+		thread_wakeup_prim((event_t)split, false, THREAD_AWAKENED);
+	}
+	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	return true;
+}
+
+bool
+BCM2837DWC2::splitEligible(const DWC2Endpoint *ep, uint32_t len) const
+{
+	return ep != NULL && fRegBase != NULL && fAsyncDMAVirt != NULL &&
+	    fNumChannels >= kDWC2SplitFirst + kDWC2SplitChannels &&
+	    ep->epIsIn && ep->epType == kHCCHAR_EPTYPE_INTR &&
+	    ep->speed != kUSBSpeedHigh && ep->splitHubAddr != 0 &&
+	    fRootSpeed == kUSBSpeedHigh &&
+	    len != 0 && len <= ep->maxPacket && len <= kDWC2SplitBufferSize;
+}
+
+IOReturn
+BCM2837DWC2::splitRead(DWC2Endpoint *ep, void *dst, uint32_t len,
+    uint32_t *actualLen, uint32_t intervalMS)
+{
+	DWC2Split split;
+	uint32_t chan = 0;
+
+	*actualLen = 0;
+	if (fChannelWedged) {
+		return kIOReturnNotAttached;
+	}
+
+	bzero(&split, sizeof(split));
+	split.state = DWC2Split::kStart;
+	split.pid = ep->toggle;
+	split.length = len;
+	split.hcchar = ((uint32_t)ep->devAddr << kHCCHAR_DEVADDR_SHIFT) |
+	    ((uint32_t)ep->epNum << kHCCHAR_EPNUM_SHIFT) | kHCCHAR_EPDIR |
+	    ((uint32_t)ep->epType << kHCCHAR_EPTYPE_SHIFT) |
+	    ((uint32_t)ep->maxPacket & kHCCHAR_MPS_MASK) |
+	    (ep->speed == kUSBSpeedLow ? kHCCHAR_LSPDDEV : 0) |
+	    (1U << kHCCHAR_MULTICNT_SHIFT);
+	split.hcsplt = kHCSPLT_SPLTENA |
+	    ((uint32_t)ep->splitHubAddr << kHCSPLT_HUBADDR_SHIFT) |
+	    ((uint32_t)ep->splitHubPort << kHCSPLT_PRTADDR_SHIFT);
+
+	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+	for (uint32_t i = 0; i < kDWC2SplitChannels; i++) {
+		if (!fSplitClaimed[i] && !fAsyncWedged[kDWC2SplitFirst + i]) {
+			chan = kDWC2SplitFirst + i;
+			fSplitClaimed[i] = true;
+			fSplit[i] = &split;
+			break;
+		}
+	}
+	if (chan != 0) {
+		uint32_t frame = (regRead(kDWC2_HFNUM) & kHFNUM_MAX_FRNUM) + 1;
+		if ((frame & 7) == 6) {
+			frame++;
+		}
+		split.frame = frame & kHFNUM_MAX_FRNUM;
+		splitArm(chan, &split, frame);
+	}
+	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	if (chan == 0) {
+		IOSleep(1); // all in use, for less than a millisecond
+		return kIOReturnTimeout;
+	}
+
+	// The handler wakes this thread for data and errors only, so an idle
+	// keyboard costs one wake-up per interval.
+	uint64_t deadline;
+	clock_interval_to_deadline(intervalMS, kMillisecondScale, &deadline);
+	for (;;) {
+		assert_wait_deadline((event_t)&split, THREAD_UNINT, deadline);
+		if (split.state == DWC2Split::kDone ||
+		    (split.late && split.state == DWC2Split::kNak)) {
+			// It finished before this thread was on the queue.
+			thread_wakeup_prim((event_t)&split, false, THREAD_AWAKENED);
+		}
+		wait_result_t woken = thread_block(THREAD_CONTINUE_NULL);
+
+		// Taken once more, so that the handler is out of `split`.
+		istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+		const uint8_t state = split.state;
+		const bool running = state < DWC2Split::kNak;
+		if (running && split.late) {
+			fSplit[chan - kDWC2SplitFirst] = NULL;
+		}
+		IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+
+		if (state == DWC2Split::kNak) {
+			if (woken == THREAD_TIMED_OUT || split.late) {
+				return kIOReturnTimeout;
+			}
+			continue;
+		}
+		if (state == DWC2Split::kDone) {
+			break;
+		}
+		if (split.late) {
+			// The controller stopped, or is being reset.
+			uint32_t hcint = 0;
+			haltChannel(chan, &hcint);
+			regWrite(hcOffset(chan, kDWC2_HCINTMSK), 0);
+			clearHcInt(chan);
+			fSplitClaimed[chan - kDWC2SplitFirst] = false;
+			return kIOReturnTimeout;
+		}
+		if (woken == THREAD_TIMED_OUT) {
+			split.late = true;
+			clock_interval_to_deadline(100, kMillisecondScale, &deadline);
+		}
+	}
+
+	if (split.result == kIOReturnSuccess) {
+		__asm__ volatile ("dsb sy" ::: "memory");
+		memcpy(dst, fAsyncDMAVirt + kDWC2AsyncChannels * kDWC2AsyncBufferSize +
+		    (chan - kDWC2SplitFirst) * kDWC2SplitBufferSize, split.moved);
+		*actualLen = split.moved;
+	}
+	ep->toggle = split.pid;
+	__asm__ volatile ("dmb ish" ::: "memory");
+	fSplitClaimed[chan - kDWC2SplitFirst] = false;
+
+	if (split.result != kIOReturnSuccess && failLogAllowed()) {
+		IOLog("BCM2837DWC2: interrupt IN of device %u endpoint %u: %s (HCINT=%#x, "
+		      "%u lost so far)\n", ep->devAddr, ep->epNum,
+		    split.result == kIOReturnOverrun ? "fetched too late, asking for the state" :
+		    split.result == kIOReturnNotResponding ? "stalled" : "no answer",
+		    split.hcint, fSplitsLost);
+	}
+	return split.result;
+}
+
 uint32_t
 BCM2837DWC2::frameNumber(void) const
 {
@@ -2236,6 +2517,10 @@ BCM2837DWC2::start(IOService *provider)
 	bool asyncOff = PE_parse_boot_argn("dwc2-no-async", &noAsync, sizeof(noAsync)) &&
 	    noAsync != 0;
 	uint32_t spare = (fNumChannels > 1) ? fNumChannels - 1 : 0;
+	fIsocLock = IOLockAlloc();
+	if (fIsocLock != NULL && !isocInit()) {
+		IOLog("BCM2837DWC2: no memory for isochronous transfers\n");
+	}
 	if (!asyncOff && spare > 0 && allocateAsyncDMABuffer()) {
 		fAsyncChannelCount = (spare < kDWC2AsyncChannels) ? spare : kDWC2AsyncChannels;
 	}
@@ -2620,6 +2905,7 @@ BCM2837DWC2::recoverController(void)
 	if (fUSBController != NULL) {
 		fUSBController->RemoveAllDevices();
 	}
+	isocClose(0, 0, false);
 
 	// 2-4.
 	IOLockLock(fEnumLock);
@@ -2903,6 +3189,21 @@ BCM2837DWC2::free(void)
 		fTransferLock = NULL;
 	}
 	if (fStatusLock != NULL) {
+		for (uint32_t i = 0; i < kDWC2IsocStreams; i++) {
+			if (fIsoc[i].deliver != NULL) {
+				thread_call_free(fIsoc[i].deliver);
+				fIsoc[i].deliver = NULL;
+			}
+		}
+		if (fIsocStaging != NULL) {
+			fIsocStaging->complete();
+			fIsocStaging->release();
+			fIsocStaging = NULL;
+		}
+		if (fIsocLock != NULL) {
+			IOLockFree(fIsocLock);
+			fIsocLock = NULL;
+		}
 		IOSimpleLockFree(fStatusLock);
 		fStatusLock = NULL;
 	}

@@ -58,6 +58,17 @@ public:
                    UInt32 noDataTimeout, UInt32 completionTimeout,
                    IOByteCount reqCount) override;
 
+    // Sound and pictures. `frameStart` is not used: each packet goes out in the
+    // first interval after the one before it, as with PureDarwin's xHCI driver.
+    using IOUSBController::IsocIO;
+    IOReturn IsocIO(IOMemoryDescriptor *buffer, UInt64 frameStart,
+                    UInt32 numFrames, void *frameList, USBDeviceAddress address,
+                    Endpoint *endpoint, IOUSBCompletion *completion) override;
+    IOReturn IsocIO(IOMemoryDescriptor *buffer, UInt64 frameStart,
+                    UInt32 numFrames, void *frameList, USBDeviceAddress address,
+                    Endpoint *endpoint, IOUSBCompletion *completion,
+                    UInt32 updateFrequency) override;
+
     void UpdateBootHeader(void);
     IOReturn PublishEnumeratedDevice(const DWC2USBDevice *dev);
     void RemoveAllDevices(void);

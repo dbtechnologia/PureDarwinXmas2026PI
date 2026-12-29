@@ -7,6 +7,7 @@
   <a href="catalog.md"><kbd>Catálogo</kbd></a>
   <kbd><b>Auditoria</b></kbd>
   <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="kernel-functions.md"><kbd>Kernel</kbd></a>
   <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
   <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
   <a href="backlog.md"><kbd>Pendências</kbd></a>
@@ -317,6 +318,35 @@ Vale para qualquer Raspberry Pi 2B v1.2, 3B e 3B+.
 | `WIFI`, `BT`, `REDE`, `ARMIO` | Os drivers escreviam o nome da rede, o endereço MAC e o número de série da placa na tela e no log | Os drivers dizem apenas que o dado foi lido e de onde | `BCM43430Wifi`, `BCM43430Bluetooth`, `LAN7800Ethernet`, `SMSC9514Ethernet`, `BCM2837Mailbox` |
 
 Dois testes automáticos conferem isso em toda build: `pi_report_test.sh`, com dados inventados, e a partida no emulador, que lê o relatório gravado no cartão e reprova qualquer endereço ou nome dos aparelhos ligados.
+
+### 9.16 Leveza: por que a área de trabalho ficava lenta depois do login
+
+Teste físico da `464be10` no 3B+: teclado normal na tela de login, teclas repetidas depois dela, lentidão que crescia com janelas e menus abertos, e senha colada muito devagar. São cinco causas, em todos os modelos. Nenhuma função foi retirada para resolvê-las.
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `RELOGIO` | O firmware só usa a velocidade cheia no primeiro minuto (`initial_turbo`), até um driver pedir outra. Ninguém pedia, e a CPU ficava em 600 MHz em vez de 900 (2B v1.2), 1200 (3B) ou 1400 MHz (3B+) | `BCM2837Clock` pede a velocidade máxima que a própria placa informa, lê temperatura e tensão, e repete o pedido se o firmware baixar o relógio por calor ou tensão | `iokit/BCM2837Clock`; `bcm2835_cpufreq.c` do FreeBSD |
+| `BIBLIOTECAS` | As receitas do PureDarwin não davam nível de otimização ao compilador (`-O0`) para libSystem, CoreFoundation, CoreGraphics, CoreText, QuartzCore, ICU, WindowServer, launchd e os comandos: cada variável passava pela memória | As mesmas fontes, compiladas com `-O2` somente para a imagem das três placas. A libSystem usa também `-fno-builtin`, para o compilador não trocar o laço de `memset` por uma chamada a `memset` | `optimizedForPiArm64`, em `nix/arm64.nix` |
+| `USB` | Teclado e mouse são lentos e ficam atrás de um hub rápido. O hub guarda cada leitura por menos de 1 ms (USB 2.0, 11.20). Com a CPU ocupada, a busca chegava tarde e o aviso de tecla solta se perdia: a tecla parecia continuar apertada | A leitura em duas metades (*split*) é toda feita na interrupção, em três canais próprios, sem esperar por nenhuma thread | `BCM2837DWC2`; `dwc_otg.c` do FreeBSD |
+| `DESKTOP` | O desfoque atrás de janelas e menus era refeito em cada quadro, na resolução da tela | Desfoque em células de 4 x 4 pontos, guardado até algo mudar embaixo | `patches/puredarwin-desktop-light.patch` |
+| `DESKTOP` | Cada tecla num campo de senha redesenhava a janela inteira, e a repetição guardada na fila crescia mais rápido do que era atendida. Colar passava por cada letra | O programa atende tudo o que chegou antes de desenhar, guarda no máximo uma repetição, redesenha só o campo, e Command-V cola de uma vez | idem |
+
+O emulador rigoroso agora imita as duas metades e conta cada leitura que o driver não buscou a tempo (`split:`). O teste reprova qualquer uma.
+
+### 9.17 Funções do kernel ligadas ao sistema
+
+Os programas da imagem já pediam estas funções, e o kernel não respondia. O kernel continua sendo o do Darwin 2026; do FreeBSD vêm as regras de cada chip, adaptadas ao IOKit. A lista completa, por modelo, está em [<kbd>funções do kernel</kbd>](kernel-functions.md).
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `DISCOS` | `hdiutil`, Disks e o instalador de pacotes não abriam imagem de disco. Volumes de Mac e CDs não montavam | `PDDiskImages2`, `PDLifs`, `hfs`, `apfs` e `cd9660` entram no kernel. A imagem é lida do arquivo conforme o uso, sem copiar tudo para a memória. Disks verifica, apaga, particiona e cria imagens, com senha de administrador | `patches/puredarwin-kernel-functions.patch` |
+| `USB` | Placa de som, fone com microfone e câmera USB não tinham transferência isócrona no controlador | `BCM2837USBIsoc.cpp`, a partir do `dwc_otg.c` do FreeBSD: um canal para tocar e outro para gravar, com um terceiro sempre livre para teclado e mouse. `PDUSBAudio` e `PDUSBVideo` do PureDarwin usam esse caminho | USB 2.0, 5.12 e 11.21 |
+| `REDE` | Adaptador de rede USB sem driver | `PDUSBNCM` do PureDarwin | |
+| `ACASO` | O gerador de números aleatórios do BCM2837 ficava parado. A semente do kernel vinha de um contador quase igual em toda partida, o que enfraquece chaves e senhas | O U-Boot 2026.10 só conhecia o gerador do Pi 4. Agora tem o driver do BCM2835, e o loader já pede a semente a ele por `EFI_RNG_PROTOCOL` | `patches/u-boot-bcm2835-rng.patch`; `bcm2835_rng.c` do FreeBSD |
+| `HORA` | Sem relógio com bateria, a placa partia em 1970: certificados recusados e arquivos novos com data antiga até a rede responder | `pi-clock` guarda a última hora conhecida no cartão, a cada dez minutos, e parte dela, como o `inittodr(9)` do FreeBSD. A hora certa vem do `ntpd` | `nix/image/pi-clock.sh` |
+| `TELA` | A tela nunca apagava | `kern.pd_soc.display_blank` desliga a saída HDMI pelo firmware. O compositor usa isso depois do tempo escolhido em Settings e pelo menu do sistema. A tecla que acorda a tela não chega a nenhum programa | `BCM2837Clock`, `seat-darwin.c` |
+
+Ainda sem prova física. No emulador não existem relógio variável, HDMI nem câmera.
 
 ## Fontes que não puderam ser abertas
 

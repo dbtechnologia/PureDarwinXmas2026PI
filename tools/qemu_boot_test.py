@@ -20,8 +20,8 @@ card's FAT partition. Two more modes:
 --ethernet names the chip; with the desktop test it shares a hub with the
 keyboard and the mouse, which must keep working while it is polled.
 
-It says nothing about what neither models: high-speed hubs with split
-transactions, the radios, PWM audio, V3D, real SD card timing or how fast the board draws.
+tools/qemu-strict models the hub's split transactions, stock QEMU does not. The
+test says nothing about what neither models: the radios, PWM audio, V3D, real SD card timing or how fast the board draws.
 
 Usage: qemu_boot_test.py --image IMG --uboot u-boot.bin --dtb BOARD.dtb
 """
@@ -32,6 +32,7 @@ import queue
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,7 @@ ANSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 PROMPT = b"\x1b[?2004h"  # zsh turns bracketed paste on each time it reads a line
 # The start-up on a small television, 1360 x 768, as the one of the physical tests
 SCREENS = {"boot": (1360, 768), "desktop": (1920, 1080), "ethernet": (1920, 1080)}
+SLOW = "usb_version=1"  # a full speed device, as most keyboards and mice are
 VIDEO_MEMORY = 128 << 20  # gpu_mem in config.txt: the board's memory map ends at 896 MiB
 FRAMEBUFFER = (1 << 30) - VIDEO_MEMORY + (1 << 20)  # bcm2835-fb leaves 1 MiB below
 FATAL = (b"panic(cpu", b"Debugger synchronization timed out")
@@ -70,25 +72,25 @@ class Guest:
         self.card = card
         self.lan = None
         if args.ethernet:
-            # As on the board, everything hangs off one hub. QEMU's is full
-            # speed, so the chip is too, except where a test wants it alone.
+            # As on the board, everything hangs off one high speed hub, and the
+            # keyboard and the mouse are slower: they need split transactions.
             alone = args.test == "ethernet"
-            self.lan = PiEthernet(os.path.join(tmp, "lan"), args.ethernet,
-                                  "high" if alone else "full")
+            self.lan = PiEthernet(os.path.join(tmp, "lan"), args.ethernet, "high")
             command += ["-chardev", f"socket,id=lan,path={tmp}/lan"]
             if alone:
                 command += ["-device", "usb-redir,chardev=lan,port=1"]
             else:
                 command += ["-device", "usb-hub,port=1", "-device", "usb-redir,chardev=lan,port=1.1",
-                            "-device", "usb-kbd,id=kbd,port=1.2", "-device", "usb-mouse,id=mouse,port=1.3"]
+                            "-device", f"usb-kbd,id=kbd,port=1.2,{SLOW}", "-device", f"usb-mouse,id=mouse,port=1.3,{SLOW}",
+                            "-audiodev", f"wav,id=wav,path={tmp}/usb.wav", "-device", "usb-audio,id=sound,audiodev=wav,port=1.4"]
         elif not args.no_usb:
-            command += ["-device", "usb-kbd", "-device", "usb-mouse"]
+            command += ["-device", "usb-hub,port=1", "-device", f"usb-kbd,port=1.1,{SLOW}", "-device", f"usb-mouse,port=1.2,{SLOW}"]
             if args.test == "boot":
                 stick = os.path.join(tmp, "stick.img")
                 with open(stick, "wb") as file:
                     file.write(os.urandom(STICK_SIZE))
                 command += ["-drive", f"if=none,id=stick,file={stick},format=raw",
-                            "-device", "usb-storage,id=stick0,drive=stick"]
+                            "-device", "usb-storage,id=stick0,drive=stick,port=1.3"]
         self.errors = open(args.log + ".qemu", "w+", encoding="utf-8")
         self.process = subprocess.Popen(command, stderr=self.errors)
         self.uart = socket.socket(socket.AF_UNIX)
@@ -124,7 +126,8 @@ class Guest:
     def faults(self):
         """What the board's processor refuses and stock QEMU lets pass (tools/qemu-strict), and broken USB requests."""
         self.errors.seek(0)
-        strict = [line.strip() for line in self.errors if line.startswith("strict:")]
+        # split: what the hub had for the driver and the driver did not fetch in time, a lost key for example.
+        strict = [line.strip() for line in self.errors if line.startswith(("strict:", "split:"))]
         # A control request that broke off: the Ethernet chip would lose its set-up (defect 32).
         return strict + re.findall(r"read of reg [^\n]*failed[^\n]*", self.log.decode("utf-8", "replace"))
 
@@ -237,6 +240,20 @@ DHCP = "until ifconfig en0 | grep -q 'inet '; do sleep 1; done; ifconfig en0"
 # addresses, and the keyboard, mouse and USB stick of this test by number and by name
 PERSONAL = re.compile(r"(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b|\b0627:0001|\b46f4:0001|HARDDISK|QEMU USB|"
                       r"525400123[0-9a-f]{3}|\b192\.168\.\d+\.\d+|\b10\.0\.\d+\.\d+")
+# Run in the session's Terminal: opens every program. The installer is left out, it is for other computers.
+OPEN_APPS = ('find /Applications -name "*.app" -prune | grep -v Install > /tmp/apps; '
+             'while read a; do open "$a" </dev/null; done < /tmp/apps; sleep 20; open /Applications/Utilities/Terminal.app </dev/null; touch /tmp/opened')
+# Run on the console: waits for each of them, and looks again once the last one is up.
+COUNT_APPS = ('until [ -e /tmp/opened ]; do sleep 1; done; n=0; t=0; '
+              'while read a; do t=$((t+1)); for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do '
+              'ps ax > /tmp/ps; grep -qF "$a/" /tmp/ps && break; sleep 3; done; done < /tmp/apps; sleep 10; ps ax > /tmp/ps; '
+              'while read a; do if grep -qF "$a/" /tmp/ps; then n=$((n+1)); else echo "missing $a"; fi; done < /tmp/apps; '
+              'c=$(ls /Library/Logs/DiagnosticReports | grep -v neuswc | tee /dev/stderr | wc -l); echo open=$n of=$t crashed=$c')
+# A disk image is made, formatted, written, closed, opened again and read back.
+DISK_IMAGE = ("cd /tmp; mkdir m; dd if=/dev/zero of=i.img bs=65536 count=512 2>/dev/null; dd if=/dev/urandom of=r bs=65536 count=64 2>/dev/null\n"
+              "d=$(hdiutil attach -readwrite -nomount i.img | grep -o 'disk[0-9]*' | head -1); echo made $d\n"
+              "newfs_msdos -F 16 /dev/r$d >/dev/null; hdiutil detach $d; hdiutil attach -readwrite -mountpoint /tmp/m i.img\n"
+              "cp r m/r; sync; hdiutil detach /tmp/m; hdiutil attach -mountpoint /tmp/m i.img; cmp r m/r; echo image=$?; hdiutil detach /tmp/m\n")
 STICK_SIZE = 4 << 20
 ESP_OFFSET = 1 << 20
 BOARDS = {
@@ -302,6 +319,8 @@ def check_pages(width, pixels):
 
 
 def boot_to_shell(guest, timeout):
+    guest.wait("random seed from the board's generator",
+               re.compile(rb"random seed from the hardware generator"), timeout)
     guest.wait("XNU 12377 banner", re.compile(rb"Darwin Kernel Version 25\.\S+.*BCM2837"), timeout)
     guest.wait("SDHOST card", b"BCM2837SDHost: card ready", timeout)
     check_header(guest)
@@ -322,6 +341,10 @@ def test_boot(guest, args):
     written = guest.run("write to the card",
                         "dd if=/dev/urandom of=$HOME/qemu.t bs=65536 count=16; sync; cksum <$HOME/qemu.t",
                         re.compile(rb"\n(\d+) 1048576\s")).group(1)
+    for line in DISK_IMAGE.splitlines():
+        guest.run("disk image script", f"echo '{line.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}' >> /tmp/d; echo saved=$?", b"saved=0")
+    guest.run("disk image written and read back", "sudo sh /tmp/d", b"image=0", timeout)
+    guest.run("processor clock driver", "sysctl kern.pd_soc", re.compile(rb"kern.pd_soc.arm_clock_max: [1-9]"))
     # The loader notes each start on the card, and the note goes away with the login window.
     # Restarted before that, the board would leave out its radios and its sound.
     guest.until("start finished", lambda: not start_noted(guest), timeout)
@@ -356,7 +379,7 @@ def test_boot(guest, args):
     report = read_report(guest, args)
     missing = [line for line in (
         "Partida OK", "Placa:    " + BOARDS[os.path.basename(args.board)], "Cartão SD OK", "Tela OK", "USB OK",
-        "Som pela saída P2 PRONTO", "Programas que caíram OK",
+        "Som pela saída P2 PRONTO", "Programas que caíram OK", "Data e hora OK",
     ) if " ".join(line.split()) not in report]
     if missing:
         # The console log says nothing about a program that crashed; the report does.
@@ -533,12 +556,60 @@ def test_desktop(guest, args):
         for number in range(2, 7):
             guest.unplug(*pair)
             pair = (f"kbd{number}", f"mouse{number}")
-            guest.plug("usb-kbd", pair[0], port="1.2")
-            guest.plug("usb-mouse", pair[1], port="1.3")
+            guest.plug("usb-kbd", pair[0], port="1.2", usb_version=1)
+            guest.plug("usb-mouse", pair[1], port="1.3", usb_version=1)
         type_until_made("USB keyboard plugged in again", "/tmp/again.t")
         before = guest.screen()[2]
         guest.until("USB mouse plugged in again", pointer_moves, args.timeout)
         shot("replugged")
+    if args.ethernet:
+        usb_sound(guest, args)
+    # Every program of the image opens, all of them stay open together, and none leaves a crash report.
+    guest.run("programs to open", "echo '" + OPEN_APPS + "' > /tmp/a; echo '" + COUNT_APPS + "' > /tmp/b; echo saved=$?",
+              b"saved=0", args.timeout)
+    type_usb("sh /tmp/a\n")
+    answer = guest.run("programs opened", "sh /tmp/b", re.compile(rb"\nopen=(\d+) of=(\d+) crashed=(\d+)"), args.timeout)
+    shot("programs")
+    found, total, crashed = map(int, answer.groups())
+    print(f"ok   {found} of {total} programs open, {crashed} crash reports", flush=True)
+    if found != total or not total or crashed:
+        raise Failure("a program of the image did not open or crashed, see 'missing' and 'crash' above")
+    # With all of them open, a tap is still one letter and none is missing (3B+ test of 464be10: keys repeated
+    # once the desktop was up, and more the more windows there were).
+    def tap(text):
+        for char in text:
+            guest.hold(char, True)
+            time.sleep(0.06)
+            guest.hold(char, False)
+            time.sleep(0.1)
+
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    type_until_made("Terminal in front of the other programs", "/tmp/front.t")
+    for number in range(3):
+        type_usb(f"touch /tmp/t{number}.")
+        tap(letters)
+        type_usb("\n")
+        seen = guest.run("taps with every program open", f"sh -c 'until ls /tmp/t{number}.*; do sleep 1; done'",
+                         re.compile(rb"/tmp/t%d\.([a-z]+)\s" % number), args.timeout).group(1).decode()
+        if seen != letters:
+            raise Failure(f"typed {letters}, got {seen}")
+    shot("typed")
+    # Copy and paste of a full screen of text, through the pasteboard, as a password is pasted.
+    guest.run("text to copy", "echo 'seq 1 200; cat > /tmp/p' > /tmp/c; echo saved=$?", b"saved=0", args.timeout)
+    type_usb("sh /tmp/c\n")
+    guest.run("reader for the paste", "sh -c 'until ls /tmp/p; do sleep 1; done; echo there=$?'", b"there=0", args.timeout)
+    before = guest.screen()[2]
+    guest.key("meta_l", "a")
+    guest.until("text selected", lambda: changed(before), args.timeout)
+    guest.key("meta_l", "c")
+    guest.key("meta_l", "v")
+    guest.key("ret")
+    guest.run("paste into Terminal", "sh -c 'until grep -x 200 /tmp/p; do sleep 1; done; echo pasted=$?'", b"pasted=0", args.timeout)
+    guest.key("ctrl", "d")
+    if guest.run("pasted text whole", "seq 1 200 > /tmp/q; grep -x '[0-9]*' /tmp/p > /tmp/r; cmp /tmp/q /tmp/r; echo same=$?",
+                 re.compile(rb"same=(\d)"), args.timeout).group(1) != b"0":
+        raise Failure("the pasted text is not the copied one")
+    idle_cost(guest, args)
     if guest.lan:
         guest.run("DHCP address on en0", DHCP, b"inet 192.168.7.2 ", args.timeout)
         type_usb("ping -c 5 192.168.7.1\n")
@@ -547,6 +618,52 @@ def test_desktop(guest, args):
         print(f"     chip: {guest.lan.counts}", flush=True)
         if guest.lan.errors or not guest.lan.counts["ping"]:
             raise Failure(f"{args.ethernet}: {guest.lan.errors[:5] or 'no ping arrived'}")
+
+
+def idle_cost(guest, args, seconds=30, limit=0.5):
+    """Processor time every program together takes while nobody touches the computer, with all of them open."""
+    def used():
+        guest.type("ps -axo time,comm; echo listed=$?")
+        start = guest.mark
+        guest.wait("processor times", b"listed=0", args.timeout)
+        times = {}
+        for minutes, rest, name in re.findall(rb"\n\s*(\d+):(\d+\.\d+)\s+(\S[^\r\n]*)", guest.log[start:guest.mark]):
+            name = name.decode("latin1").rsplit("/", 1)[-1]
+            times[name] = times.get(name, 0) + int(minutes) * 60 + float(rest)
+        return times
+
+    guest.idle(10)
+    first = used()
+    guest.idle(seconds)
+    spent = {name: value - first.get(name, 0) for name, value in used().items()}
+    if not spent:
+        raise Failure("ps lists no processor time")
+    top = sorted(spent.items(), key=lambda one: -one[1])[:6]
+    share = sum(spent.values()) / seconds
+    print(f"ok   idle desktop takes {share:.0%} of one processor: " +
+          ", ".join(f"{name} {value:.1f}s" for name, value in top), flush=True)
+    if share > limit:
+        raise Failure("the idle desktop keeps the processor busy")
+
+
+def usb_sound(guest, args):
+    """A USB sound card on the hub: isochronous split transactions, heard through coreaudiod."""
+    guest.run("USB sound card", "ioreg -c IOAudioDevice -r -d 1", b"PDUSBAudio", args.timeout)
+    # One second of a 1 kHz square wave, 48 samples a period.
+    guest.run("sound to play", "awk 'BEGIN { for (i = 0; i < 48000; i++) printf(i % 48 < 24 ? \"@@@@\" : \"    \") }' > /tmp/s.pcm; "
+              "ls -l /tmp/s.pcm", b" 192000 ", args.timeout)
+    guest.run("sound played", "time pcmplay /tmp/s.pcm; echo played=$?", b"played=0", args.timeout)
+    guest.idle(2)
+    with open(os.path.join(guest.tmp, "usb.wav"), "rb") as file:
+        data = file.read()[44:]
+    # The left channel. The mixer may have scaled it, so count the periods: 1000 in that second.
+    left = [value for value, _ in struct.iter_unpack("<hh", data[:len(data) // 4 * 4])]
+    top = max(left, default=0)
+    middle = (top + min(left, default=0)) / 2
+    periods = sum(a <= middle < b for a, b in zip(left, left[1:])) if top > 200 else 0
+    print(f"ok   USB sound card heard {periods} periods, {len(left)} samples", flush=True)
+    if not 980 <= periods <= 1020:
+        raise Failure("the USB sound card did not get what was played")
 
 
 def test_ethernet(guest, args):

@@ -18,6 +18,6 @@
   enableBlobs = true;
   pluginsSupport = false;
 }).overrideAttrs (old: {
-  patches = (old.patches or [ ]) ++ [ ./memory-types.patch ./dwc2-channel-halt.patch ];
+  patches = (old.patches or [ ]) ++ [ ./memory-types.patch ./dwc2-channel-halt.patch ./usb-split.patch ];
   doCheck = false;
 })

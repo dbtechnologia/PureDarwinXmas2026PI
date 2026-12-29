@@ -7,6 +7,7 @@
   <a href="catalog.md"><kbd>Catálogo</kbd></a>
   <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
   <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="kernel-functions.md"><kbd>Kernel</kbd></a>
   <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
   <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
   <kbd><b>Pendências</b></kbd>
@@ -31,7 +32,9 @@ A imagem inicializa até o shell root em QEMU `raspi3b` (veja [<kbd>evidência d
 - [x] Resolver endereços MMIO de barramento de uma célula pelo FDT (QEMU). Janelas DMA continuam dependendo de teste físico.
 - [x] Gerar manifest/hash de todos os artefatos pinados e produzidos.
 - [x] Reboot e power-off pelo watchdog (QEMU).
-- [ ] Fechar RTC/time (sem rede o relógio parte de 1970), thermal e clock/frequency.
+- [ ] `HORA`: guardar a última hora conhecida no cartão, para a partida sem rede não voltar a 1970. Escrito; falta o teste no emulador e na placa.
+- [ ] `RELOGIO`: pedir ao firmware a velocidade máxima do processador e mostrar temperatura, velocidade e alimentação. Escrito e compilado; falta o teste no emulador e na placa.
+- [ ] `ACASO`: semente do kernel vinda do gerador de números aleatórios da placa. Escrito e compilado; falta o teste no emulador e na placa.
 
 ## B. XNU, IOKit, CPU e interrupções
 - [x] Auditar aplicação dos patches XNU/IOKit na árvore XNU 12377.

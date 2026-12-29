@@ -4,14 +4,24 @@
 root=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-(cd "$tmp" && git init -q . && git apply --include=nix/image/pi-report.sh "$root/patches/puredarwin-bcm2837-nix-image.patch") || exit 1
+(cd "$tmp" && git init -q . && git apply --include=nix/image/pi-report.sh "$root/patches/puredarwin-bcm2837-nix-image.patch" &&
+    git apply --include=nix/image/pi-report.sh "$root/patches/puredarwin-kernel-functions.patch") || exit 1
 # the functions only: what follows this line of the report runs at once
 sed '/^# what the kernel log saver kept/,$d; /^work=/,/^number=/d; /^case .*bootargs/d; /^export PATH/d' \
     "$tmp/nix/image/pi-report.sh" > "$tmp/functions.sh"
 
 work=$tmp number=1
 timeout() { shift; "$@"; }
-sysctl() { echo "$bootargs"; }
+clock=1400000000 flags=0
+sysctl() {
+	case $2 in
+	*.arm_clock) echo $clock ;;
+	*.arm_clock_max) echo 1400000000 ;;
+	*.temperature) echo 48312 ;;
+	*.throttled) echo $flags ;;
+	*) echo "$bootargs" ;;
+	esac
+}
 ifconfig() { :; }
 uptime() { echo up; }
 wifiutil() { [ "$1" != scan ] || { echo x >> "$tmp/scans"; cat "$tmp/wifi"; }; }
@@ -47,6 +57,15 @@ check "no scan after it worked" "$up" 'OK +2 rede' 'OK +1 aparelho'
 networks= devices=
 check "joined" "${up}BCM43430Wifi: joined\n" 'OK +conectado' 'OK +1 aparelho'
 grep -Eq '^Partida +OK' "$tmp/out" || fail "complete start"
+grep -Eq '^Velocidade +OK +1400 MHz' "$tmp/out" || fail "speed"
+grep -Eq '^Temperatura +OK +48 graus' "$tmp/out" || fail "temperature"
+grep -Eq '^Alimentação +OK' "$tmp/out" || fail "power"
+clock=600000000 flags=$((0x50005))
+summary > "$tmp/out"
+grep -Eq '^Velocidade +FALHOU +600 MHz' "$tmp/out" || fail "slow processor"
+grep -Eq '^Alimentação +FALHOU +a tensão' "$tmp/out" || fail "low voltage"
+clock=1400000000 flags=0
+echo "ok   speed, temperature and power"
 bootargs="pdretry=1 bt=0 audio=0 vchiq=0 -v"
 check "start without radios and sound" '' DESLIGADO DESLIGADO
 grep -Eq '^Partida +REDUZIDA' "$tmp/out" || fail "reduced start"

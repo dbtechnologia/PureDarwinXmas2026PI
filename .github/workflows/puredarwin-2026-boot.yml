@@ -253,6 +253,7 @@ jobs:
           for fragment in (
               "BCM2837DWC2.cpp",
               "BCM2837USBEnum.cpp",
+              "BCM2837USBIsoc.cpp",
               "BCM2837USBController.cpp",
               "SMSC9514Ethernet.cpp",
               "SMSC9514USBDriver.cpp",
