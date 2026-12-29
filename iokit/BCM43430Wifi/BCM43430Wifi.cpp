@@ -1559,8 +1559,8 @@ BCM43430Wifi::wlInit(void)
 		setError("cannot read the MAC address (firmware not answering)");
 		return r;
 	}
-	IOLog("BCM43430Wifi: MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
-	    fMAC[0], fMAC[1], fMAC[2], fMAC[3], fMAC[4], fMAC[5]);
+	// The log goes to the screen and to the card's report: no address and no network name in it.
+	IOLog("BCM43430Wifi: MAC address read\n");
 	wlsetint("assoc_listen", 10);
 	wlcmdint(WLC_SET_PM, 0);                // power save off (43430, see header)
 	wlsetint("bus:txglom", 0);
@@ -1784,7 +1784,7 @@ BCM43430Wifi::join(const wifi_join *req)
 	IOLockUnlock(fEventLock);
 
 	if (assoc) {
-		IOLog("BCM43430Wifi: joined \"%s\" (%s)\n", ssid, wpa ? "WPA2-PSK" : "open");
+		IOLog("BCM43430Wifi: joined (%s)\n", wpa ? "WPA2-PSK" : "open");
 		fLastError[0] = 0;
 		return kIOReturnSuccess;
 	}

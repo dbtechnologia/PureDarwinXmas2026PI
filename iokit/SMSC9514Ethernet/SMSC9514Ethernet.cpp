@@ -608,10 +608,7 @@ SMSC9514Ethernet::start(IOService *provider)
 		for (int i = 0; i < 6; i++) {
 			fMACAddress.bytes[i] = eeprom[i];
 		}
-		IOLog("SMSC9514Ethernet: MAC address from EEPROM: "
-		      "%02x:%02x:%02x:%02x:%02x:%02x\n",
-		    fMACAddress.bytes[0], fMACAddress.bytes[1], fMACAddress.bytes[2],
-		    fMACAddress.bytes[3], fMACAddress.bytes[4], fMACAddress.bytes[5]);
+		IOLog("SMSC9514Ethernet: MAC address from EEPROM\n");
 	} else if (BCM2837Mailbox::getBoardMACAddress(fMACAddress.bytes)) {
 		/*
 		 * No EEPROM, which is the normal Raspberry Pi configuration -
@@ -624,10 +621,7 @@ SMSC9514Ethernet::start(IOService *provider)
 		 * old unconditional placeholder was a real bug and not just
 		 * cosmetic.
 		 */
-		IOLog("SMSC9514Ethernet: MAC address from VideoCore mailbox: "
-		      "%02x:%02x:%02x:%02x:%02x:%02x\n",
-		    fMACAddress.bytes[0], fMACAddress.bytes[1], fMACAddress.bytes[2],
-		    fMACAddress.bytes[3], fMACAddress.bytes[4], fMACAddress.bytes[5]);
+		IOLog("SMSC9514Ethernet: MAC address from VideoCore mailbox\n");
 	} else {
 		/*
 		 * Last resort only: no EEPROM AND no usable answer from the

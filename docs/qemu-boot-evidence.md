@@ -95,7 +95,7 @@ Evidência: vídeos e fotos do monitor HDMI.
 | Observado | Conclusão |
 |---|---|
 | Raiz montada pelo SDHOST | O driver principal do cartão funciona na placa |
-| Teclado 04ca:007b digitando e mouse 093a:2510 enumerado | DWC2, hub e HID funcionam |
+| Teclado e mouse USB: um digitando, o outro enumerado | DWC2, hub e HID funcionam |
 | Quatro CPUs | SMP funciona |
 | LAN7800 (0424:7800) enumera, mas não há `en0` | A correção do defeito 15 estava certa; o driver de rede parava depois (defeito 16) |
 | O teclado não produz a barra vertical | Defeito 17; roteiros de teste não devem usar pipes |

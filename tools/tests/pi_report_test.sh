@@ -54,3 +54,34 @@ grep -Eq '^Partida +REDUZIDA' "$tmp/out" || fail "reduced start"
 bootargs=
 echo '| "compatible" = <"raspberrypi,2-model-b-rev2">' > "$work/IOREG.TXT"
 check "board without radio" '' 'NÃO SE APLICA' 'NÃO SE APLICA'
+
+# nothing that says whose board it is reaches the card; what tells how the board works does
+cat > "$tmp/raw" <<'EOF'
+BCM43430Wifi: joined "Casa" (WPA2-PSK)
+LAN7800Ethernet: MAC aa:bb:cc:dd:ee:01 from OTP
+	ether aa:bb:cc:dd:ee:01
+	inet 192.168.77.23 netmask 0xffffff00 broadcast 192.168.77.255
+	inet6 fe80::1234:5678:9abc:def0%en0 prefixlen 64
+address 10.77.1.23, router 2804:77:1::1:2
+ssid: Casa
+BCM2837Mailbox: board serial 0x00000000deadbeef
+  | "USB Serial Number" = "DEADBEEF"
+  | "USB Product Name" = "Teclado Alfa"
+  | "idProduct" = 7777
+  | "IOMACAddress" = <aabbccddee01>
+  | "serial-number" = <3030646561646265656600>
+  | +-o Teclado Alfa@14200000  <class IOUSBDevice, id 0x100000234, registered>
+PDUSBHIDDevice: USB dead:beef interface 0 descriptor 65 bytes
+/Users/alfa/Library /Volumes/ALFA/x alfa@exemplo.com
+EOF
+hide < "$tmp/raw" > "$tmp/out"
+if grep -Eiq 'casa|alfa|aa:?bb:?cc|deadbeef|dead:beef|7777|\.77\.|:77:|77\.1|def0|30306465' "$tmp/out"; then fail "personal data on the card"; fi
+cat > "$tmp/raw" <<'EOF'
+BCM2837USBController: publishing IOUSBDevice 0424:7800 at address 2 (class 255)
+BCM43430Wifi: firmware 7.45.234.4 (4ca95bb CY) FWID 01-996384e2
+BCM2837DWC2: enumeration complete, 12:34:56
+Darwin Kernel Version 25.5.0: xnu-12377.121.6~1/BCM2837
+  | "IONameMatch" = "usb424,7800"
+EOF
+hide < "$tmp/raw" | cmp -s - "$tmp/raw" || { hide < "$tmp/raw" > "$tmp/out"; fail "the filter hides the diagnosis"; }
+echo "ok   no personal data in the report"

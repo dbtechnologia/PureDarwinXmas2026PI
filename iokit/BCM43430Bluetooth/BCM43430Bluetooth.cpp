@@ -816,8 +816,8 @@ BCM43430Bluetooth::bringUp(void)
 		}
 	}
 
-	IOLog("BCM43430Bluetooth: up at %u baud, %02x:%02x:%02x:%02x:%02x:%02x, HCI %u.%#x LMP %u.%#x, \"%s\"\n",
-	    fBaud, fBdaddr[0], fBdaddr[1], fBdaddr[2], fBdaddr[3], fBdaddr[4], fBdaddr[5],
+	IOLog("BCM43430Bluetooth: up at %u baud, HCI %u.%#x LMP %u.%#x, \"%s\"\n",
+	    fBaud,
 	    fHciVersion, fHciRevision, fLmpVersion, fLmpSubversion, fName);
 	r = kIOReturnSuccess;
 out:

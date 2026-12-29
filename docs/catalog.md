@@ -90,7 +90,7 @@ O sistema grava sozinho na partição FAT do cartão, que abre em qualquer compu
 | `SISTEMA.TXT` | Memória, discos, rede, rádio, programas que caíram e logs do desktop e do som |
 | `IOREG.TXT`, `PROCESSO.TXT` | Árvore de drivers e programas em execução |
 
-O log do kernel é gravado logo no início da partida. O resumo completo sai assim que a janela de login é desenhada, para não atrasá-la, e de novo depois de 1, 3, 7 e 15 minutos. O arquivo contém o nome da rede Wi-Fi e endereços MAC: confira antes de publicar. `pireport=0` nos boot-args desliga. Uma parada antes do launchd não deixa relatório; nesse caso, vale a foto da tela.
+O log do kernel é gravado logo no início da partida. O resumo completo sai assim que a janela de login é desenhada, para não atrasá-la, e de novo depois de 1, 3, 7 e 15 minutos. **Privacidade:** o relatório não guarda nome de rede, endereço IP ou MAC, número de série, nome ou modelo de aparelho ligado, conta de usuário nem nome de volume. O filtro (`hide`, em `pi-report.sh`) passa por todos os arquivos antes de chegarem ao cartão, e `tools/tests/pi_report_test.sh` o confere. As imagens até `464be10` ainda não têm esse filtro: não envie nem publique o relatório delas. `pireport=0` nos boot-args desliga. Uma parada antes do launchd não deixa relatório; nesse caso, vale a foto da tela.
 
 ## Histórico de builds
 
