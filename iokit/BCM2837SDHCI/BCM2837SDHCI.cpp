@@ -1457,8 +1457,13 @@ BCM2837SDHCI::start(IOService *provider)
 		if (strcmp(waitForCardHostVerdict(), "sdhost") == 0) {
 			// The device tree says whether this board has the radio. On a
 			// Pi 2B v1.2 it does not, and GPIO34-43 are other things.
-			if (!BCM2837DeviceTree::hasChild(provider, "wifi")) {
-				IOLog("BCM2837SDHCI: SD card is on sdhost, no radio on this board - Arasan controller idle\n");
+			// pdretry=1 is the loader's: the last start did not finish, and
+			// this one leaves the radio alone. The card stays on SDHOST.
+			uint32_t reduced = 0;
+			PE_parse_boot_argn("pdretry", &reduced, sizeof(reduced));
+			if (reduced || !BCM2837DeviceTree::hasChild(provider, "wifi")) {
+				IOLog("BCM2837SDHCI: SD card is on sdhost, %s - Arasan controller idle\n",
+				    reduced ? "start without radios" : "no radio on this board");
 				fRegMap->release();
 				fRegMap = NULL;
 				fRegBase = NULL;

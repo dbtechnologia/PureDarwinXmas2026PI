@@ -47,7 +47,7 @@ check "no scan after it worked" "$up" 'OK +2 rede' 'OK +1 aparelho'
 networks= devices=
 check "joined" "${up}BCM43430Wifi: joined\n" 'OK +conectado' 'OK +1 aparelho'
 grep -Eq '^Partida +OK' "$tmp/out" || fail "complete start"
-bootargs="pdretry=1 wifi=0 bt=0 audio=0 vchiq=0 -v"
+bootargs="pdretry=1 bt=0 audio=0 vchiq=0 -v"
 check "start without radios and sound" '' DESLIGADO DESLIGADO
 grep -Eq '^Partida +REDUZIDA' "$tmp/out" || fail "reduced start"
 [ "$(grep -Ec '^Som .*DESLIGADO' "$tmp/out")" = 2 ] || fail "sound of the reduced start"

@@ -501,7 +501,7 @@ def test_desktop(guest, args):
 
 def test_ethernet(guest, args):
     boot_to_shell(guest, args.timeout)
-    guest.run("start without radios and sound", "sysctl kern.bootargs", b"kern.bootargs: pdretry=1 wifi=0 bt=0 audio=0")
+    guest.run("start without radios and sound", "sysctl kern.bootargs", b"kern.bootargs: pdretry=1 bt=0 audio=0")
     guest.run("DHCP address on en0", DHCP, b"inet 192.168.7.2 ", args.timeout)
     # 1400 bytes span three packets. 462 make a 512-byte transfer, which only
     # ends if the driver sends a zero-length packet.

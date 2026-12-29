@@ -432,7 +432,7 @@ index 5e6f1107a062..44ddd479a2a6 100644
      dt_add_child(ctx, root, defaults);
    }
 diff --git a/src/main.c b/src/main.c
-index 4ae5504f6394..2ff5383d4b74 100644
+index 4ae5504f6394..31e88b964e0b 100644
 --- a/src/main.c
 +++ b/src/main.c
 @@ -764,6 +764,51 @@ typedef struct {
@@ -444,7 +444,7 @@ index 4ae5504f6394..2ff5383d4b74 100644
 +// there, the last start did not get that far: this one leaves out the radios and the sound, which no boot
 +// needs, so that the system comes up and its report on the same partition says where the last one stopped
 +#define BOOT_TRY_FILE L"\\PARTIDA.TRY"
-+#define BOOT_RETRY_ARGS "pdretry=1 wifi=0 bt=0 audio=0 vchiq=0 "
++#define BOOT_RETRY_ARGS "pdretry=1 bt=0 audio=0 vchiq=0 "
 +
 +static VOID boot_retry_apply(AppContext *ctx, CONST CHAR8 **cmdline, BOOLEAN *owned) {
 +  static CONST CHAR8 text[] = "starting\r\n";

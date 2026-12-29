@@ -262,7 +262,7 @@ No Pi 3B+, a imagem `288e3b6` parou com o cabeçalho na tela e só o cursor abai
 | `BOOT` | O cabeçalho aparecia com "..." até o kernel detectar cada parte | O U-Boot preenche as dez linhas pelo DTB do firmware e pelo cartão. O kernel só troca a linha quando tem um dado melhor | `drivers/video/vidconsole-uclass.c`; tabela abaixo |
 | `LOADER` | A imagem da tela podia ficar no cache do processador na passagem para o kernel | O carregador grava a faixa da tela na memória antes do salto | `src/main.c`, `arm64_clean_to_poc` |
 | `LOADER` | O mapa EFI era impresso a cada leitura e empurrava as linhas úteis para fora da tela | Só a primeira leitura é impressa | `src/app.c` |
-| `BOOT`, `LOG` | Uma parada causada por rádio ou som se repetia a cada tentativa | **Partida reduzida.** O carregador cria `PARTIDA.TRY` na partição FAT, e o relatório apaga o arquivo quando a janela de login aparece. Se ele ainda existe na partida seguinte, Wi-Fi, Bluetooth e som ficam desligados só naquela vez, e o cabeçalho mostra `reduced start` | `boot_retry_apply` em `src/main.c`; `nix/image/pi-report.sh` |
+| `BOOT`, `LOG` | Uma parada causada por rádio ou som se repetia a cada tentativa | **Partida reduzida.** O carregador cria `PARTIDA.TRY` na partição FAT, e o relatório apaga o arquivo quando a janela de login aparece. Se ele ainda existe na partida seguinte, Wi-Fi, Bluetooth e som ficam desligados só naquela vez (o cartão continua no SDHOST), e o cabeçalho mostra `reduced start` | `boot_retry_apply` em `src/main.c`; `nix/image/pi-report.sh` |
 
 #### Log da partida em páginas
 
