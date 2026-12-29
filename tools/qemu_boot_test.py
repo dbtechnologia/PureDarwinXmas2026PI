@@ -234,6 +234,9 @@ class Guest:
 
 # the guest waits for its address and shows it as soon as it has one
 DHCP = "until ifconfig en0 | grep -q 'inet '; do sleep 1; done; ifconfig en0"
+# addresses, and the keyboard, mouse and USB stick of this test by number and by name
+PERSONAL = re.compile(r"(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b|\b0627:0001|\b46f4:0001|HARDDISK|QEMU USB|"
+                      r"525400123[0-9a-f]{3}|\b192\.168\.\d+\.\d+|\b10\.0\.\d+\.\d+")
 STICK_SIZE = 4 << 20
 ESP_OFFSET = 1 << 20
 BOARDS = {
@@ -359,9 +362,16 @@ def test_boot(guest, args):
         # The console log says nothing about a program that crashed; the report does.
         with open(os.path.join(args.log + ".report", "SISTEMA.TXT"), encoding="utf-8", errors="replace") as file:
             details = file.read()
-        details = details[max(details.find("== ls -l /Library/Logs/DiagnosticReports"), 0):]
+        details = details[max(details.find("== ls -s /Library/Logs/DiagnosticReports"), 0):]
         raise Failure(f"boot report lacks {missing}:\n{report}\n{details}")
     print("ok   boot report on the FAT partition", flush=True)
+    # The report is about the board, never about its owner: nothing of what this test plugged in may be in it.
+    for name in sorted(os.listdir(args.log + ".report")):
+        with open(os.path.join(args.log + ".report", name), encoding="utf-8", errors="replace") as file:
+            for line in file:
+                if PERSONAL.search(line):
+                    raise Failure(f"personal data in the report, {name}: {line.strip()[:200]}")
+    print("ok   no personal data in the report", flush=True)
 
 
 def read_report(guest, args, timeout=900):

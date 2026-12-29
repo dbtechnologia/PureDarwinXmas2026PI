@@ -72,6 +72,11 @@ BCM2837Mailbox: board serial 0x00000000deadbeef
   | "serial-number" = <3030646561646265656600>
   | +-o Teclado Alfa@14200000  <class IOUSBDevice, id 0x100000234, registered>
 PDUSBHIDDevice: USB dead:beef interface 0 descriptor 65 bytes
+BCM2837DWC2: device 3: dead:beef class 0, ep0 mps 8, full-speed (hub 1 port 2)
+[IOUSBMassStorage] usbdisk0 init vendor=Alfa product=Alfa Casa blocks=8192 blksz=512
+IOMediaBSDClient: start media=Alfa Casa Media whole=1 size=4194304 block=512
+IOMediaBSDClient: media=Alfa Casa Media -> disk1 major=1 minor=3
+IOMediaBSDClient: devfs not ready, scheduling node retry for media=Alfa Casa Media
 /Users/alfa/Library /Volumes/ALFA/x alfa@exemplo.com
 EOF
 hide < "$tmp/raw" > "$tmp/out"

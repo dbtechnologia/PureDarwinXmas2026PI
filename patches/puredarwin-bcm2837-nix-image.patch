@@ -428,7 +428,7 @@ new file mode 100644
 index 000000000..2f8e77564
 --- /dev/null
 +++ b/nix/image/pi-report.sh
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,236 @@
 +#!/bin/sh
 +# pi-report - the state of a Raspberry Pi's boot on the card's FAT partition, where any computer can read it: what
 +# each part of the board did, the whole kernel log, and the log the boot before this one left. Run by launchd, it
@@ -462,7 +462,8 @@ index 000000000..2f8e77564
 +	    -e 's/([Ss]erial( [Nn]umber)?[ :=]+)(0x)?[0-9A-Fa-f]{8,}/\1(oculto)/g' \
 +	    -e 's/("[^"]*([Ss]erial|SERIAL|[Pp]roduct|[Vv]endor|[Mm]anufacturer|UUID|GUID|uuid|guid|SSID|EDID|[Mm]ac-?[Aa]ddr|MACAddress|BD_ADDR|bd-address|[Hh]ost[Nn]ame|[Vv]olume)[^"]*" ?= ?)("[^"]*"|<[^>]*>|[0-9]+)/\1(oculto)/g' \
 +	    -e 's/(\+-o )[^<]*(<class (IOUSB|PDUSB|IOHID|PDHID|IOMedia|IOBlockStorage|IOBluetooth))/\1(oculto)  \2/' \
-+	    -e '/0424:/!s/(USB[A-Za-z]* )[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}/\1(oculto)/g' \
++	    -e '/0424:/!s/(USB[A-Za-z]* |device [0-9]+: )[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}/\1(oculto)/g' \
++	    -e 's/vendor=.*( blocks=)/(oculto)\1/' -e 's/media=.*( whole=| -> disk)/media=(oculto)\1/' -e 's/media=[^(].*$/media=(oculto)/' \
 +	    -e 's#/Users/[^/" ]+#/Users/(oculto)#g' -e 's#/Volumes/[^/"]+#/Volumes/(oculto)#g'
 +}
 +

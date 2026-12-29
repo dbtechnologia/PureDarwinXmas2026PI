@@ -316,7 +316,7 @@ Vale para qualquer Raspberry Pi 2B v1.2, 3B e 3B+.
 | `LOG` | O relatório do cartão guardava nome da rede, endereços, números de série e nomes de aparelhos | Todo arquivo passa por `hide` antes de ir para o cartão. A lista de processos traz só o nome do programa. O resumo diz se há endereço IP, não qual | `nix/image/pi-report.sh`, no patch da imagem; `tools/tests/pi_report_test.sh` |
 | `WIFI`, `BT`, `REDE`, `ARMIO` | Os drivers escreviam o nome da rede, o endereço MAC e o número de série da placa na tela e no log | Os drivers dizem apenas que o dado foi lido e de onde | `BCM43430Wifi`, `BCM43430Bluetooth`, `LAN7800Ethernet`, `SMSC9514Ethernet`, `BCM2837Mailbox` |
 
-Testado só no filtro, com dados inventados. Ainda não entrou em nenhuma imagem.
+Dois testes automáticos conferem isso em toda build: `pi_report_test.sh`, com dados inventados, e a partida no emulador, que lê o relatório gravado no cartão e reprova qualquer endereço ou nome dos aparelhos ligados.
 
 ## Fontes que não puderam ser abertas
 

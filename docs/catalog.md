@@ -66,7 +66,7 @@ Regra: cada recurso entra com o seu teste automático, e o teste seguinte já fi
 | `SOM-HDMI` | Relatório: driver pronto | Idem |
 | `DESKTOP` | Emulador: login, senha, área de trabalho, Terminal; o compositor é derrubado de propósito e precisa voltar; uma tecla tocada com o compositor suspenso vira uma letra só | Abrir cada aplicativo do Dock |
 | `CACHE` | Emulador: tempo até o login e até a área de trabalho, impresso em cada execução | Conferir pelo sistema que o cache foi mapeado e falhar quando o login demorar mais que na versão anterior |
-| `LOG` | Emulador: relatório lido do cartão. CI: `pi_report_test.sh` | |
+| `LOG` | Emulador: relatório lido do cartão, sem nenhum dado pessoal. CI: `pi_report_test.sh`, com o filtro | |
 | `CANIVETE` | Nenhum na CI. Protótipo conferido à mão | `uname`, `ls` e `sha256` x86_64; depois um teste para cada parte de [<kbd>canivete.md</kbd>](canivete.md) |
 | `DOC` | CI: `docs_header.py --check` (menu, imagens e links como botões). Conferido por script local em 11 tamanhos de tela, de 256x144 a 3840x2160, sem nada cortado | Fazer essa conferência de tamanhos na CI |
 
