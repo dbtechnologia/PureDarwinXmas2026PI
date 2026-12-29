@@ -7,7 +7,7 @@
 
 # Boot em QEMU: evidência, defeitos corrigidos e limites
 
-Data: 28-12-2026 (atualizado no mesmo dia com desktop e rede). PureDarwin `bc192982`, xnu-loader `19a56ca`, U-Boot v2026.10, QEMU 8.2.2 `raspi3b`.
+Data: 28-12-2026, atualizado em 29-12-2026. PureDarwin `bc192982`, xnu-loader `19a56ca`, U-Boot v2026.10, `raspi3b` do QEMU 10.2.
 
 ## O que foi comprovado
 
@@ -26,6 +26,8 @@ Data: 28-12-2026 (atualizado no mesmo dia com desktop e rede). PureDarwin `bc192
 | `en0` pelo LAN7800 emulado: link, DHCP, `ping` de 56, 1400 e 462 bytes | passa (`--test ethernet --ethernet lan7800`) |
 | `en0` pelo LAN9514 emulado, com o DTB do Pi 2B | passa (`--test ethernet --ethernet lan9514`) |
 | Teclado, mouse e rede juntos no mesmo hub, com o desktop aberto | passa (`--test desktop --ethernet lan7800`) |
+| Compositor derrubado de propósito: relatório de queda, login de volta e desktop completo | passa (`--test desktop`) |
+| Relatório automático lido do cartão, nos três modelos | passa |
 | `reboot` e `halt` pelo watchdog do BCM2835 | passa |
 
 ## O que isto não prova
