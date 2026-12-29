@@ -711,6 +711,7 @@ jobs:
           name: qemu-console-logs
           path: |
             qemu-*.log
+            qemu-*.log.report/
             qemu-screens/*/*.ppm
           if-no-files-found: ignore
 

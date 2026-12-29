@@ -187,6 +187,7 @@ Vale para as portas dos hubs internos do LAN9514 (Pi 2B e 3B) e do LAN7515 (3B+)
 |---|---|---|
 | Todo diagnóstico dependia de foto da tela e de comandos digitados | `pi-report` avalia cada parte da placa e grava o resultado e os logs na partição FAT, sem comando nenhum. Formato em [catálogo](catalog.md) | `msdosfs` e `launchd` do PureDarwin |
 | O log de uma partida que travou era sobrescrito em 2 s pela partida seguinte | O serviço que salva o log guarda antes a cópia anterior | `pd-dmesg-save` do PureDarwin |
+| O relatório dizia que um programa caiu, mas não o motivo: `pdcrashes` precisa do Python, que a imagem não tem | `SISTEMA.TXT` traz inteiros os cinco registros `.ips` mais novos. Quando falha, o teste os mostra no log da CI | `crashreporterd` do PureDarwin |
 
 ### 9.7 Aceleração gráfica: fora por falta de quem a use
 
@@ -224,6 +225,14 @@ Ficam fixos só os tempos que o padrão ou o fabricante do chip exige e que não
 Um pendrive recém-ligado recusa o primeiro comando para avisar que acabou de ser energizado (`UNIT ATTENTION`), e um disco pode responder "ainda não estou pronto". O driver desistia no primeiro `READ CAPACITY` e publicava um disco de tamanho zero. Agora ele pergunta com `TEST UNIT READY`, lê o motivo com `REQUEST SENSE` e segue assim que o disco aceita. Um leitor sem cartão é reconhecido e não espera. Referências: SPC-4, FreeBSD `scsi_da.c`.
 
 Limite: um cartão colocado depois em um leitor USB que já estava ligado não é percebido. É preciso religar o leitor.
+
+### 9.10 Tela parada quando o compositor cai
+
+| Problema | Solução | Referência |
+|---|---|---|
+| Se o `neuswc` caía, o `loginwindow` não percebia e continuava aberto. O `argon-session` esperava por ele e depois terminava com sucesso, e o `launchd` só reinicia quem falha. Ficava a última imagem, com o ponteiro, sem teclado nem mouse | O `argon-session` espera pelo compositor. Quando ele termina, encerra o `loginwindow` e repassa o código de saída. O `launchd` abre os dois de novo | `org.puredarwin.argon.plist` (`KeepAlive`, `SuccessfulExit`); `loginwindow/main.m`, que encerra a sessão anterior ao abrir |
+
+O sintoma é igual ao das duas partidas do Pi 3B+ com a versão `8ddecfa`. Não há registro daquelas partidas, por isso a ligação é provável, não confirmada.
 
 ## Fontes que não puderam ser abertas
 

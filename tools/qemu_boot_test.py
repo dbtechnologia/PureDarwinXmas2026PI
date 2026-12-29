@@ -284,7 +284,11 @@ def test_boot(guest, args):
         "Som pela saída P2 PRONTO", "Programas que caíram OK",
     ) if " ".join(line.split()) not in report]
     if missing:
-        raise Failure(f"boot report lacks {missing}:\n{report}")
+        # The console log says nothing about a program that crashed; the report does.
+        with open(os.path.join(args.log + ".report", "SISTEMA.TXT"), encoding="utf-8", errors="replace") as file:
+            details = file.read()
+        details = details[max(details.find("== ls -l /Library/Logs/DiagnosticReports"), 0):]
+        raise Failure(f"boot report lacks {missing}:\n{report}\n{details}")
     print("ok   boot report on the FAT partition", flush=True)
 
 

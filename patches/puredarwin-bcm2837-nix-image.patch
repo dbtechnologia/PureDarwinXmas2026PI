@@ -425,10 +425,10 @@ index 538e244b3..1e0dfc82a 100644
  	<true/>
 diff --git a/nix/image/pi-report.sh b/nix/image/pi-report.sh
 new file mode 100644
-index 000000000..05cb1738e
+index 000000000..104d27b6b
 --- /dev/null
 +++ b/nix/image/pi-report.sh
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,177 @@
 +#!/bin/sh
 +# pi-report - the state of a Raspberry Pi's boot on the card's FAT partition, where any computer can read it: what
 +# each part of the board did, the whole kernel log, and the log the boot before this one left. Run by launchd, it
@@ -535,9 +535,15 @@ index 000000000..05cb1738e
 +	ps ax > "$work/PROCESSO.TXT" 2>&1
 +	{
 +		for c in "sysctl hw.ncpu hw.memsize hw.cpufrequency kern.version kern.bootargs" "vm_stat" "mount" "df -h" "ifconfig -a" "timeout 10 wifiutil info" \
-+		    "timeout 10 btutil status" "ls -l /Library/Logs/DiagnosticReports" "timeout 20 pdcrashes"; do
++		    "timeout 10 btutil status" "ls -l /Library/Logs/DiagnosticReports"; do
 +			echo "== $c"
 +			$c 2>&1
++		done
++		# whole: pdcrashes, which sums them up, needs a Python the image does not have
++		ls -t /Library/Logs/DiagnosticReports/* 2>/dev/null | head -5 | while read -r f; do
++			echo "== $f"
++			head -c 40000 "$f"
++			echo
 +		done
 +		for f in /var/log/neuswc.log /var/log/argon.log /var/log/pd-boot.log /var/log/coreaudiod.log \
 +		    /var/log/pdbluetoothd.log /var/log/net-hotplug.log; do
@@ -849,7 +855,7 @@ index 8f074c6d9..a17f90ebf 100644
    inherit (imageContents)
      fullBuild
 diff --git a/src/Userspace/Argon/argon-session/argon-session b/src/Userspace/Argon/argon-session/argon-session
-index abb838007..819d4d856 100644
+index abb838007..65d8fa302 100644
 --- a/src/Userspace/Argon/argon-session/argon-session
 +++ b/src/Userspace/Argon/argon-session/argon-session
 @@ -46,21 +46,22 @@ export XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
@@ -878,3 +884,35 @@ index abb838007..819d4d856 100644
  done
  
  # neuswc opens the first free X display, with its own pid in the display's lock file. DISPLAY tells X11
+@@ -92,12 +93,25 @@ installer="/Applications/Install PureDarwin.app/Contents/MacOS/Installer"
+ # with local accounts the screen asks who is there, the compositor stays up across logins
+ loginwindow=/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+ if [ -z "$installer" ] && [ -s /var/db/dslocal/nodes/Default/users.passwd ] && [ -x "$loginwindow" ]; then
+-    while kill -0 $compositor 2>/dev/null; do
+-        "$loginwindow"
+-        echo "argon-session: loginwindow exited with status $?" >&2
+-        sleep 1
+-    done
+-    exit 0
++    (
++        trap 'kill $login 2>/dev/null; exit' TERM
++        while kill -0 $compositor 2>/dev/null; do
++            "$loginwindow" &
++            login=$!
++            wait $login
++            echo "argon-session: loginwindow exited with status $?" >&2
++            sleep 1
++        done
++    ) &
++    logins=$!
++    # a client does not notice that the compositor crashed and would wait before a dead screen for ever. End it
++    # and pass the status on, so launchd starts both again; the next loginwindow ends the session of this one
++    wait $compositor
++    status=$?
++    kill $logins 2>/dev/null
++    wait $logins
++    [ $status -eq 0 ] || echo "argon-session: the compositor exited with status $status" >&2
++    exit $status
+ fi
+ 
+ # desktop services come back if they crash or are killed, as launchd brings back macOS's Dock,
