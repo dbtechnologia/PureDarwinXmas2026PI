@@ -33,7 +33,7 @@ Ponto de entrada das anotações. Cada parte tem uma etiqueta, usada também na 
 | `DESKTOP` | Compositor, AppKit, Dock, login | PureDarwin, escolhido em `patches/puredarwin-bcm2837-nix-image.patch` | IOGOPFramebuffer | usuário | todos |
 | `CACHE` | Cache compartilhado das bibliotecas | `nix/image/shared-cache.sh`, no patch da imagem | dyld | `DESKTOP`, todos os programas | todos |
 | `LOG` | Relatório automático na partição FAT | `nix/image/pi-report.sh`, no patch da imagem | `SD`, msdosfs, `pd-dmesg-save` | quem testa | todos |
-| `CANIVETE` | Tradutor de aplicativos x86_64. Avaliado, fora da imagem | PDPolyglot do PureDarwin; [avaliação](canivete.md) | `KERNEL` | aplicativos só x86_64 | todos |
+| `CANIVETE` | Tradutor de aplicativos x86_64. Adotado em 28-12-2026 como pacote próprio, para depois desta imagem | PDPolyglot do PureDarwin; [avaliação](canivete.md) | `KERNEL` | aplicativos só x86_64 | todos |
 | `DOC` | Cabeçalho comum destas páginas, com Hexley e as telas da imagem | `tools/docs_header.py`, `assets/docs` | `TESTE` (capturas) | quem lê | |
 | `TESTE` | Partida no emulador e regras do build | `tools/qemu_boot_test.py`, `tools/build_puredarwin2026_rpi3_boot.sh`, CI | | | todos |
 

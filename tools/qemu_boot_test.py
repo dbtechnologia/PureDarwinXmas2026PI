@@ -371,9 +371,9 @@ def test_desktop(guest, args):
     guest.run("compositor crashed on purpose", "sudo killall -SEGV neuswc; echo status=$?", b"status=0")
     guest.wait("compositor started again", b"neuswc: drawing to", args.timeout)
     guest.wait("compositor draws again", b"neuswc: no presenter", args.timeout)
-    guest.run("crash report", "until ls /Library/Logs/DiagnosticReports | grep neuswc; do sleep 1; done",
-              re.compile(rb"\nneuswc-\S+\.ips"), args.timeout)
     guest.until("screen cleared", lambda: differing(guest.screen()[2][::3001], login) > 0.05, args.timeout)
+    guest.run("crash report", "until ls /Library/Logs/DiagnosticReports | grep neuswc; do sleep 1; done",
+              re.compile(rb"-\d{4}-\d\d-\d\d-\d+\S*\.ips"), args.timeout)
     login = settle("login window after the crash", "login")
     # On the first boot it asks for the new password twice. What is typed too early
     # is lost, so each part waits for the window to show the one before.

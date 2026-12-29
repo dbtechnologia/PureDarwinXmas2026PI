@@ -7,7 +7,7 @@
 
 # Canivete: aplicativos x86_64 no Raspberry Pi
 
-Avaliação do pedido de 28/12/2026: traduzir sozinho os aplicativos x86_64, já na instalação, nos três modelos. Etiqueta no [catálogo](catalog.md): `CANIVETE`. **Situação: avaliado, não entra na imagem ainda.**
+Avaliação do pedido de 28/12/2026: traduzir sozinho os aplicativos x86_64, já na instalação, nos três modelos. Etiqueta no [catálogo](catalog.md): `CANIVETE`. **Situação: adotado. Entra depois, em pacote próprio, e não segura a imagem do sistema.**
 
 ## Conclusão
 
