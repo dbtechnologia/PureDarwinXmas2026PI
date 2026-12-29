@@ -189,21 +189,10 @@ BCM2837DWC2::interruptOccurred(OSObject *target, void * /*refCon*/, IOService * 
 			continue;
 		}
 
-		uint32_t hcint = self->regRead(self->hcOffset(chan, kDWC2_HCINT));
-		if (hcint == 0) {
+		if (self->collectHcInt(chan) == 0) {
 			continue;
 		}
-
-		// Ack (W1C) exactly what was read, same reasoning as
-		// BCM2837SDHCI::interruptOccurred(): a blind full-register write
-		// risks clobbering a bit that arrived in the instant between the
-		// read above and this write.
-		self->regWrite(self->hcOffset(chan, kDWC2_HCINT), hcint);
-
-		IOInterruptState istate = IOSimpleLockLockDisableInterrupt(self->fStatusLock);
-		self->fPendingHcInt[chan] |= hcint;
 		self->fRealInterruptHits++;
-		IOSimpleLockUnlockEnableInterrupt(self->fStatusLock, istate);
 
 		IOLockWakeup(self->fInterruptLock, (void *)&self->fPendingHcInt[chan], false);
 
@@ -217,6 +206,37 @@ BCM2837DWC2::interruptOccurred(OSObject *target, void * /*refCon*/, IOService * 
 	if (notifyAsync && notify != NULL) {
 		notify->interruptOccurred(NULL, NULL, 0);
 	}
+}
+
+/*
+ * Read, acknowledge and record a channel's interrupt bits in one step. The
+ * interrupt handler and the waiting thread run on different CPUs: when both
+ * read the register before either acknowledged it, the slower one recorded the
+ * bits again after the transfer was over, and the next transfer took them for
+ * its own (docs/qemu-boot-evidence.md, defect 32). Acknowledges (W1C) exactly
+ * what was read, so a bit that arrives in between is not lost.
+ */
+uint32_t
+BCM2837DWC2::collectHcInt(uint32_t chan)
+{
+	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+	uint32_t raw = regRead(hcOffset(chan, kDWC2_HCINT));
+	if (raw != 0) {
+		regWrite(hcOffset(chan, kDWC2_HCINT), raw);
+		fPendingHcInt[chan] |= raw;
+	}
+	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	return raw;
+}
+
+/* Before a channel is enabled: nothing of the transfer before may be left. */
+void
+BCM2837DWC2::clearHcInt(uint32_t chan)
+{
+	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+	regWrite(hcOffset(chan, kDWC2_HCINT), kHCINT_ALL);
+	fPendingHcInt[chan] = 0;
+	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
 }
 
 /*
@@ -255,16 +275,10 @@ BCM2837DWC2::waitForChannelInt(uint32_t chan, uint32_t mask, uint32_t timeoutMS,
 			break;
 		}
 
-		// Poll fallback: read+ack the raw register ourselves, same bit
-		// handling as interruptOccurred(). A real interrupt for the same
-		// event may race this read - harmless, since ack is idempotent
-		// (W1C) and both paths take fStatusLock before touching
-		// fPendingHcInt[chan].
-		uint32_t raw = regRead(hcOffset(chan, kDWC2_HCINT));
-		if (raw != 0) {
-			regWrite(hcOffset(chan, kDWC2_HCINT), raw);
+		// Poll fallback: read and acknowledge the register ourselves, as
+		// interruptOccurred() does.
+		if (collectHcInt(chan) != 0) {
 			istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
-			fPendingHcInt[chan] |= raw;
 			fPollFallbackHits++;
 			if ((fPendingHcInt[chan] & mask) != 0) {
 				matched = true;
@@ -1430,7 +1444,7 @@ BCM2837DWC2::doTransfer(DWC2Endpoint *ep, uint8_t *pid, bool isIn,
 			regWrite(hcOffset(kDWC2Channel, kDWC2_HCDMA), (uint32_t)fDMABusAddr);
 
 			// Clear any stale conditions for this channel before arming it.
-			regWrite(hcOffset(kDWC2Channel, kDWC2_HCINT), kHCINT_ALL);
+			clearHcInt(kDWC2Channel);
 
 			// Unmask (DAR-136): the lowest level of the real 3-level
 			// HCINTMSK -> HAINTMSK -> GINTMSK -> GAHBCFG.GLBLINTRMSK
@@ -1672,9 +1686,9 @@ BCM2837DWC2::transfer(DWC2Endpoint *ep, void *buffer, uint32_t len, uint32_t *ac
 	// the only two ways into the shared channel/DMA buffer, and callers
 	// (SMSC9514Ethernet's TX via outputPacket() and RX via fRxTimer) run
 	// on genuinely different, unsynchronized threads.
-	IOLockLock(fTransferLock);
+	fTransferLock->lock();
 	IOReturn ret = doTransferRetrying(ep, &ep->toggle, ep->epIsIn, buffer, len, actualLen, timeoutMS);
-	IOLockUnlock(fTransferLock);
+	fTransferLock->unlock();
 	return ret;
 }
 
@@ -1700,14 +1714,14 @@ BCM2837DWC2::controlTransfer(DWC2Endpoint *ep, const USBSetupPacket *setup,
 	// transfer's own stages would be just as real a corruption as one
 	// interleaving mid-chunk within a single stage. See fTransferLock's
 	// header comment.
-	IOLockLock(fTransferLock);
+	fTransferLock->lock();
 
 	// SETUP stage: always OUT, always the SETUP PID, always 8 bytes.
 	USBSetupPacket setupCopy = *setup;
 	uint8_t pid = kHCPID_SETUP;
 	ret = doTransferRetrying(ep, &pid, false, &setupCopy, sizeof(setupCopy), &dummy, 1000);
 	if (ret != kIOReturnSuccess) {
-		IOLockUnlock(fTransferLock);
+		fTransferLock->unlock();
 		return ret;
 	}
 
@@ -1717,7 +1731,7 @@ BCM2837DWC2::controlTransfer(DWC2Endpoint *ep, const USBSetupPacket *setup,
 		pid = kHCPID_DATA1;
 		ret = doTransferRetrying(ep, &pid, dataIn, data, dataLen, &moved, 1000);
 		if (ret != kIOReturnSuccess) {
-			IOLockUnlock(fTransferLock);
+			fTransferLock->unlock();
 			return ret;
 		}
 		if (actualLen != NULL) {
@@ -1732,7 +1746,7 @@ BCM2837DWC2::controlTransfer(DWC2Endpoint *ep, const USBSetupPacket *setup,
 	bool statusIn = (dataLen > 0 && data != NULL) ? !dataIn : true;
 	pid = kHCPID_DATA1;
 	ret = doTransferRetrying(ep, &pid, statusIn, fDMAVirt, 0, &dummy, 1000);
-	IOLockUnlock(fTransferLock);
+	fTransferLock->unlock();
 	return ret;
 }
 
@@ -1772,9 +1786,9 @@ BCM2837DWC2::transferStage(DWC2Endpoint *ep, uint8_t *pid, bool isIn,
 		buffer = fDMAVirt;
 	}
 
-	IOLockLock(fTransferLock);
+	fTransferLock->lock();
 	IOReturn ret = doTransferRetrying(ep, pid, isIn, buffer, len, actualLen, timeoutMS);
-	IOLockUnlock(fTransferLock);
+	fTransferLock->unlock();
 	return ret;
 }
 
@@ -1865,11 +1879,7 @@ BCM2837DWC2::asyncStart(DWC2Endpoint *ep, uint32_t len, uint32_t *xferLenOut)
 	    ((uint32_t)ep->toggle << kHCTSIZ_PID_SHIFT));
 	regWrite(hcOffset(chan, kDWC2_HCDMA),
 	    (uint32_t)(fAsyncDMABusAddr + (uint64_t)(chan - 1) * kDWC2AsyncBufferSize));
-	regWrite(hcOffset(chan, kDWC2_HCINT), kHCINT_ALL);
-
-	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
-	fPendingHcInt[chan] = 0;
-	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	clearHcInt(chan);
 
 	fAsyncLen[chan] = xferLen;
 	*xferLenOut = xferLen;
@@ -1899,11 +1909,7 @@ BCM2837DWC2::asyncRelease(uint32_t chan)
 {
 	regWrite(hcOffset(chan, kDWC2_HCINTMSK), 0);
 	regModify(kDWC2_HAINTMSK, 1U << chan, 0);
-	regWrite(hcOffset(chan, kDWC2_HCINT), kHCINT_ALL);
-
-	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
-	fPendingHcInt[chan] = 0;
-	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	clearHcInt(chan);
 
 	__asm__ volatile ("dmb ish" ::: "memory");
 	fAsyncBusy[chan] = false;
@@ -1985,12 +1991,8 @@ BCM2837DWC2::asyncCollect(int chanIn, DWC2Endpoint *ep, void *dst, uint32_t dstL
 	// register. The register read is the same poll fallback
 	// waitForChannelInt() keeps for channel 0: a missed interrupt must
 	// delay a completion, not lose it.
-	uint32_t raw = regRead(hcOffset(chan, kDWC2_HCINT));
-	if (raw != 0) {
-		regWrite(hcOffset(chan, kDWC2_HCINT), raw);
-	}
+	collectHcInt(chan);
 	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
-	fPendingHcInt[chan] |= raw;
 	uint32_t hcint = fPendingHcInt[chan];
 	if (hcint & kHCINT_CHHLTD) {
 		fPendingHcInt[chan] = 0;
@@ -2146,9 +2148,9 @@ BCM2837DWC2::start(IOService *provider)
 
 	IOLog("BCM2837DWC2: start\n");
 
-	fTransferLock = IOLockAlloc();
+	fTransferLock = DWC2FairLock::create();
 	if (fTransferLock == NULL) {
-		IOLog("BCM2837DWC2: IOLockAlloc failed\n");
+		IOLog("BCM2837DWC2: transfer lock failed\n");
 		return false;
 	}
 
@@ -2541,10 +2543,10 @@ BCM2837DWC2::testWedgeFired(thread_call_param_t owner, thread_call_param_t)
 	BCM2837DWC2 *me = (BCM2837DWC2 *)owner;
 	IOLog("BCM2837DWC2: dwc2-test-wedge: marking channel 0 wedged, as "
 	      "haltChannel() does when a forced halt never completes\n");
-	IOLockLock(me->fTransferLock);
+	me->fTransferLock->lock();
 	me->fChannelWedged = true;
 	me->scheduleRecovery();
-	IOLockUnlock(me->fTransferLock);
+	me->fTransferLock->unlock();
 }
 
 /*
@@ -2555,7 +2557,7 @@ BCM2837DWC2::testWedgeFired(thread_call_param_t owner, thread_call_param_t)
 bool
 BCM2837DWC2::reinitController(void)
 {
-	IOLockLock(fTransferLock);
+	fTransferLock->lock();
 
 	regModify(kDWC2_GAHBCFG, kGAHBCFG_GLBLINTRMSK, 0);
 
@@ -2573,7 +2575,7 @@ BCM2837DWC2::reinitController(void)
 		regModify(kDWC2_GAHBCFG, 0, kGAHBCFG_GLBLINTRMSK);
 	}
 	if (!ok) {
-		IOLockUnlock(fTransferLock);
+		fTransferLock->unlock();
 		IOLog("BCM2837DWC2: recovery: core/host re-init failed\n");
 		return false;
 	}
@@ -2589,7 +2591,7 @@ BCM2837DWC2::reinitController(void)
 	if (portOK) {
 		fChannelWedged = false;
 	}
-	IOLockUnlock(fTransferLock);
+	fTransferLock->unlock();
 
 	if (!portOK) {
 		IOLog("BCM2837DWC2: recovery: root port did not come back (HPRT0=%#x)\n",
@@ -2897,7 +2899,7 @@ BCM2837DWC2::free(void)
 	}
 	fRegBase = NULL;
 	if (fTransferLock != NULL) {
-		IOLockFree(fTransferLock);
+		fTransferLock->destroy();
 		fTransferLock = NULL;
 	}
 	if (fStatusLock != NULL) {

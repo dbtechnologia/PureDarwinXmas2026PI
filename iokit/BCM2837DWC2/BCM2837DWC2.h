@@ -72,6 +72,59 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 
 /*
+ * A sleeping lock that serves its waiters in the order they came. IOLock makes
+ * no such promise: the polls of an unplugged keyboard and mouse handed channel 0
+ * to each other, and the hot-plug thread waited for good
+ * (docs/qemu-boot-evidence.md, defect 30). Not recursive, like the IOLock it
+ * replaces.
+ */
+struct DWC2FairLock {
+	IOLock   *mutex;
+	uint32_t  nextTicket;
+	uint32_t  serving;
+
+	static DWC2FairLock *create()
+	{
+		DWC2FairLock *made = (DWC2FairLock *)IOMalloc(sizeof(DWC2FairLock));
+		if (made == NULL) {
+			return NULL;
+		}
+		made->mutex = IOLockAlloc();
+		made->nextTicket = 0;
+		made->serving = 0;
+		if (made->mutex == NULL) {
+			IOFree(made, sizeof(*made));
+			return NULL;
+		}
+		return made;
+	}
+
+	void destroy()
+	{
+		IOLockFree(mutex);
+		IOFree(this, sizeof(*this));
+	}
+
+	void lock()
+	{
+		IOLockLock(mutex);
+		const uint32_t ticket = nextTicket++;
+		while (serving != ticket) {
+			IOLockSleep(mutex, &serving, THREAD_UNINT);
+		}
+		IOLockUnlock(mutex);
+	}
+
+	void unlock()
+	{
+		IOLockLock(mutex);
+		serving++;
+		IOLockWakeup(mutex, &serving, false);   // all of them: each knows its ticket
+		IOLockUnlock(mutex);
+	}
+};
+
+/*
  * Register offsets, bytes from the controller base. Matches u-boot's
  * struct dwc2_core_regs layout (dwc2.h) and the QEMU model's own
  * hcd-dwc2.h; both agree, which is a useful cross-check since one is a
@@ -517,7 +570,7 @@ private:
 	 * synchronous EPERM site reachable from sendto() on a raw ICMP socket;
 	 * none fit an intermittent, always-recovers pattern).
 	 */
-	IOLock                  *fTransferLock;
+	DWC2FairLock            *fTransferLock;
 
 	/*
 	 * Interrupt-driven channel-completion state (DAR-136), same hybrid
@@ -732,6 +785,8 @@ private:
 	// pattern observed (not just the mask-matched subset), matching what
 	// waitForChannelSettled()'s real callers need (XFERCOMP/NAK/STALL/
 	// error bits, not only CHHLTD).
+	uint32_t collectHcInt(uint32_t chan);
+	void clearHcInt(uint32_t chan);
 	bool waitForChannelInt(uint32_t chan, uint32_t mask, uint32_t timeoutMS,
 	    uint32_t *hcintOut);
 
@@ -1000,6 +1055,10 @@ public:
 
 	// The in-use table entry at `address`, or NULL.
 	const DWC2USBDevice *findDevice(uint8_t address) const;
+
+	// Whether the device at `address` was unplugged and its IOUSBDevice is
+	// still going away: a transfer to it can only time out.
+	bool deviceLeaving(uint8_t address) const;
 
 	// Whether startUSBHostController()'s rules publish this device (not a hub).
 	bool     publishable(const DWC2USBDevice *dev) const;

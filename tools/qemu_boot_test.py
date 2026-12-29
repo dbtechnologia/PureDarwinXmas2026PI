@@ -122,9 +122,11 @@ class Guest:
                 return answer["return"]
 
     def faults(self):
-        """What the board's processor refuses and stock QEMU lets pass (tools/qemu-strict)."""
+        """What the board's processor refuses and stock QEMU lets pass (tools/qemu-strict), and broken USB requests."""
         self.errors.seek(0)
-        return [line.strip() for line in self.errors if line.startswith("strict:")]
+        strict = [line.strip() for line in self.errors if line.startswith("strict:")]
+        # A control request that broke off: the Ethernet chip would lose its set-up (defect 32).
+        return strict + re.findall(r"read of reg [^\n]*failed[^\n]*", self.log.decode("utf-8", "replace"))
 
     def unplug(self, *devices):
         for device in devices:
@@ -482,9 +484,13 @@ def test_desktop(guest, args):
         raise Failure("the headphone jack's driver did not start")
     if args.ethernet:
         # The keyboard and the mouse, out and in again, with the desktop up.
-        guest.unplug("kbd", "mouse")
-        guest.plug("usb-kbd", "kbd2", port="1.2")
-        guest.plug("usb-mouse", "mouse2", port="1.3")
+        # Several rounds: an unplugged pair could keep channel 0 to itself (defect 30).
+        pair = ("kbd", "mouse")
+        for number in range(2, 7):
+            guest.unplug(*pair)
+            pair = (f"kbd{number}", f"mouse{number}")
+            guest.plug("usb-kbd", pair[0], port="1.2")
+            guest.plug("usb-mouse", pair[1], port="1.3")
         type_until_made("USB keyboard plugged in again", "/tmp/again.t")
         before = guest.screen()[2]
         guest.until("USB mouse plugged in again", pointer_moves, args.timeout)

@@ -286,6 +286,19 @@ O que o U-Boot reconhece em cada modelo, antes do kernel:
 | `USB` e `Network` | LAN9514 | LAN9514 e BCM43438 | LAN7800 e CYW43455 | nós `usb424,ec00`, `usb424,7800` e `brcm,bcm4329-fmac` |
 | `Memory`, `Display`, `SD card` | medido | medido | medido | U-Boot: memória, tela HDMI e cartão |
 
+### 9.13 USB: a vez de cada um no canal 0
+
+Vale para os três modelos, que usam o mesmo controlador DWC2.
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `USB` | Teclado e mouse retirados juntos: as leituras pendentes passavam a trava do canal 0 uma para a outra, e a thread de plug and play nunca recebia a vez | `DWC2FairLock` atende por ordem de chegada, no canal e na tabela de pontas | `BCM2837DWC2.h`; [<kbd>defeito 30</kbd>](qemu-boot-evidence.md) |
+| `USB` | O driver continuava lendo um aparelho já retirado até a retirada terminar | `deviceLeaving`: a leitura termina na hora com `kIOReturnNoDevice` | `BCM2837USBController::transferSync` |
+| `USB`, `REDE` | O aviso de fim de uma transferência podia ser contado de novo na seguinte, e leituras do chip de rede falhavam ao acaso | `collectHcInt` e `clearHcInt`: ler, confirmar e registrar em um só passo, e começar cada transferência sem avisos antigos | `BCM2837DWC2.cpp`; [<kbd>defeito 32</kbd>](qemu-boot-evidence.md) |
+| `TESTE` | O QEMU atendia um canal já desligado e ficava em silêncio quando o aparelho não existia | `dwc2-channel-halt.patch` no emulador dos testes: cancela o pendente e responde com erro, como a placa | `hw/usb/hcd-dwc2.c`; [<kbd>defeito 31</kbd>](qemu-boot-evidence.md) |
+
+Nada disso foi medido na placa ainda.
+
 ## Fontes que não puderam ser abertas
 
 - **BCM2835 ARM Peripherals** (`datasheets.raspberrypi.com`): bloqueado pela rede deste ambiente. A cópia encontrada na web estava cortada antes do capítulo de USB. Os registradores vieram dos drivers do Linux, do FreeBSD e do U-Boot.

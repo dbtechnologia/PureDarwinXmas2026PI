@@ -79,6 +79,17 @@ BCM2837DWC2::findDevice(uint8_t address) const
 	return const_cast<BCM2837DWC2 *>(this)->slotForAddress(address, false);
 }
 
+bool
+BCM2837DWC2::deviceLeaving(uint8_t address) const
+{
+	for (uint32_t i = 0; i < fNumDevices; i++) {
+		if (fDevices[i].address == address && fDevices[i].slotState == kUSBSlotLeaving) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /*
  * The boot-time publish rules (startUSBHostController()), shared with
  * re-enumeration so a device that comes back different is filtered the same
@@ -169,9 +180,9 @@ BCM2837DWC2::reenumerateDevice(uint8_t address, bool extraResetDelay,
 				ret = kIOReturnNoDevice;
 				break;
 			}
-			IOLockLock(fTransferLock);
+			fTransferLock->lock();
 			bool ok = portReset();
-			IOLockUnlock(fTransferLock);
+			fTransferLock->unlock();
 			if (!ok) {
 				continue;
 			}

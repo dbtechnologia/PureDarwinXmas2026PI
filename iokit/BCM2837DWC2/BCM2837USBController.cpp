@@ -59,7 +59,7 @@ BCM2837USBController::init(OSDictionary *propTable)
     }
 
     fDWC2 = NULL;
-    fEndpointLock = IOLockAlloc();
+    fEndpointLock = DWC2FairLock::create();
     fLastGeneration = 0;
     fEndpoints = NULL;
     fStagingSize = kBCM2837USBStagingBytes;
@@ -70,7 +70,7 @@ BCM2837USBController::init(OSDictionary *propTable)
             fStaging = NULL;
         }
         if (fEndpointLock != NULL) {
-            IOLockFree(fEndpointLock);
+            fEndpointLock->destroy();
             fEndpointLock = NULL;
         }
         return false;
@@ -115,7 +115,7 @@ BCM2837USBController::free(void)
         fStagingSize = 0;
     }
     if (fEndpointLock != NULL) {
-        IOLockFree(fEndpointLock);
+        fEndpointLock->destroy();
         fEndpointLock = NULL;
     }
     fDWC2 = NULL;
@@ -179,22 +179,22 @@ BCM2837USBController::UIMOpenPipe(USBDeviceAddress address, UInt8 speed,
         return kIOReturnUnsupported;
     }
 
-    IOLockLock(fEndpointLock);
+    fEndpointLock->lock();
     EndpointEntry *existing = findEndpointLocked(address, number, direction);
     if (existing != NULL) {
         if (existing->geometry.transferType != endpoint->transferType ||
             existing->geometry.maxPacketSize != endpoint->maxPacketSize) {
-            IOLockUnlock(fEndpointLock);
+            fEndpointLock->unlock();
             return kIOReturnBadArgument;
         }
         existing->openCount++;
-        IOLockUnlock(fEndpointLock);
+        fEndpointLock->unlock();
         return kIOReturnSuccess;
     }
 
     EndpointEntry *entry = (EndpointEntry *)IOMalloc(sizeof(*entry));
     if (entry == NULL) {
-        IOLockUnlock(fEndpointLock);
+        fEndpointLock->unlock();
         return kIOReturnNoMemory;
     }
     bzero(entry, sizeof(*entry));
@@ -207,7 +207,7 @@ BCM2837USBController::UIMOpenPipe(USBDeviceAddress address, UInt8 speed,
     entry->hardware = hardwareEndpoint;
     entry->next = fEndpoints;
     fEndpoints = entry;
-    IOLockUnlock(fEndpointLock);
+    fEndpointLock->unlock();
 
     return kIOReturnSuccess;
 }
@@ -223,7 +223,7 @@ BCM2837USBController::UIMClosePipe(USBDeviceAddress address, Endpoint *endpoint)
     const UInt8 direction = endpoint->transferType == kUSBControl
         ? 0 : endpointDirection(endpoint);
 
-    IOLockLock(fEndpointLock);
+    fEndpointLock->lock();
     EndpointEntry **cursor = &fEndpoints;
     while (*cursor != NULL) {
         EndpointEntry *entry = *cursor;
@@ -237,12 +237,12 @@ BCM2837USBController::UIMClosePipe(USBDeviceAddress address, Endpoint *endpoint)
                 *cursor = entry->next;
                 IOFree(entry, sizeof(*entry));
             }
-            IOLockUnlock(fEndpointLock);
+            fEndpointLock->unlock();
             return kIOReturnSuccess;
         }
         cursor = &entry->next;
     }
-    IOLockUnlock(fEndpointLock);
+    fEndpointLock->unlock();
     return kIOReturnNoDevice;
 }
 
@@ -262,14 +262,14 @@ BCM2837USBController::UIMAbortPipe(USBDeviceAddress address, Endpoint *endpoint)
     const UInt8 number = (UInt8)(endpoint->number & 0x0f);
     const UInt8 direction = endpoint->transferType == kUSBControl
         ? 0 : endpointDirection(endpoint);
-    IOLockLock(fEndpointLock);
+    fEndpointLock->lock();
     EndpointEntry *entry = findEndpointLocked(address, number, direction);
     const bool exists = entry != NULL;
     if (exists) {
         entry->abortGeneration = ++fLastGeneration;
         unparkLocked(entry);
     }
-    IOLockUnlock(fEndpointLock);
+    fEndpointLock->unlock();
     return exists ? kIOReturnSuccess : kIOReturnNoDevice;
 }
 
@@ -285,10 +285,10 @@ BCM2837USBController::UIMClearPipeStall(USBDeviceAddress address,
     const UInt8 direction = endpoint->transferType == kUSBControl
         ? 0 : endpointDirection(endpoint);
 
-    IOLockLock(fEndpointLock);
+    fEndpointLock->lock();
     EndpointEntry *entry = findEndpointLocked(address, number, direction);
     if (entry == NULL) {
-        IOLockUnlock(fEndpointLock);
+        fEndpointLock->unlock();
         return kIOReturnNoDevice;
     }
 
@@ -296,7 +296,7 @@ BCM2837USBController::UIMClearPipeStall(USBDeviceAddress address,
     DWC2Endpoint controlEndpoint;
     if (device == NULL ||
         !fDWC2->makeEndpoint(device, 0, &controlEndpoint)) {
-        IOLockUnlock(fEndpointLock);
+        fEndpointLock->unlock();
         return kIOReturnNoDevice;
     }
 
@@ -313,7 +313,7 @@ BCM2837USBController::UIMClearPipeStall(USBDeviceAddress address,
     if (ret == kIOReturnSuccess) {
         entry->hardware.toggle = kHCPID_DATA0;
     }
-    IOLockUnlock(fEndpointLock);
+    fEndpointLock->unlock();
     return ret;
 }
 
@@ -488,7 +488,7 @@ BCM2837USBController::readParkedLocked(EndpointEntry **entryRef,
                 return true;            // still parked, for the next read
             }
             entry->reading = true;
-            IOLockUnlock(fEndpointLock);
+            fEndpointLock->unlock();
             if (looks < kSpins) {
                 looks++;
                 IODelay(kSpinUS);
@@ -496,7 +496,7 @@ BCM2837USBController::readParkedLocked(EndpointEntry **entryRef,
                 waited++;
                 IOSleep(1);
             }
-            IOLockLock(fEndpointLock);
+            fEndpointLock->lock();
             entry = *entryRef = findEndpointLocked(address, number, kUSBIn);
             if (entry == NULL) {
                 *result = isInactive() ? kIOReturnNotAttached : kIOReturnNoDevice;
@@ -563,20 +563,20 @@ BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
 
     const UInt8 number = (UInt8)(endpoint->number & 0x0f);
     const UInt8 direction = endpointDirection(endpoint);
-    IOLockLock(fEndpointLock);
+    fEndpointLock->lock();
     EndpointEntry *entry = findEndpointLocked(address, number, direction);
     if (entry == NULL) {
-        IOLockUnlock(fEndpointLock);
+        fEndpointLock->unlock();
         return kIOReturnNoDevice;
     }
 
     if (entry->hardware.epIsIn == isWrite) {
-        IOLockUnlock(fEndpointLock);
+        fEndpointLock->unlock();
         return kIOReturnBadArgument;
     }
 
     if (totalLength > 0xffffffffULL) {
-        IOLockUnlock(fEndpointLock);
+        fEndpointLock->unlock();
         return kIOReturnBadArgument;
     }
 
@@ -593,6 +593,11 @@ BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
         const UInt32 chunk = totalLength > fStagingSize
             ? fStagingSize : (UInt32)totalLength;
         for (;;) {
+            if (fDWC2->deviceLeaving(address)) {
+                // Unplugged, its driver not stopped yet: nothing answers any more.
+                ret = kIOReturnNoDevice;
+                break;
+            }
             UInt32 moved = 0;
             ret = fDWC2->transfer(&entry->hardware, fStaging, chunk, &moved,
                                   kBCM2837USBInterruptAttemptMS);
@@ -603,15 +608,15 @@ BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
             if (moved != 0 || ret != kIOReturnTimeout) {
                 break;
             }
-            IOLockUnlock(fEndpointLock);
+            fEndpointLock->unlock();
             IOSleep(kBCM2837USBInterruptPollMS);
             if (isInactive()) {
                 return kIOReturnNotAttached;
             }
-            IOLockLock(fEndpointLock);
+            fEndpointLock->lock();
             entry = findEndpointLocked(address, number, direction);
             if (entry == NULL) {
-                IOLockUnlock(fEndpointLock);
+                fEndpointLock->unlock();
                 return kIOReturnNoDevice;
             }
             if (entry->abortGeneration != generation) {
@@ -622,7 +627,7 @@ BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
         if (actualLength != NULL) {
             *actualLength = completed;
         }
-        IOLockUnlock(fEndpointLock);
+        fEndpointLock->unlock();
         return ret;
     }
 
@@ -684,7 +689,7 @@ BCM2837USBController::transferSync(IOMemoryDescriptor *buffer,
     if (actualLength != NULL) {
         *actualLength = completed;
     }
-    IOLockUnlock(fEndpointLock);
+    fEndpointLock->unlock();
     return ret;
 }
 
@@ -772,14 +777,14 @@ BCM2837USBController::PurgeAllEndpoints(void)
         return;
     }
 
-    IOLockLock(fEndpointLock);
+    fEndpointLock->lock();
     while (fEndpoints != NULL) {
         EndpointEntry *entry = fEndpoints;
         fEndpoints = entry->next;
         unparkLocked(entry);
         IOFree(entry, sizeof(*entry));
     }
-    IOLockUnlock(fEndpointLock);
+    fEndpointLock->unlock();
 }
 
 void
@@ -846,7 +851,7 @@ BCM2837USBController::AddressReleased(UInt8 address)
     }
 
     // Pipes a driver left open would otherwise meet the next device.
-    IOLockLock(fEndpointLock);
+    fEndpointLock->lock();
     EndpointEntry **cursor = &fEndpoints;
     while (*cursor != NULL) {
         EndpointEntry *entry = *cursor;
@@ -858,7 +863,7 @@ BCM2837USBController::AddressReleased(UInt8 address)
             cursor = &entry->next;
         }
     }
-    IOLockUnlock(fEndpointLock);
+    fEndpointLock->unlock();
     return true;
 }
 
