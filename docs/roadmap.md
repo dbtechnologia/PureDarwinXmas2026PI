@@ -1,8 +1,16 @@
 <!-- cabecalho -->
 <p align="center">
-  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
 </p>
-<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
 <!-- /cabecalho -->
 
 # Plano de trabalho — Raspberry Pi BCM2837
@@ -22,4 +30,4 @@ Ordem de execução:
 
 Cada etapa deve fechar as correlações entre fonte, header, configuração, build manifest, símbolos, FDT, provider IOKit e consumidor antes de avançar. Não repetir builds integrais para falhas estáticas já conhecidas.
 
-A sequência com dependências, gates de aceitação e ordem de validação está em [auditoria](implementation-audit.md).
+A sequência com dependências, gates de aceitação e ordem de validação está em [<kbd>auditoria</kbd>](implementation-audit.md).

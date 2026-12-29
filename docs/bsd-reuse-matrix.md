@@ -1,8 +1,16 @@
 <!-- cabecalho -->
 <p align="center">
-  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
 </p>
-<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
 <!-- /cabecalho -->
 
 # Reuso BSD/FreeBSD no PureDarwin 2026 Raspberry Pi
@@ -12,14 +20,14 @@
 Não reimplementar serviços que já existem no XNU/PureDarwin. XNU já combina Mach, BSD e IOKit. O BSD fornece VFS/filesystems, sockets, TCP/IP, routing, ifnet e APIs POSIX; IOKit continua sendo o contrato de publicação e gerenciamento dos dispositivos. Para drivers FreeBSD que PureDarwin suporta, usar **fbsdkpi** em vez de portar cada driver para C++/IOKit. Para controladores SoC sem wrapper fbsdkpi compatível, preservar um provider IOKit pequeno e portar/reutilizar o engine BSD abaixo da fronteira apropriada.
 
 Referências primárias consultadas:
-- PureDarwin Source Tree: https://puredarwin.org/handbook/source-tree.html
-- PureDarwin fbsdkpi: https://puredarwin.org/handbook/drivers/fbsdkpi.html
-- PureDarwin Networking: https://puredarwin.org/handbook/drivers/network.html
-- PureDarwin Storage and Filesystems: https://puredarwin.org/handbook/drivers/storage.html
-- PureDarwin USB/Input/Bluetooth/Audio: https://puredarwin.org/handbook/drivers/usb.html
-- PureDarwin ARM64 BCM2837 target: https://puredarwin.org/handbook/targets/arm64-bcm2837.html
-- FreeBSD ARM64 GENERIC: https://cgit.freebsd.org/src/tree/sys/arm64/conf/GENERIC?id=7d888a5b2be1c303d978a9ecbe51ab7b42449feb
-- FreeBSD Broadcom commit adding dwcotg and smsc for RPi3: https://cgit.freebsd.org/src/commit/?id=589951c76a3ff5d3b1105af03d66e676c83dbffc
+- [<kbd>PureDarwin Source Tree</kbd>](https://puredarwin.org/handbook/source-tree.html)
+- [<kbd>PureDarwin fbsdkpi</kbd>](https://puredarwin.org/handbook/drivers/fbsdkpi.html)
+- [<kbd>PureDarwin Networking</kbd>](https://puredarwin.org/handbook/drivers/network.html)
+- [<kbd>PureDarwin Storage</kbd>](https://puredarwin.org/handbook/drivers/storage.html)
+- [<kbd>PureDarwin USB e áudio</kbd>](https://puredarwin.org/handbook/drivers/usb.html)
+- [<kbd>PureDarwin ARM64 BCM2837 target</kbd>](https://puredarwin.org/handbook/targets/arm64-bcm2837.html)
+- [<kbd>FreeBSD ARM64 GENERIC</kbd>](https://cgit.freebsd.org/src/tree/sys/arm64/conf/GENERIC?id=7d888a5b2be1c303d978a9ecbe51ab7b42449feb)
+- [<kbd>FreeBSD: dwcotg e smsc no RPi3</kbd>](https://cgit.freebsd.org/src/commit/?id=589951c76a3ff5d3b1105af03d66e676c83dbffc)
 
 ## Matriz de solução: reutilizar, adaptar ou manter IOKit nativo
 

@@ -1,8 +1,16 @@
 <!-- cabecalho -->
 <p align="center">
-  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
 </p>
-<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <b>Testes</b> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <kbd><b>Testes</b></kbd>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
 <!-- /cabecalho -->
 
 # Boot em QEMU: evidência, defeitos corrigidos e limites
@@ -143,5 +151,5 @@ Para os outros modos, use `bcm2710-rpi-3-b-plus.dtb` com `--test desktop --scree
 - `IONetworkController.h` e `IOVirtIONet/CMakeLists.txt` (contrato `__PRIVATE_SPI__`), `neuswc`, `argon-session` e o pacote do Tegra X1 (`tx1DesktopArm64Bundle`), que também compõe pela CPU.
 - FreeBSD `if_muge.c` e Linux `lan78xx.c`: sequência de inicialização, formato dos pacotes e ZLP do LAN7800.
 - QEMU 8.2.2 `hw/usb/hcd-dwc2.c`.
-- FreeBSD r362489, [reboot do Raspberry Pi pelo watchdog](https://lists.freebsd.org/pipermail/svn-src-all/2020-June/199181.html), e NetBSD [`bcm2835_pmwdog.c`](https://nxr.netbsd.org/xref/src/sys/arch/arm/broadcom/bcm2835_pmwdog.c): registradores PM_RSTC, PM_RSTS e PM_WDOG.
+- FreeBSD r362489, [<kbd>reboot do Raspberry Pi pelo watchdog</kbd>](https://lists.freebsd.org/pipermail/svn-src-all/2020-June/199181.html), e NetBSD [<kbd>`bcm2835_pmwdog.c`</kbd>](https://nxr.netbsd.org/xref/src/sys/arch/arm/broadcom/bcm2835_pmwdog.c): registradores PM_RSTC, PM_RSTS e PM_WDOG.
 - DTBs oficiais do Raspberry Pi no commit de firmware `9e4cd259`.

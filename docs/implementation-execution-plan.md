@@ -1,8 +1,16 @@
 <!-- cabecalho -->
 <p align="center">
-  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
 </p>
-<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
 <!-- /cabecalho -->
 
 # Plano mestre de execução, validação e release — PureDarwin 2026 Raspberry Pi
@@ -18,7 +26,7 @@
 - CI verde não significa boot físico; QEMU genérico não valida periféricos BCM2837 reais; release experimental não é release estável.
 - Não fazer merge da PR #1 nem publicar release estável sem autorização e gates completos.
 
-## 1. Ordem lógica de implementação\n\n**Política transversal de reuso:** seguir [matriz BSD/FreeBSD/fbsdkpi](bsd-reuse-matrix.md). BSD TCP/IP/VFS/POSIX, IOStorageFamily/ext4, IOUSB class drivers, IO80211Family e serviços Darwin existentes são consumidores/infraestrutura já disponíveis. O esforço é selecionar, adaptar os buses BCM2837 e validar a integração; não reimplementar essas camadas.
+## 1. Ordem lógica de implementação\n\n**Política transversal de reuso:** seguir [<kbd>matriz BSD/FreeBSD/fbsdkpi</kbd>](bsd-reuse-matrix.md). BSD TCP/IP/VFS/POSIX, IOStorageFamily/ext4, IOUSB class drivers, IO80211Family e serviços Darwin existentes são consumidores/infraestrutura já disponíveis. O esforço é selecionar, adaptar os buses BCM2837 e validar a integração; não reimplementar essas camadas.
 
 ### Fase 1 — Baseline reproduzível e integridade
 1. Fixar SHA da branch, commits upstream, firmware, DTBs, U-Boot, xnu-loader, patches, toolchain e configuração.
@@ -125,7 +133,7 @@ Gate: boot até login/shell, serviços essenciais estáveis e bateria de smoke/r
 6. Testar NSApplication, NSWindow, NSView, fontes, texto, menus, eventos, clipboard, teclado/mouse e encerramento.
 7. Testar pressão de memória e sessão gráfica em 1 GiB.
 
-Estado em 28-12-2026: passos 1 a 4 feitos com o desktop Argon do PureDarwin. Em QEMU, login, Dock e Terminal desenham e recebem teclado e mouse; veja [framebuffer](framebuffer-mapping.md). Faltam os passos 5 e 6 completos e a placa.
+Estado em 28-12-2026: passos 1 a 4 feitos com o desktop Argon do PureDarwin. Em QEMU, login, Dock e Terminal desenham e recebem teclado e mouse; veja [<kbd>framebuffer</kbd>](framebuffer-mapping.md). Faltam os passos 5 e 6 completos e a placa.
 
 Gate: aplicação AppKit real abre, desenha, recebe entrada e fecha no framebuffer físico.
 
@@ -140,7 +148,7 @@ Gate: aplicação AppKit real abre, desenha, recebe entrada e fecha no framebuff
 
 ## 2. Estratégia de VM/QEMU — o que pode e não pode ser validado
 
-O QEMU upstream oferece a máquina raspi3b (Raspberry Pi 3 Model B, Cortex-A53, 1 GiB) e documenta modelos para interrupt controller, DMA, CPRMAN, System Timer, GPIO, AUX UART/PL011, framebuffer, USB host/DWC2, SD/MMC, thermal, mailbox e VideoCore property; PWM consta como ausente. Isso é uma base útil para testar partes do SoC, mas não é uma emulação exata do Pi 3B+ BCM2837B0/LAN7515 e não cobre o PWM real. O teste da imagem atual é tools/qemu_boot_test.py, que inicia nos três modelos o arquivo gerado por tools/build_puredarwin2026_rpi3_boot.sh. Os testes antigos do XNU 7195 (Bluetooth, HID, jetsam, threads) foram concluídos e retirados em 2026-12-29; continuam no histórico do Git. Resultados em QEMU não demonstram, por si, o funcionamento em uma placa física. Referências: https://www.qemu.org/docs/master/system/arm/raspi.html e https://www.qemu.org/docs/master/system/target-arm.html.
+O QEMU upstream oferece a máquina raspi3b (Raspberry Pi 3 Model B, Cortex-A53, 1 GiB) e documenta modelos para interrupt controller, DMA, CPRMAN, System Timer, GPIO, AUX UART/PL011, framebuffer, USB host/DWC2, SD/MMC, thermal, mailbox e VideoCore property; PWM consta como ausente. Isso é uma base útil para testar partes do SoC, mas não é uma emulação exata do Pi 3B+ BCM2837B0/LAN7515 e não cobre o PWM real. O teste da imagem atual é tools/qemu_boot_test.py, que inicia nos três modelos o arquivo gerado por tools/build_puredarwin2026_rpi3_boot.sh. Os testes antigos do XNU 7195 (Bluetooth, HID, jetsam, threads) foram concluídos e retirados em 2026-12-29; continuam no histórico do Git. Resultados em QEMU não demonstram, por si, o funcionamento em uma placa física. Referências: [<kbd>QEMU raspi</kbd>](https://www.qemu.org/docs/master/system/arm/raspi.html) e [<kbd>QEMU Arm</kbd>](https://www.qemu.org/docs/master/system/target-arm.html).
 
 Antes de ligar testes QEMU ao CI, verificar e documentar:
 - versão e máquina QEMU exatas; raspi3b vs virt;
@@ -177,11 +185,11 @@ Cada componente deve ter os seguintes campos no relatório:
 
 ## 4. Acompanhamento de integração QEMU
 
-`tools/qemu_boot_test.py` inicializa o artefato exato da CI em QEMU `raspi3b`, com critérios de kernel, raiz, launchd, shell, quatro CPUs, gravação e reboot; resultados e limites em [evidência de boot em QEMU](qemu-boot-evidence.md). O trabalho foi rastreado em [issue #3](https://github.com/dbtechnologia/xnu-iokit-pi3/issues/3). A issue só pode ser fechada depois de executar o artefato exato, com versão/máquina pinadas, logs e critérios de boot/root/userland aprovados.
+`tools/qemu_boot_test.py` inicializa o artefato exato da CI em QEMU `raspi3b`, com critérios de kernel, raiz, launchd, shell, quatro CPUs, gravação e reboot; resultados e limites em [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md). O trabalho foi rastreado em [<kbd>issue #3</kbd>](https://github.com/dbtechnologia/xnu-iokit-pi3/issues/3). A issue só pode ser fechada depois de executar o artefato exato, com versão/máquina pinadas, logs e critérios de boot/root/userland aprovados.
 
 ## 5. Estado inicial da rodada anterior
 
-Superado em 28-12-2026 pela [evidência de boot em QEMU](qemu-boot-evidence.md): os gates das fases 2, 3 e 4 passam em QEMU, a fase 5 com hub, teclado, mouse e LAN7800 emulado, e a fase 11 em parte. No Pi 3B+ físico passam boot, raiz, quatro CPUs e teclado.
+Superado em 28-12-2026 pela [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md): os gates das fases 2, 3 e 4 passam em QEMU, a fase 5 com hub, teclado, mouse e LAN7800 emulado, e a fase 11 em parte. No Pi 3B+ físico passam boot, raiz, quatro CPUs e teclado.
 
 - O build #784 aprovou geração da imagem bootstrap; não é validação VM nem física.
 - A captura física do Pi 3B+ termina após MCFG: not found in ACPI; isso não identifica a causa e não prova o handoff concluído.

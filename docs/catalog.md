@@ -1,16 +1,24 @@
 <!-- cabecalho -->
 <p align="center">
-  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
 </p>
-<p align="center"><a href="../README.md">Início</a> · <b>Catálogo</b> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <kbd><b>Catálogo</b></kbd>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
 <!-- /cabecalho -->
 
 # Catálogo do sistema
 
-Ponto de entrada das anotações. Cada parte tem uma etiqueta, usada também na [auditoria](implementation-audit.md), no [issue #5](https://github.com/dbtechnologia/xnu-iokit-pi3/issues/5) e nos commits. Antes de criar um driver, serviço ou patch, procure a etiqueta aqui: cada função tem um só dono.
+Ponto de entrada das anotações. Cada parte tem uma etiqueta, usada também na [<kbd>auditoria</kbd>](implementation-audit.md), no [<kbd>issue #5</kbd>](https://github.com/dbtechnologia/xnu-iokit-pi3/issues/5) e nos commits. Antes de criar um driver, serviço ou patch, procure a etiqueta aqui: cada função tem um só dono.
 
-- **Problema e solução com fonte:** [auditoria](implementation-audit.md).
-- **Defeitos já resolvidos, numerados:** [evidência de boot em QEMU](qemu-boot-evidence.md).
+- **Problema e solução com fonte:** [<kbd>auditoria</kbd>](implementation-audit.md).
+- **Defeitos já resolvidos, numerados:** [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md).
 - **O que falta, por modelo:** issue #5.
 - **O que muda em cada build:** histórico no fim desta página.
 
@@ -33,8 +41,8 @@ Ponto de entrada das anotações. Cada parte tem uma etiqueta, usada também na 
 | `DESKTOP` | Compositor, AppKit, Dock, login | PureDarwin, escolhido em `patches/puredarwin-bcm2837-nix-image.patch` | IOGOPFramebuffer | usuário | todos |
 | `CACHE` | Cache compartilhado das bibliotecas | `nix/image/shared-cache.sh`, no patch da imagem | dyld | `DESKTOP`, todos os programas | todos |
 | `LOG` | Relatório automático na partição FAT | `nix/image/pi-report.sh`, no patch da imagem | `SD`, msdosfs, `pd-dmesg-save` | quem testa | todos |
-| `CANIVETE` | Tradutor de aplicativos x86_64. Adotado em 28-12-2026 como pacote próprio, para depois desta imagem | PDPolyglot do PureDarwin; [avaliação](canivete.md) | `KERNEL` | aplicativos só x86_64 | todos |
-| `DOC` | Cabeçalho comum destas páginas, com Hexley e as telas da imagem | `tools/docs_header.py`, `assets/docs` | `TESTE` (capturas) | quem lê | |
+| `CANIVETE` | Tradutor de aplicativos x86_64. Adotado em 28-12-2026 como pacote próprio, para depois desta imagem | PDPolyglot do PureDarwin; [<kbd>avaliação</kbd>](canivete.md) | `KERNEL` | aplicativos só x86_64 | todos |
+| `DOC` | Cabeçalho comum destas páginas, com Hexley e as telas da imagem | `tools/docs_header.py`, `_layouts/default.html`, `assets/docs` | `TESTE` (capturas) | quem lê | |
 | `TESTE` | Partida no emulador e regras do build | `tools/qemu_boot_test.py`, `tools/build_puredarwin2026_rpi3_boot.sh`, CI | | | todos |
 
 `iokit/BCM2837V3D`, `compat/netbt` e `tools/userland_staging` são do XNU 7195 e não entram na imagem. Ficam como registro; não são um segundo caminho. Os testes daquele sistema que já tinham terminado saíram do repositório em 29-12-2026 e continuam no histórico do Git.
@@ -59,8 +67,8 @@ Regra: cada recurso entra com o seu teste automático, e o teste seguinte já fi
 | `DESKTOP` | Emulador: login, senha, área de trabalho, Terminal; o compositor é derrubado de propósito e precisa voltar | Abrir cada aplicativo do Dock |
 | `CACHE` | Emulador: tempo até o login e até a área de trabalho, impresso em cada execução | Conferir pelo sistema que o cache foi mapeado e falhar quando o login demorar mais que na versão anterior |
 | `LOG` | Emulador: relatório lido do cartão. CI: `pi_report_test.sh` | |
-| `CANIVETE` | Nenhum na CI. Protótipo conferido à mão | `uname`, `ls` e `sha256` x86_64; depois um teste para cada parte de [canivete.md](canivete.md) |
-| `DOC` | CI: `docs_header.py --check` | |
+| `CANIVETE` | Nenhum na CI. Protótipo conferido à mão | `uname`, `ls` e `sha256` x86_64; depois um teste para cada parte de [<kbd>canivete.md</kbd>](canivete.md) |
+| `DOC` | CI: `docs_header.py --check` (menu, imagens e links como botões). Conferido por script local em 11 tamanhos de tela, de 256x144 a 3840x2160, sem nada cortado | Fazer essa conferência de tamanhos na CI |
 
 ## O que inicia primeiro
 

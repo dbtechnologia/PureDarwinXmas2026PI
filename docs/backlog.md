@@ -1,8 +1,16 @@
 <!-- cabecalho -->
 <p align="center">
-  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
 </p>
-<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <b>Pendências</b></p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <kbd><b>Pendências</b></kbd>
+</p>
 <!-- /cabecalho -->
 
 # Pendências integrais — PureDarwin 2026 / BCM2837
@@ -11,7 +19,7 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 
 ## Situação em 28-12-2026
 
-A imagem inicializa até o shell root em QEMU `raspi3b` (veja [evidência de boot em QEMU](qemu-boot-evidence.md)). Itens marcados `[x]` têm teste automático em QEMU; **nenhum item tem teste físico**, e a regra de conclusão do plano continua exigindo-o. A prioridade passa a ser o boot no Pi 3B+ real e, em seguida, a Ethernet.
+A imagem inicializa até o shell root em QEMU `raspi3b` (veja [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md)). Itens marcados `[x]` têm teste automático em QEMU; **nenhum item tem teste físico**, e a regra de conclusão do plano continua exigindo-o. A prioridade passa a ser o boot no Pi 3B+ real e, em seguida, a Ethernet.
 
 ## A. Boot, firmware e identidade
 - [ ] Tratar Pi 2 Model B v1.1 (BCM2836/Cortex-A7/ARMv7) como alvo separado: kernel, loader, toolchain, Nix e userland de 32 bits.
@@ -96,10 +104,10 @@ A imagem inicializa até o shell root em QEMU `raspi3b` (veja [evidência de boo
 - [ ] Publicar matriz de compatibilidade com logs e evidências.
 - [ ] Não fazer merge em master sem autorização. A PR #1 foi mesclada com autorização em 28-12-2026.
 
-## Estratégia obrigatória de reuso BSD/FreeBSD\n- A matriz técnica completa está em [bsd-reuse-matrix.md](bsd-reuse-matrix.md).\n- Não reimplementar BSD TCP/IP, VFS, sockets, routing, POSIX, ext4, IOStorageFamily, IOUSBFamily ou class drivers já presentes no PureDarwin.\n- Usar fbsdkpi para drivers FreeBSD/Linux nos buses que seus wrappers suportam; DWC2 host, SDHCI/SDIO e MMIO BCM2837 ainda exigem provider/plataforma IOKit.\n- Priorizar FreeBSD `dwcotg` e `smsc` (há configuração arm64 Broadcom específica para RPi3) antes de duplicar o host/ethernet local.\n\n## Evidência atual
+## Estratégia obrigatória de reuso BSD/FreeBSD\n- A matriz técnica completa está em [<kbd>bsd-reuse-matrix.md</kbd>](bsd-reuse-matrix.md).\n- Não reimplementar BSD TCP/IP, VFS, sockets, routing, POSIX, ext4, IOStorageFamily, IOUSBFamily ou class drivers já presentes no PureDarwin.\n- Usar fbsdkpi para drivers FreeBSD/Linux nos buses que seus wrappers suportam; DWC2 host, SDHCI/SDIO e MMIO BCM2837 ainda exigem provider/plataforma IOKit.\n- Priorizar FreeBSD `dwcotg` e `smsc` (há configuração arm64 Broadcom específica para RPi3) antes de duplicar o host/ethernet local.\n\n## Evidência atual
 - GitHub Actions #784 aprovou a geração da imagem bootstrap e os contratos estáticos; não prova boot físico, root mount, matching IOKit nem funcionamento de periféricos.
 - A fotografia física do Pi 3B+ mostra o kernel/FDT avançando até `MCFG: not found in ACPI`; a causa da interrupção não foi identificada. A ausência de MCFG não é, isoladamente, erro nesta plataforma FDT.
 - A captura mais recente mostra DRAM extent 0x38000000 (896 MiB); ainda é necessário reconciliar com o 1 GiB do DTB e o mapa EFI/reservas.
 - A CI inicializa o artefato em QEMU `raspi3b` com `tools/qemu_boot_test.py`. Os outros scripts QEMU do repositório ainda usam imagens próprias e não foram ligados a esse build.
-- Plano de execução por fases, loop VM→correção→regressão→VM e critérios de release: [plano mestre](implementation-execution-plan.md).
-- Consulte [auditoria](implementation-audit.md).
+- Plano de execução por fases, loop VM→correção→regressão→VM e critérios de release: [<kbd>plano mestre</kbd>](implementation-execution-plan.md).
+- Consulte [<kbd>auditoria</kbd>](implementation-audit.md).

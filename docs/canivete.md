@@ -1,13 +1,21 @@
 <!-- cabecalho -->
 <p align="center">
-  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
 </p>
-<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <a href="implementation-audit.md">Auditoria</a> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
 <!-- /cabecalho -->
 
 # Canivete: aplicativos x86_64 no Raspberry Pi
 
-Avaliação do pedido de 28/12/2026: traduzir sozinho os aplicativos x86_64, já na instalação, nos três modelos. Etiqueta no [catálogo](catalog.md): `CANIVETE`. **Situação: adotado. Entra depois, em pacote próprio, e não segura a imagem do sistema.**
+Avaliação do pedido de 28/12/2026: traduzir sozinho os aplicativos x86_64, já na instalação, nos três modelos. Etiqueta no [<kbd>catálogo</kbd>](catalog.md): `CANIVETE`. **Situação: adotado. Entra depois, em pacote próprio, e não segura a imagem do sistema.**
 
 ## Conclusão
 
@@ -72,6 +80,6 @@ Nome escolhido: **Canivete**. O logotipo será um canivete com várias ferrament
 ## Referências
 
 - PureDarwin, `src/Userspace/Compat/pdpolyglot`, `nix/pkgs/apps/pdpolyglot.nix` e `bsd/kern/kern_exec.c` (`pdpolyglot_redirect`), no commit fixado pelo script de build.
-- [FEX-Emu](https://github.com/FEX-Emu/FEX), licença MIT.
-- Apple, [processo de tradução do Rosetta 2](https://support.apple.com/guide/security/secebb113be1/web) e [fim do suporte ao Rosetta](https://developer.apple.com/news/?id=w5ngl9k2).
-- [Box64](https://github.com/ptitSeb/box64): descartado, porque só executa programas de Linux.
+- [<kbd>FEX-Emu</kbd>](https://github.com/FEX-Emu/FEX), licença MIT.
+- Apple, [<kbd>processo de tradução do Rosetta 2</kbd>](https://support.apple.com/guide/security/secebb113be1/web) e [<kbd>fim do suporte ao Rosetta</kbd>](https://developer.apple.com/news/?id=w5ngl9k2).
+- [<kbd>Box64</kbd>](https://github.com/ptitSeb/box64): descartado, porque só executa programas de Linux.

@@ -1,15 +1,23 @@
 <!-- cabecalho -->
 <p align="center">
-  <a href="../README.md"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
 </p>
-<p align="center"><a href="../README.md">Início</a> · <a href="catalog.md">Catálogo</a> · <b>Auditoria</b> · <a href="device-support.md">Placas</a> · <a href="qemu-boot-evidence.md">Testes</a> · <a href="../architecture.md">Arquitetura</a> · <a href="backlog.md">Pendências</a></p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <kbd><b>Auditoria</b></kbd>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
 <!-- /cabecalho -->
 
 # Auditoria: Raspberry Pi 2B v1.2, 3B e 3B+
 
 Data: 28-12-2026. Base: PureDarwin `bc192982` (XNU 12377.121.6, Darwin 25.5), U-Boot v2026.10, firmware `9e4cd259`.
 
-As etiquetas e os donos de cada parte estão no [catálogo](catalog.md). Cada linha traz o problema, a solução e a referência. O estado usa quatro níveis, que não se substituem:
+As etiquetas e os donos de cada parte estão no [<kbd>catálogo</kbd>](catalog.md). Cada linha traz o problema, a solução e a referência. O estado usa quatro níveis, que não se substituem:
 
 - **Placa**: visto no Pi 3B+ físico.
 - **Emulador**: passou em `tools/qemu_boot_test.py`.
@@ -22,9 +30,9 @@ Só o Pi 3B+ foi testado fisicamente. O Pi 2B v1.2 e o Pi 3B têm apenas evidên
 
 | Problema | Solução | Referência | Estado |
 |---|---|---|---|
-| O firmware mostra um quadrado de arco-íris | `disable_splash=1` | [config.txt, boot options](https://github.com/raspberrypi/documentation/tree/master/documentation/asciidoc/computers/config_txt) | Compila: só a placa executa o `start.elf` |
+| O firmware mostra um quadrado de arco-íris | `disable_splash=1` | [<kbd>config.txt, boot options</kbd>](https://github.com/raspberrypi/documentation/tree/master/documentation/asciidoc/computers/config_txt) | Compila: só a placa executa o `start.elf` |
 | O U-Boot mostra o próprio logotipo | Sete listras em tela cheia, depois o Hexley (`patches/u-boot-boot-screen.patch`) | U-Boot `drivers/video/video-uclass.c` | Emulador |
-| Vermelho e azul trocados | O framebuffer do VideoCore é pedido em BGR | [interface de propriedades do mailbox](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface) | Emulador |
+| Vermelho e azul trocados | O framebuffer do VideoCore é pedido em BGR | [<kbd>interface de propriedades do mailbox</kbd>](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface) | Emulador |
 | Faltava saber o que está rodando | Cabeçalho fixo com dados de `uname -a` e do boot. U-Boot e XNU usam o mesmo desenho; o log rola abaixo dele | XNU `osfmk/console/video_console.c`, U-Boot `vidconsole-uclass.c` | Emulador |
 | Texto colado nas bordas | Margem de 32 pixels nos dois consoles; `ws_col` e `ws_row` do terminal acompanham | XNU `bsd/dev/arm/km.c` | Emulador |
 
@@ -34,7 +42,7 @@ O cabeçalho exige 1024x600 e 32 bits por pixel. Abaixo disso o Hexley fica cent
 
 Não há imagem por placa nem escolha manual. A cadeia é esta:
 
-1. O `start.elf` lê o código de revisão e carrega o DTB da placa ([códigos de revisão](https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/revision-codes.adoc)).
+1. O `start.elf` lê o código de revisão e carrega o DTB da placa ([<kbd>códigos de revisão</kbd>](https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/revision-codes.adoc)).
 2. O U-Boot repassa esse DTB ao loader por `${fdt_addr}`, sem usar o seu próprio.
 3. O `xnu-loader` importa os nós ligados (`status` ausente ou `okay`) para a árvore do XNU.
 4. O IOKit escolhe os drivers por `compatible` (barramento do SoC) e por VID/PID (USB).
@@ -51,7 +59,7 @@ O Pi 2B v1.0 e v1.1 usam BCM2836, de 32 bits, e não podem executar este kernel.
 
 | Problema | Solução | Referência | Estado |
 |---|---|---|---|
-| **Login aparece e nada responde.** O chip de rede respondia NAK a cada leitura vazia (`BIR` ligado), e o driver desabilitava o canal à força a cada 4 ms. Esse desligamento repetido pode travar o DWC2 inteiro, com teclado e mouse juntos | A leitura de rede fica estacionada em um canal, sem ser cancelada, e o chip devolve um pacote vazio (`BIR` desligado) | [U-Boot `af15946aa081`](https://src.whiteboxsystems.nl/Whitebox/u-boot/commit/af15946aa081dbcd0bec7d507a2b2db4e6b6cda5) descreve o travamento; Linux `dwc2/hcd.c` deixa o bulk IN no canal | Emulador. **Causa provável, não confirmada na placa** |
+| **Login aparece e nada responde.** O chip de rede respondia NAK a cada leitura vazia (`BIR` ligado), e o driver desabilitava o canal à força a cada 4 ms. Esse desligamento repetido pode travar o DWC2 inteiro, com teclado e mouse juntos | A leitura de rede fica estacionada em um canal, sem ser cancelada, e o chip devolve um pacote vazio (`BIR` desligado) | [<kbd>U-Boot `af15946aa081`</kbd>](https://src.whiteboxsystems.nl/Whitebox/u-boot/commit/af15946aa081dbcd0bec7d507a2b2db4e6b6cda5) descreve o travamento; Linux `dwc2/hcd.c` deixa o bulk IN no canal | Emulador. **Causa provável, não confirmada na placa** |
 | Rajada configurada para o tamanho errado de pacote | `BURST_CAP` calculado pela velocidade do dispositivo | FreeBSD `if_muge.c`, Linux `lan78xx.c` e `smsc95xx.c` | Emulador |
 | O LAN9514 usava um caminho próprio, construído por dentro do DWC2 | Virou driver IOKit comum, igual ao LAN7800 | `IOUSBDevice` do PureDarwin | Emulador |
 | Duas pontes para o IOUSBFamily no repositório | `BCM2837USBHostController` e `SMSC9514USBTransport`, sem uso, removidos | Contrato síncrono de `IOUSBController` no upstream | Compila |
@@ -69,7 +77,7 @@ Aparelhos ligados ou retirados depois da partida: seção 9.5.
 | Cabeçalho precisava de dados dos drivers | `vc_boot_header_set()`, exportada só para kexts privados. Cartão, USB e rede informam a própria linha | `Private.arm64.exports` | Emulador |
 | Tela de panic desenhada por cima do cabeçalho | O panic assume a tela inteira, com margens | `vc_panic_takeover()` | Compila |
 
-Os defeitos 1 a 20, de boot, SMP, cartão e reinício, estão em [evidência de boot em QEMU](qemu-boot-evidence.md).
+Os defeitos 1 a 20, de boot, SMP, cartão e reinício, estão em [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md).
 
 ## 5. Tela preta antes do login
 
@@ -113,7 +121,7 @@ Tudo nesta seção veio do emulador (`raspi3b` do QEMU) com o DTB de cada placa.
 | Teclado e mouse retirados e recolocados com o desktop aberto | passa | passa | não rodado |
 | Wi-Fi, Bluetooth e som HDMI | só a carga do driver, sem hardware | só a carga do driver, sem hardware | rádio não existe; HDMI só a carga |
 
-A CI repete todos os testes da tabela na imagem publicada. O comparativo entre versões está no [histórico de builds](catalog.md#histórico-de-builds).
+A CI repete todos os testes da tabela na imagem publicada. O comparativo entre versões está no [<kbd>histórico de builds</kbd>](catalog.md#histórico-de-builds).
 
 Som: o driver da saída P2 iniciou com registradores simulados e o `coreaudiod` ficou ativo. Nenhum som foi ouvido.
 
@@ -185,7 +193,7 @@ Vale para as portas dos hubs internos do LAN9514 (Pi 2B e 3B) e do LAN7515 (3B+)
 
 | Faltava | Solução | Referência |
 |---|---|---|
-| Todo diagnóstico dependia de foto da tela e de comandos digitados | `pi-report` avalia cada parte da placa e grava o resultado e os logs na partição FAT, sem comando nenhum. Formato em [catálogo](catalog.md) | `msdosfs` e `launchd` do PureDarwin |
+| Todo diagnóstico dependia de foto da tela e de comandos digitados | `pi-report` avalia cada parte da placa e grava o resultado e os logs na partição FAT, sem comando nenhum. Formato em [<kbd>catálogo</kbd>](catalog.md) | `msdosfs` e `launchd` do PureDarwin |
 | O log de uma partida que travou era sobrescrito em 2 s pela partida seguinte | O serviço que salva o log guarda antes a cópia anterior | `pd-dmesg-save` do PureDarwin |
 | O relatório dizia que um programa caiu, mas não o motivo: `pdcrashes` precisa do Python, que a imagem não tem | `SISTEMA.TXT` traz inteiros os cinco registros `.ips` mais novos. Quando falha, o teste os mostra no log da CI | `crashreporterd` do PureDarwin |
 

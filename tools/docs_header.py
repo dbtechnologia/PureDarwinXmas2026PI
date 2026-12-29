@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""The look every Markdown page shares: a banner with Hexley and a line of links.
+"""The look every Markdown page shares: a banner with Hexley, a menu, and links that look like buttons.
+
+github.com drops CSS, so there a button is <kbd> inside the link, the screenshots are images in a line that breaks
+by itself, and a narrow screen gets its own banner. The site (_layouts/default.html, assets/docs/site.css) has the
+full responsive layout and leaves this header out.
 
   docs_header.py            rewrite the header of every page
   docs_header.py --check    fail if a page has another header (used in CI)
@@ -32,25 +36,34 @@ def pages():
 def header(page):
     def to(path):
         return os.path.relpath(path, os.path.dirname(page) or ".")
-    links = " · ".join(f"<b>{name}</b>" if path == page else f'<a href="{to(path)}">{name}</a>'
-                       for name, path in LINKS)
+    links = "\n  ".join(f"<kbd><b>{name}</b></kbd>" if path == page else f'<a href="{to(path)}"><kbd>{name}</kbd></a>'
+                        for name, path in LINKS)
     lines = [START, '<p align="center">',
-             f'  <a href="{to("README.md")}"><img src="{to("assets/docs/banner.png")}" width="100%" '
-             'alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></a>',
-             "</p>", f'<p align="center">{links}</p>']
+             f'  <a href="{to("README.md")}"><picture>'
+             f'<source media="(max-width: 600px)" srcset="{to("assets/docs/banner-small.png")}">'
+             f'<img src="{to("assets/docs/banner.png")}" width="100%" '
+             'alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>',
+             "</p>", f'<p align="center">\n  {links}\n</p>']
     if page == "README.md":
-        cells = "".join(
-            f'\n    <td width="33%" align="center"><a href="assets/docs/{name}.png">'
-            f'<img src="assets/docs/{name}.png" alt="{title}"></a><br><sub><b>{title}</b></sub></td>'
-            for name, title in SHOTS)
-        lines += ["<table>", f"  <tr>{cells}", "  </tr>", "</table>",
-                  '<p align="center"><sub>Telas da imagem atual no emulador, com o DTB do Pi 3B+.</sub></p>']
+        # 270 fits three side by side on a computer and one under the other on a phone
+        shots = "\n  ".join(f'<a href="assets/docs/{name}.png"><img src="assets/docs/{name}.png" width="270" '
+                            f'alt="{title}"></a>' for name, title in SHOTS)
+        lines += [f'<p align="center">\n  {shots}\n</p>',
+                  '<p align="center"><sub>Partida, login e área de trabalho da imagem atual no emulador, '
+                  'com o DTB do Pi 3B+.</sub></p>']
     return "\n".join(lines + [END]) + "\n\n"
+
+
+def buttons(text):
+    """Every Markdown link outside of code becomes a button."""
+    parts = re.split(r"(^```.*?^```[^\n]*$)", text, flags=re.S | re.M)
+    link = re.compile(r"(?<!!)\[(?!<kbd>|!\[)([^\[\]\n]+)\](\([^()\s]*(?:\([^()\s]*\)[^()\s]*)*\))")
+    return "".join(part if i % 2 else link.sub(r"[<kbd>\1</kbd>]\2", part) for i, part in enumerate(parts))
 
 
 def with_header(page, text):
     text = re.sub(re.escape(START) + ".*?" + re.escape(END) + "\n*", "", text, flags=re.S)
-    return header(page) + text
+    return header(page) + buttons(text)
 
 
 def images(folder):
@@ -67,25 +80,37 @@ def images(folder):
     for name, source in (("boot", "boot"), ("login", "login"), ("desktop", "terminal")):
         screen(source).resize((1280, 720), Image.LANCZOS).save(os.path.join(out, name + ".png"), optimize=True)
 
-    width, height = 1600, 340
-    banner = Image.new("RGB", (width, height), "#0b0b10")
-    draw = ImageDraw.Draw(banner)
-    # the desktop's picture fades in from the right, behind Hexley
-    art = screen("desktop").resize((1000, 562), Image.LANCZOS).crop((0, 0, 1000, height))
-    art = art.filter(ImageFilter.MedianFilter(17))  # takes the mouse pointer out
-    fade = Image.linear_gradient("L").rotate(90).resize((1000, height))
-    banner.paste(art, (600, 0), fade)
     hexley = Image.open(os.path.join(out, "hexley.png")).convert("RGBA")
-    banner.paste(hexley, (width - hexley.width - 90, 34), hexley)
+    # the desktop's picture fades in from the right, behind Hexley
+    art = screen("desktop").filter(ImageFilter.MedianFilter(17))  # takes the mouse pointer out
 
     def font(size, bold):
         return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
-    draw.text((80, 70), "PureDarwin 2026", "#ffffff", font(76, True))
-    draw.text((84, 170), "Raspberry Pi 2 v1.2  ·  3B  ·  3B+", STRIPES[1], font(34, True))
-    draw.text((84, 224), "Darwin 25.5.0  ·  XNU 12377.121.6  ·  IOKit  ·  AppKit", STRIPES[2], font(26, False))
-    for i, color in enumerate(STRIPES):
-        draw.rectangle((i * width // 7, height - 14, (i + 1) * width // 7 - 1, height), color)
-    banner.save(os.path.join(out, "banner.png"), optimize=True)
+
+    def banner(name, width, height, mascot, at, lines):
+        picture = Image.new("RGB", (width, height), "#0b0b10")
+        draw = ImageDraw.Draw(picture)
+        side = width * 5 // 8
+        fade = Image.linear_gradient("L").rotate(90).resize((side, height))
+        cover = art.resize((max(side, height * 16 // 9), max(side * 9 // 16, height)), Image.LANCZOS)
+        picture.paste(cover.crop((0, 0, side, height)), (width - side, 0), fade)
+        small = hexley.resize((hexley.width * mascot // hexley.height, mascot), Image.LANCZOS)
+        picture.paste(small, (width - small.width - at[0], at[1]), small)
+        for place, words, color, size, bold in lines:
+            draw.text(place, words, color, font(size, bold))
+        for i, color in enumerate(STRIPES):
+            draw.rectangle((i * width // 7, height - height // 24, (i + 1) * width // 7 - 1, height), color)
+        picture.save(os.path.join(out, name), optimize=True)
+
+    banner("banner.png", 1600, 340, hexley.height, (90, 34), [
+        ((80, 70), "PureDarwin 2026", "#ffffff", 76, True),
+        ((84, 170), "Raspberry Pi 2 v1.2  ·  3B  ·  3B+", STRIPES[1], 34, True),
+        ((84, 224), "Darwin 25.5.0  ·  XNU 12377.121.6  ·  IOKit  ·  AppKit", STRIPES[2], 26, False)])
+    banner("banner-small.png", 800, 420, 250, (24, 130), [
+        ((36, 30), "PureDarwin 2026", "#ffffff", 74, True),
+        ((38, 150), "Raspberry Pi", STRIPES[1], 48, True),
+        ((38, 212), "2 v1.2 · 3B · 3B+", STRIPES[1], 48, True),
+        ((38, 310), "Darwin 25.5.0", STRIPES[2], 40, False)])
 
 
 def main():
