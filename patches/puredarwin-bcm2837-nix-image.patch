@@ -952,3 +952,99 @@ index abb838007..65d8fa302 100644
  fi
  
  # desktop services come back if they crash or are killed, as launchd brings back macOS's Dock,
+diff --git a/src/Frameworks/WindowServer/rpc_wayland.c b/src/Frameworks/WindowServer/rpc_wayland.c
+index a2fed029c..7e628b07d 100644
+--- a/src/Frameworks/WindowServer/rpc_wayland.c
++++ b/src/Frameworks/WindowServer/rpc_wayland.c
+@@ -2334,6 +2334,9 @@ static struct {
+     uint32_t key;
+     struct mach_event event;
+     struct timespec next;
++    // the question to the compositor whether the key is still down, and the answers left to wait for
++    struct wl_callback *asked;
++    int answers;
+ } keyRepeat = { 25, 600, 0 };
+ 
+ static void timespecAddMs(struct timespec *t, long ms) {
+@@ -2363,33 +2366,65 @@ static void keyRepeatTrack(const struct mach_event *event, uint32_t key, int pre
+     timespecAddMs(&keyRepeat.next, keyRepeat.delay);
+ }
+ 
+-// milliseconds until the held key repeats, -1 when none is held
+-static int keyRepeatTimeout(void) {
++// milliseconds until the held key repeats, 0 when it is due
++static int keyRepeatLeft(void) {
+     struct timespec now;
+ 
+-    if (keyRepeat.key == 0)
+-        return -1;
+-
+     clock_gettime(CLOCK_MONOTONIC, &now);
+     long ms = (keyRepeat.next.tv_sec - now.tv_sec) * 1000 +
+               (keyRepeat.next.tv_nsec - now.tv_nsec) / 1000000;
+     return ms < 0 ? 0 : (int)ms;
+ }
+ 
++// how long the dispatch thread may sleep, -1 when no key is held or the compositor's answer wakes it
++static int keyRepeatTimeout(void) {
++    return keyRepeat.key == 0 || keyRepeat.asked != NULL ? -1 : keyRepeatLeft();
++}
++
+ static void keyRepeatFire(void) {
+-    if (keyRepeat.key == 0 || keyRepeatTimeout() > 0)
++    // the key may be up by now, or another one down that isn't due yet
++    if (keyRepeat.key == 0 || keyRepeatLeft() > 0)
+         return;
+ 
+     queuePush(&keyRepeat.event);
+     timespecAddMs(&keyRepeat.next, 1000 / keyRepeat.rate);
+ 
+     // after a stall, carry on from now and skip the backlog
+-    if (keyRepeatTimeout() == 0) {
++    if (keyRepeatLeft() == 0) {
+         clock_gettime(CLOCK_MONOTONIC, &keyRepeat.next);
+         timespecAddMs(&keyRepeat.next, 1000 / keyRepeat.rate);
+     }
+ }
+ 
++static void keyRepeatAsk(void);
++
++static void keyRepeatAnswered(void *data, struct wl_callback *callback, uint32_t serial) {
++    wl_callback_destroy(callback);
++    keyRepeat.asked = NULL;
++    if (--keyRepeat.answers > 0)
++        keyRepeatAsk();
++    else
++        keyRepeatFire();
++}
++
++static const struct wl_callback_listener keyRepeatListener = { .done = keyRepeatAnswered };
++
++static void keyRepeatAsk(void) {
++    keyRepeat.asked = wl_display_sync(ws.display);
++    if (keyRepeat.asked != NULL)
++        wl_callback_add_listener(keyRepeat.asked, &keyRepeatListener, NULL);
++}
++
++// a compositor busy drawing passes the release on late, and a tapped key would repeat as if held.
++// So a due repeat asks it first: by the second answer it has read the keyboard after the due time,
++// and a release it found arrives ahead of that answer
++static void keyRepeatDue(void) {
++    if (keyRepeat.key == 0 || keyRepeat.asked != NULL || keyRepeatLeft() > 0)
++        return;
++    keyRepeat.answers = 2;
++    keyRepeatAsk();
++}
++
+ static void keyboardKeymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
+                            int fd, uint32_t size) {
+     if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
+@@ -2750,7 +2785,7 @@ static void *dispatchThreadMain(void *unused) {
+                     wl_display_get_error(ws.display));
+             break;
+         }
+-        keyRepeatFire();
++        keyRepeatDue();
+     }
+     ws.dispatchRunning = 0;
+ 

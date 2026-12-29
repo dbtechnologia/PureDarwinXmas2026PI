@@ -299,6 +299,14 @@ Vale para os três modelos, que usam o mesmo controlador DWC2.
 
 Nada disso foi medido na placa ainda.
 
+### 9.14 Teclado: um toque é uma letra
+
+Vale para os três modelos. A área de trabalho é desenhada pela CPU, e um quadro demorado atrasa os avisos do teclado.
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `DESKTOP` | Com o compositor ocupado, o aviso de tecla solta chegava depois do prazo de repetição (500 ms), e um toque virava várias letras. Na senha, que não mostra o texto, só se vê que ela não confere | A repetição só começa depois de o compositor responder duas vezes que não há tecla solta à espera (`keyRepeatDue`). Uma tecla realmente apertada continua repetindo | `src/Frameworks/WindowServer/rpc_wayland.c`, em `patches/puredarwin-bcm2837-nix-image.patch`; protocolo Wayland, `wl_keyboard.repeat_info` e `wl_display.sync`; [<kbd>defeito 33</kbd>](qemu-boot-evidence.md) |
+
 ## Fontes que não puderam ser abertas
 
 - **BCM2835 ARM Peripherals** (`datasheets.raspberrypi.com`): bloqueado pela rede deste ambiente. A cópia encontrada na web estava cortada antes do capítulo de USB. Os registradores vieram dos drivers do Linux, do FreeBSD e do U-Boot.

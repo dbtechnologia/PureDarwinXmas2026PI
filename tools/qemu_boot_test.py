@@ -143,6 +143,10 @@ class Guest:
         self.monitor("send-key", keys=keys)
         time.sleep(0.4)
 
+    def hold(self, name, down):
+        self.monitor("input-send-event", events=[
+            {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": name}}}])
+
     def move(self, dx, dy):
         self.monitor("input-send-event", events=[
             {"type": "rel", "data": {"axis": "x", "value": dx}},
@@ -221,10 +225,11 @@ class Guest:
             self.idle(0.5)
         print(f"ok   {what} ({time.monotonic() - start:.0f}s)", flush=True)
 
-    def run(self, what, command, expect, timeout=600):
+    def run(self, what, command, expect, timeout=600, prompt=True):
         self.type(command)
         match = self.wait(what, expect, timeout)
-        self.wait(f"{what}: prompt", PROMPT, timeout)
+        if prompt:
+            self.wait(f"{what}: prompt", PROMPT, timeout)
         return match
 
 # the guest waits for its address and shows it as soon as it has one
@@ -478,6 +483,35 @@ def test_desktop(guest, args):
     guest.until("USB mouse moves the pointer", pointer_moves, args.timeout)
     type_until_made("USB keyboard reaches Terminal", "/tmp/argon.t")
     shot("terminal")
+    # A tapped key must stay one letter while the compositor is too busy to pass its release on
+    # (defect 33): the login window's two passwords did not match on a slow computer.
+    type_usb("touch /tmp/")
+    # The shell has the process number at hand, so that the compositor stops soon after the key goes down.
+    guest.run("compositor to hold up", "sudo sh -c 'set -- $(ps ax | grep \"[n]euswc\"); echo armed=$?; read go; "
+              "kill -STOP $1; echo asleep=$?; sleep 3; kill -CONT $1; echo awake=$?'", b"armed=0", args.timeout, prompt=False)
+    guest.hold("z", True)
+    guest.type("")
+    guest.wait("compositor held up", b"asleep=0", args.timeout)
+    guest.hold("z", False)
+    guest.wait("compositor goes on", b"awake=0", args.timeout)
+    type_usb("\n")
+    letters = guest.run("tapped key", "sh -c 'until ls -d /tmp/z*; do sleep 1; done'",
+                        re.compile(rb"/tmp/(z+)\s"), args.timeout).group(1)
+    # It is really held until the compositor stops; three seconds more are about 100 letters.
+    print(f"ok   letters from one key: {len(letters)}", flush=True)
+    if len(letters) > 40:
+        raise Failure(f"a tapped key repeated by itself: {len(letters)} letters")
+    # A key that really stays down still repeats.
+    type_usb("touch /tmp/")
+    guest.hold("y", True)
+    guest.idle(3)
+    guest.hold("y", False)
+    type_usb("\n")
+    letters = guest.run("held key", "sh -c 'until ls -d /tmp/y*; do sleep 1; done'",
+                        re.compile(rb"/tmp/(y+)\s"), args.timeout).group(1)
+    print(f"ok   letters from a held key: {len(letters)}", flush=True)
+    if len(letters) < 3:
+        raise Failure("a held key does not repeat")
     guest.run("compositor", "ps ax", b"loginwindow")
     guest.run("sound server", "ps ax", b"coreaudiod")
     if b"BCM2837PWMAudio: engine ready" not in guest.log:
