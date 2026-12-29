@@ -1,0 +1,115 @@
+diff --git a/target/arm/tcg/helper-a64.c b/target/arm/tcg/helper-a64.c
+index ba1d775..881d104 100644
+--- a/target/arm/tcg/helper-a64.c
++++ b/target/arm/tcg/helper-a64.c
+@@ -781,22 +781,82 @@ illegal_return:
+ }
+ #endif /* !CONFIG_USER_ONLY */
+ 
++/*
++ * The memory type of a page that the guest may write, as MAIR gives it.
++ * Real cores tell Device, non-cacheable and cacheable memory apart; stock
++ * QEMU looks at the type only for unaligned accesses.
++ */
++static uint8_t page_attrs(CPUARMState *env, uint64_t vaddr, int mmu_idx,
++                          uintptr_t ra)
++{
++#ifdef CONFIG_USER_ONLY
++    return 0xff;
++#else
++    CPUTLBEntryFull *full;
++    void *host;
++
++    probe_access_full(env, vaddr, 1, MMU_DATA_STORE, mmu_idx, false,
++                      &host, &full, ra);
++    return full->extra.arm.pte_attrs;
++#endif
++}
++
++/*
++ * The BCM2837 has no global exclusive monitor: an exclusive pair works in
++ * write-back memory only. With the MMU off everything is Device memory, and
++ * the check is left out.
++ */
++void HELPER(check_exclusive)(CPUARMState *env, uint64_t vaddr)
++{
++    int mmu_idx = arm_env_mmu_index(env);
++    uintptr_t ra = GETPC();
++    uint8_t attrs;
++
++    if (!(arm_sctlr(env, arm_current_el(env)) & SCTLR_M)) {
++        return;
++    }
++#ifndef CONFIG_USER_ONLY
++    {
++        CPUTLBEntryFull *full;
++        void *host;
++
++        /* A load: a page the guest cannot write must not fault here */
++        probe_access_full(env, vaddr, 1, MMU_DATA_LOAD, mmu_idx, false,
++                          &host, &full, ra);
++        attrs = full->extra.arm.pte_attrs;
++    }
++#else
++    attrs = 0xff;
++#endif
++    if ((attrs & 0xf0) == 0 || attrs == 0x44) {
++        fprintf(stderr, "strict: exclusive access to memory type 0x%02x, "
++                "address 0x%" PRIx64 " pc 0x%" PRIx64 "\n",
++                attrs, vaddr, env->pc);
++        arm_cpu_do_unaligned_access(env_cpu(env), vaddr, MMU_DATA_LOAD,
++                                    mmu_idx, ra);
++    }
++}
++
+ void HELPER(dc_zva)(CPUARMState *env, uint64_t vaddr_in)
+ {
+     uintptr_t ra = GETPC();
+ 
+     /*
+      * Implement DC ZVA, which zeroes a fixed-length block of memory.
+-     * Note that we do not implement the (architecturally mandated)
+-     * alignment fault for attempts to use this on Device memory
+-     * (which matches the usual QEMU behaviour of not implementing either
+-     * alignment faults or any memory attribute handling).
++     * On Device memory it always takes an alignment fault (DDI 0487, DC ZVA).
+      */
+     int blocklen = 4 << env_archcpu(env)->dcz_blocksize;
+     uint64_t vaddr = vaddr_in & ~(blocklen - 1);
+     int mmu_idx = arm_env_mmu_index(env);
+     void *mem;
+ 
++    if ((page_attrs(env, vaddr_in, mmu_idx, ra) & 0xf0) == 0) {
++        fprintf(stderr, "strict: DC ZVA on Device memory, address 0x%" PRIx64
++                " pc 0x%" PRIx64 "\n", vaddr_in, env->pc);
++        arm_cpu_do_unaligned_access(env_cpu(env), vaddr_in, MMU_DATA_STORE,
++                                    mmu_idx, ra);
++    }
++
+     /*
+      * Trapless lookup.  In addition to actual invalid page, may
+      * return NULL for I/O, watchpoints, clean pages, etc.
+diff --git a/target/arm/tcg/helper-a64.h b/target/arm/tcg/helper-a64.h
+index b6008b5..9b3732d 100644
+--- a/target/arm/tcg/helper-a64.h
++++ b/target/arm/tcg/helper-a64.h
+@@ -81,6 +81,7 @@ DEF_HELPER_3(vfp_ah_maxs, f32, f32, f32, fpst)
+ DEF_HELPER_3(vfp_ah_maxd, f64, f64, f64, fpst)
+ 
+ DEF_HELPER_FLAGS_2(dc_zva, TCG_CALL_NO_WG, void, env, i64)
++DEF_HELPER_FLAGS_2(check_exclusive, TCG_CALL_NO_WG, void, env, i64)
+ 
+ DEF_HELPER_FLAGS_3(pacia, TCG_CALL_NO_WG, i64, env, i64, i64)
+ DEF_HELPER_FLAGS_3(pacib, TCG_CALL_NO_WG, i64, env, i64, i64)
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index cde22a5..97943a8 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -3244,6 +3244,7 @@ static void gen_load_exclusive(DisasContext *s, int rt, int rt2, int rn,
+     s->is_ldex = true;
+     dirty_addr = cpu_reg_sp(s, rn);
+     clean_addr = gen_mte_check1(s, dirty_addr, false, rn != 31, memop);
++    gen_helper_check_exclusive(tcg_env, clean_addr);
+ 
+     g_assert(size <= 3);
+     if (is_pair) {

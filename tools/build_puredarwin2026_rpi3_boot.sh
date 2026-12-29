@@ -932,7 +932,9 @@ grep -Fq 'BOOTAA64.EFI' "$UBOOT_BUILD/.config" || {
     echo "error: U-Boot default boot command does not reference BOOTAA64.EFI" >&2
     exit 1
 }
+# The Build line of the boot header, until the kernel writes its own.
 make -C "$UBOOT_SRC" O="$UBOOT_BUILD" ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" \
+    KCFLAGS="-DPD_BUILD='\"$(git -C "$ROOT" rev-parse --short=12 HEAD)\"'" \
     -j"$(getconf _NPROCESSORS_ONLN)" u-boot.bin
 # grep reads the binary itself: "strings | grep -q" fails at random under
 # pipefail, when grep exits on the first match and strings takes a SIGPIPE.

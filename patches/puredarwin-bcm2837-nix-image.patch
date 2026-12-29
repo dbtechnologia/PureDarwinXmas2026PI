@@ -425,10 +425,10 @@ index 538e244b3..1e0dfc82a 100644
  	<true/>
 diff --git a/nix/image/pi-report.sh b/nix/image/pi-report.sh
 new file mode 100644
-index 000000000..e5d22d45a
+index 000000000..2f8e77564
 --- /dev/null
 +++ b/nix/image/pi-report.sh
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,213 @@
 +#!/bin/sh
 +# pi-report - the state of a Raspberry Pi's boot on the card's FAT partition, where any computer can read it: what
 +# each part of the board did, the whole kernel log, and the log the boot before this one left. Run by launchd, it
@@ -473,6 +473,12 @@ index 000000000..e5d22d45a
 +	echo "FALHOU: o motivo está ao lado. AUSENTE: nada ligado. NÃO SE APLICA: a placa não tem."
 +	echo
 +
++	off=
++	case " $(sysctl -n kern.bootargs) " in
++	*" pdretry=1 "*) off=1; item "Partida" REDUZIDA "a anterior não chegou ao login: esta saiu sem rádio e som, a próxima volta a ser completa" ;;
++	*) item "Partida" OK "completa" ;;
++	esac
++
 +	if has 'BCM2837SDHost: card ready'; then item "Cartão SD" OK "$(log 'BCM2837SDHost: SD clock')"
 +	else item "Cartão SD" FALHOU "sem registro do driver"; fi
 +
@@ -505,6 +511,9 @@ index 000000000..e5d22d45a
 +	if [ $radio = no ]; then
 +		item "Wi-Fi" "NÃO SE APLICA"
 +		item "Bluetooth" "NÃO SE APLICA"
++	elif [ -n "$off" ]; then
++		item "Wi-Fi" DESLIGADO "partida reduzida"
++		item "Bluetooth" DESLIGADO "partida reduzida"
 +	else
 +		if has 'BCM43430Wifi: joined'; then item "Wi-Fi" OK "conectado"
 +		elif [ "${networks:-0}" -gt 0 ]; then item "Wi-Fi" OK "$networks rede(s) encontrada(s)"
@@ -515,13 +524,16 @@ index 000000000..e5d22d45a
 +		else item "Bluetooth" FALHOU "$(log 'BCM43430Bluetooth:')"; fi
 +	fi
 +
-+	if has 'BCM2837PWMAudio: engine ready'; then item "Som pela saída P2" PRONTO "$(log 'BCM2837PWMAudio: engine ready')"
++	if [ -n "$off" ]; then item "Som pela saída P2" DESLIGADO "partida reduzida"
++	elif has 'BCM2837PWMAudio: engine ready'; then item "Som pela saída P2" PRONTO "$(log 'BCM2837PWMAudio: engine ready')"
 +	else item "Som pela saída P2" FALHOU "$(log 'BCM2837PWM')"; fi
-+	if has 'BCM2837HDMIAudio: engine ready'; then item "Som pelo HDMI" PRONTO "$(log 'BCM2837HDMIAudio: engine ready')"
++	if [ -n "$off" ]; then item "Som pelo HDMI" DESLIGADO "partida reduzida"
++	elif has 'BCM2837HDMIAudio: engine ready'; then item "Som pelo HDMI" PRONTO "$(log 'BCM2837HDMIAudio: engine ready')"
 +	else item "Som pelo HDMI" FALHOU "$(log 'BCM2837(VCHIQ|HDMIAudio):')"; fi
 +
 +	for p in neuswc:Compositor loginwindow:"Janela de login" coreaudiod:"Serviço de som" pdbluetoothd:"Serviço Bluetooth"; do
 +		if grep -Eq "[/ ]${p%%:*}( |$)" "$work/PROCESSO.TXT"; then item "${p#*:}" OK
++		elif [ "${p%%:*}" = pdbluetoothd ] && [ -n "$off" ]; then item "${p#*:}" DESLIGADO "partida reduzida"
 +		elif [ "${p%%:*}" = pdbluetoothd ] && [ $radio = no ]; then item "${p#*:}" "NÃO SE APLICA"
 +		else item "${p#*:}" FALHOU "não está rodando"; fi
 +	done
@@ -585,6 +597,7 @@ index 000000000..e5d22d45a
 +		last=$used
 +		sleep 10
 +	done
++	return 1
 +}
 +
 +# mounted only while it writes: the partition also holds the kernel, and the board may lose power at any time
@@ -607,13 +620,23 @@ index 000000000..e5d22d45a
 +	umount "$esp_dir"
 +}
 +
++# this start got as far as the login window: the loader's note, which makes the next one leave out radios and
++# sound, goes away (boot_retry_apply() in xnu-loader)
++finished() {
++	mount -t msdos "${root}s1" "$esp_dir" || return 1
++	rm -f "$esp_dir/PARTIDA.TRY"
++	sync
++	umount "$esp_dir"
++}
++
 +# what the kernel log saver kept of the boot before, all of it when that one hung (launchd.sh)
 +last=$(ls -t /var/log/dmesg-last.*.txt 2>/dev/null | head -1)
 +[ -n "$last" ] && cp "$last" "$work/ANTERIOR.TXT"
 +# the kernel log at once, in case the board stops before the rest is ready
 +dmesg > "$work/KERNEL.TXT" 2>&1
 +save
-+wait_login
++# without a login window the start did not finish, and the next one is reduced
++wait_login && finished
 +for wait in 0 60 120 240 480; do
 +	sleep $wait
 +	collect

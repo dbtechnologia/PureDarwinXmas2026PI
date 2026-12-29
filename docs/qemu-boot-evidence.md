@@ -100,6 +100,19 @@ Evidência: vídeos e fotos do monitor HDMI.
 | LAN7800 (0424:7800) enumera, mas não há `en0` | A correção do defeito 15 estava certa; o driver de rede parava depois (defeito 16) |
 | O teclado não produz a barra vertical | Defeito 17; roteiros de teste não devem usar pipes |
 
+## Quarto teste físico: Pi 3B+, imagem `288e3b6`, 29-12-2026
+
+Evidência: três fotos do monitor HDMI, em 1360x768.
+
+| Observado | Conclusão |
+|---|---|
+| Listras, Hexley e cabeçalho aparecem | Firmware, U-Boot e tela funcionam na placa |
+| O log do carregador chega a `DT: empty static TrustCache` | O carregador terminou e saltou para o kernel |
+| Em seguida a área do log fica vazia, só com o cursor | O kernel começou, assumiu a tela e parou ao redesenhar o cabeçalho (defeito 29) |
+| Cabeçalho com "..." | Os dados só chegavam com o kernel. Agora o U-Boot os preenche |
+
+Wi-Fi, Bluetooth, som e USB desta imagem não chegaram a ser testados na placa.
+
 ## Defeitos seguintes, corrigidos para a imagem com desktop
 
 | # | Sintoma | Causa | Correção |
@@ -117,6 +130,7 @@ Evidência: vídeos e fotos do monitor HDMI.
 | 26 | Uma linha `triggered unnest` por programa, com o cache ativo | Sem TPRO, o `dyld` de cada programa escreve em dados constantes do cache ao iniciar | O aviso fica desligado no BCM2837. `vm.shared_region_unnest_logging=1` liga |
 | 27 | Tela parada depois que o compositor cai | O `argon-session` terminava com sucesso e o `launchd` não o reiniciava | O `argon-session` repassa o erro. O teste de desktop derruba o `neuswc` e exige o login de volta |
 | 28 | O compositor cai com `SIGBUS` em `memmove`, ao copiar a imagem para a tela (builds 851 a 853). **Também pode ocorrer na placa** | A memória do vídeo fica acima da extensão que o firmware declara (`0x3C000000`; tela em `0x3C100000`). O XNU a tratava como registrador de dispositivo, em que um acesso desalinhado é uma falha | O loader informa em `dram-size` a SDRAM inteira, até `0x3F000000`. A tela passa a ser memória normal com escrita combinada |
+| 29 | Pi 3B+ para com o cabeçalho na tela e só o cursor abaixo dele (`288e3b6`) | `memset` com zeros na tela, mapeada como memória de dispositivo: `DC ZVA` é uma falha na Cortex-A53. O texto do pânico esperava pela trava do console | Tela mapeada com escrita combinada e pânico que não espera pela trava. Os testes passam a usar `tools/qemu-strict`. Detalhes na [<kbd>auditoria, 9.12</kbd>](implementation-audit.md) |
 
 Um console que ninguém lê bloqueia a CPU virtual que escreve nele e, com ela, os comandos do monitor (`device_add`, `screendump`). Isso parecia travamento do sistema. O teste agora lê o console em uma thread própria e copia a tela com `pmemsave`.
 
@@ -136,7 +150,8 @@ O defeito 28 só aparece em emulador que confere o alinhamento em memória de di
 ## Como repetir
 
 ```sh
-python3 tools/qemu_boot_test.py \
+nix build -f tools/qemu-strict -o qemu-strict
+python3 tools/qemu_boot_test.py --qemu qemu-strict/bin/qemu-system-aarch64 \
   --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
   --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
   --dtb build/puredarwin-2026-rpi3-boot/dtb/bcm2710-rpi-3-b.dtb

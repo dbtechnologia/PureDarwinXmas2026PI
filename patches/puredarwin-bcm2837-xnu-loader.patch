@@ -1,15 +1,20 @@
 diff --git a/src/app.c b/src/app.c
-index 99744168ba8f..137d55b1b3c2 100644
+index 99744168ba8f..10f0848278a3 100644
 --- a/src/app.c
 +++ b/src/app.c
-@@ -167,6 +167,11 @@ static UINT64 app_detect_memory(AppContext *ctx, UINT64 base, BOOLEAN extent) {
+@@ -167,6 +167,16 @@ static UINT64 app_detect_memory(AppContext *ctx, UINT64 base, BOOLEAN extent) {
    for (UINTN i = 0; i < n; i++) {
      EFI_MEMORY_DESCRIPTOR *d =
          (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mm + i * desc_size);
 +#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_BCM2837)
-+    log_info(L"DT: EFI map pass=%u index=%lu type=%u base=0x%lx pages=0x%lx attr=0x%lx\r\n",
-+        extent ? 1u : 0u, (UINT64)i, (UINT32)d->Type, (UINT64)d->PhysicalStart,
-+        (UINT64)d->NumberOfPages, (UINT64)d->Attribute);
++    // only the first of the many walks, each line costs the screen a scroll
++    static BOOLEAN logged;
++    if (!logged)
++      log_info(L"DT: EFI map index=%lu type=%u base=0x%lx pages=0x%lx attr=0x%lx\r\n",
++          (UINT64)i, (UINT32)d->Type, (UINT64)d->PhysicalStart,
++          (UINT64)d->NumberOfPages, (UINT64)d->Attribute);
++    if (i == n - 1)
++      logged = TRUE;
 +#endif
      if (d->Type == EfiLoaderCode         ||
          d->Type == EfiLoaderData         ||
@@ -427,10 +432,72 @@ index 5e6f1107a062..44ddd479a2a6 100644
      dt_add_child(ctx, root, defaults);
    }
 diff --git a/src/main.c b/src/main.c
-index 4ae5504f6394..e756b3ac17f5 100644
+index 4ae5504f6394..2ff5383d4b74 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -1054,13 +1054,15 @@ static EFI_STATUS place_kernel(BootRun *b) {
+@@ -764,6 +764,51 @@ typedef struct {
+   EFI_PHYSICAL_ADDRESS mm_fixed;           // where the memory map is relocated to
+ } BootRun;
+ 
++#if defined(XNU_LOADER_PLATFORM_BCM2837)
++// \PARTIDA.TRY is on the card from here until the login window is drawn, when pi-report removes it. Still
++// there, the last start did not get that far: this one leaves out the radios and the sound, which no boot
++// needs, so that the system comes up and its report on the same partition says where the last one stopped
++#define BOOT_TRY_FILE L"\\PARTIDA.TRY"
++#define BOOT_RETRY_ARGS "pdretry=1 wifi=0 bt=0 audio=0 vchiq=0 "
++
++static VOID boot_retry_apply(AppContext *ctx, CONST CHAR8 **cmdline, BOOLEAN *owned) {
++  static CONST CHAR8 text[] = "starting\r\n";
++  CONST UINTN extra = sizeof(BOOT_RETRY_ARGS) - 1;
++  EFI_FILE_PROTOCOL *root = NULL, *file = NULL;
++  UINTN len = 0, size = sizeof(text) - 1;
++  CHAR8 *copy = NULL;
++
++  if (EFI_ERROR(app_open_self_volume(ctx, &root)))
++    return;
++  if (EFI_ERROR(uefi_call_wrapper(root->Open, 5, root, &file, BOOT_TRY_FILE, EFI_FILE_MODE_READ, 0))) {
++    EFI_STATUS status = uefi_call_wrapper(root->Open, 5, root, &file, BOOT_TRY_FILE,
++        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
++    if (!EFI_ERROR(status)) {
++      status = uefi_call_wrapper(file->Write, 3, file, &size, (VOID *)text);
++      uefi_call_wrapper(file->Close, 1, file);
++    }
++    if (EFI_ERROR(status))
++      log_error(L"boot: cannot note this start on the card: %r\r\n", status);
++    uefi_call_wrapper(root->Close, 1, root);
++    return;
++  }
++  uefi_call_wrapper(file->Close, 1, file);
++  uefi_call_wrapper(root->Close, 1, root);
++
++  while ((*cmdline)[len] != '\0')
++    len++;
++  if (EFI_ERROR(app_alloc_pool(ctx, extra + len + 1, (VOID **)&copy)))
++    return;
++  // first, the kernel takes the first of two equal names
++  CopyMem(copy, BOOT_RETRY_ARGS, extra);
++  CopyMem(copy + extra, *cmdline, len + 1);
++  if (*owned)
++    app_free_pool(ctx, (VOID *)(UINTN)*cmdline);
++  *cmdline = copy, *owned = TRUE;
++  log_info(L"boot: the last start did not finish, leaving out radios and sound\r\n");
++}
++#endif
++
+ // boot args and boot keys come first, so a graphical boot is quiet before anything prints
+ // \EFI\BOOT\boot-args.txt on any volume replaces the default
+ static VOID read_boot_args(BootRun *b) {
+@@ -804,6 +849,9 @@ static VOID read_boot_args(BootRun *b) {
+   boot_keys_apply(&b->ctx, &b->cmdline, &b->cmdline_owned);
+ #if defined(__aarch64__)
+   boot_time_apply(&b->ctx, &b->cmdline, &b->cmdline_owned);
++#endif
++#if defined(XNU_LOADER_PLATFORM_BCM2837)
++  boot_retry_apply(&b->ctx, &b->cmdline, &b->cmdline_owned);
+ #endif
+   if (!boot_cmdline_has_flag(b->cmdline, (const CHAR8 *)"-v"))
+     log_screen_quiet();
+@@ -1054,13 +1102,15 @@ static EFI_STATUS place_kernel(BootRun *b) {
  static EFI_STATUS build_arm64_boot_args(BootRun *b) {
    EFI_STATUS status;
    UINT64 arm64_phys_base = b->ctx.kernel_region_base - b->ctx.trustcache_slack;
@@ -448,7 +515,7 @@ index 4ae5504f6394..e756b3ac17f5 100644
    status = arm64_boot_build_args(
        &b->ctx,
        b->cmdline,
-@@ -1176,11 +1178,13 @@ static EFI_STATUS prepare_handoff(BootRun *b) {
+@@ -1176,11 +1226,13 @@ static EFI_STATUS prepare_handoff(BootRun *b) {
      log_error(L"failed to build boot_args: %r\r\n", status);
      return status;
    }
@@ -462,7 +529,7 @@ index 4ae5504f6394..e756b3ac17f5 100644
  #endif
  
    // boot_args has its own copy of the command line by now
-@@ -1221,6 +1225,7 @@ static EFI_STATUS prepare_handoff(BootRun *b) {
+@@ -1221,6 +1273,7 @@ static EFI_STATUS prepare_handoff(BootRun *b) {
      log_error(L"reloc: failed to alloc mmap pages: %r\r\n", status);
      return status;
    }
@@ -470,7 +537,7 @@ index 4ae5504f6394..e756b3ac17f5 100644
  
  #ifdef VERBOSE_BOOT
    log_handoff(b);
-@@ -1260,6 +1265,7 @@ static EFI_STATUS leave_firmware(BootRun *b) {
+@@ -1260,6 +1313,7 @@ static EFI_STATUS leave_firmware(BootRun *b) {
      log_error(L"ExitBootServices failed: %r\r\n", status);
      return status;
    }
@@ -478,7 +545,7 @@ index 4ae5504f6394..e756b3ac17f5 100644
  
    serial_mark((CONST CHAR8 *)"exit_boot_services returned");
  #if defined(PD_ARCH_X86)
-@@ -1388,6 +1394,9 @@ static VOID relocate_and_jump(BootRun *b) {
+@@ -1388,6 +1442,9 @@ static VOID relocate_and_jump(BootRun *b) {
    g_jump_args  = (UINT64)(UINTN)b->boot_state.args;
  #endif
    g_jump_stack = b->stack_top;
@@ -488,3 +555,16 @@ index 4ae5504f6394..e756b3ac17f5 100644
  
  #if defined(PD_ARCH_X86)
    // the kernel goes to 0x100000 below XNU_BOOTINFO_BASE, a big enough one overwrites boot_args, DT and map
+@@ -1422,6 +1479,12 @@ static VOID relocate_and_jump(BootRun *b) {
+   arm64_clean_to_poc(b->ctx.ramdisk_phys, b->ctx.ramdisk_size);
+   for (UINTN i = 0; i < b->ctx.firmware_count; i++)
+     arm64_clean_to_poc(b->ctx.firmware[i].phys, b->ctx.firmware[i].alloc_size);
++#if defined(XNU_LOADER_PLATFORM_BCM2837)
++  // U-Boot draws through the cache and flushes ten times a second at most: the last lines of the log
++  // are still there. Written back later, they would land on what the kernel draws uncached
++  arm64_clean_to_poc(b->arm64_args->Video.v_baseAddr & ~3ULL,
++                     (UINT64)b->arm64_args->Video.v_rowBytes * b->arm64_args->Video.v_height);
++#endif
+   __asm__ volatile("ic iallu; dsb ish; isb" : : : "memory");
+   serial_mark((CONST CHAR8 *)"jumping to kernel");
+   jump_to_xnu(g_jump_entry, g_jump_args, g_jump_stack);

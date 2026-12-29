@@ -351,7 +351,7 @@ jobs:
               "src/devtree.c",
               "src/devtree-fdt.c",
               "src/app.c",
-              "DT: EFI map pass=%u index=%lu type=%u",
+              "DT: EFI map index=%lu type=%u",
               "DT: XNU memory ramTotal=",
               "XNU_LOADER_PLATFORM_BCM2837",
               "dt_import_fdt",
@@ -670,13 +670,21 @@ jobs:
       - name: Validate firmware DTB board identity and declared RAM
         run: bash tools/validate_rpi_firmware_dtbs.sh build/raspberrypi-firmware
 
+      - name: Turn the boot log's pages with the kernel's own console code
+        run: |
+          sh tools/tests/boot_pages_test.sh third_party/PureDarwin
+
+      # Stock QEMU lets pass two accesses that stop the board's Cortex-A53.
+      - name: Build the QEMU that refuses what the Cortex-A53 refuses
+        run: nix build -L -f tools/qemu-strict -o qemu-strict 2>&1 | tail -n 40
+
       # raspi3b models one board; the other two trees check that the image selects
       # its drivers from the device tree, not that the board itself works.
       - name: Boot the image in QEMU with each firmware DTB
         run: |
           for dtb in bcm2710-rpi-3-b bcm2710-rpi-3-b-plus bcm2710-rpi-2-b; do
             echo "== $dtb"
-            python3 tools/qemu_boot_test.py \
+            python3 tools/qemu_boot_test.py --qemu "$PWD/qemu-strict/bin/qemu-system-aarch64" \
               --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
               --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
               --dtb "build/puredarwin-2026-rpi3-boot/dtb/$dtb.dtb" \
@@ -690,6 +698,7 @@ jobs:
           while read -r mode dtb chip; do
             echo "== $mode $dtb $chip"
             python3 tools/qemu_boot_test.py --test "$mode" --ethernet "$chip" \
+              --qemu "$PWD/qemu-strict/bin/qemu-system-aarch64" \
               --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
               --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
               --dtb "build/puredarwin-2026-rpi3-boot/dtb/$dtb.dtb" \
@@ -708,6 +717,7 @@ jobs:
           name: qemu-console-logs
           path: |
             qemu-*.log
+            qemu-*.log.qemu
             qemu-*.log.report/
             qemu-screens/*/*.ppm
           if-no-files-found: ignore

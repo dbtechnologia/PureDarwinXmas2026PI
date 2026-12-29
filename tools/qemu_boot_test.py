@@ -42,8 +42,10 @@ from pi_ethernet_usbredir import CHIPS, PiEthernet
 
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]")
 PROMPT = b"\x1b[?2004h"  # zsh turns bracketed paste on each time it reads a line
-SCREEN = (1920, 1080)
-FRAMEBUFFER = 0x3c100000  # bcm2835-fb: the VideoCore's memory at 960 MiB, plus 1 MiB
+# The start-up on a small television, 1360 x 768, as the one of the physical tests
+SCREENS = {"boot": (1360, 768), "desktop": (1920, 1080), "ethernet": (1920, 1080)}
+VIDEO_MEMORY = 128 << 20  # gpu_mem in config.txt: the board's memory map ends at 896 MiB
+FRAMEBUFFER = (1 << 30) - VIDEO_MEMORY + (1 << 20)  # bcm2835-fb leaves 1 MiB below
 FATAL = (b"panic(cpu", b"Debugger synchronization timed out")
 
 
@@ -51,11 +53,13 @@ class Guest:
     def __init__(self, args, card, tmp):
         self.log = b""
         self.mark = 0
+        self.size = SCREENS[args.test]
         path = os.path.join(tmp, "uart1")
         command = [
             args.qemu, "-M", "raspi3b", "-display", "none",
             "-qmp", f"unix:{tmp}/qmp,server=on,wait=off",
-            "-global", f"bcm2835-fb.xres={SCREEN[0]}", "-global", f"bcm2835-fb.yres={SCREEN[1]}",
+            "-global", f"bcm2835-fb.xres={self.size[0]}", "-global", f"bcm2835-fb.yres={self.size[1]}",
+            "-global", f"bcm2835-fb.vcram-size={VIDEO_MEMORY}",
             "-kernel", args.uboot, "-dtb", args.dtb,
             "-drive", f"file={card},if=sd,format=raw",
             # serial0 is the PL011 (U-Boot here), serial1 the mini-UART (XNU).
@@ -85,7 +89,8 @@ class Guest:
                     file.write(os.urandom(STICK_SIZE))
                 command += ["-drive", f"if=none,id=stick,file={stick},format=raw",
                             "-device", "usb-storage,id=stick0,drive=stick"]
-        self.process = subprocess.Popen(command)
+        self.errors = open(args.log + ".qemu", "w+", encoding="utf-8")
+        self.process = subprocess.Popen(command, stderr=self.errors)
         self.uart = socket.socket(socket.AF_UNIX)
         deadline = time.monotonic() + 120
         while True:
@@ -115,6 +120,11 @@ class Guest:
                 raise Failure(f"{command}: {answer['error']}")
             if "return" in answer:
                 return answer["return"]
+
+    def faults(self):
+        """What the board's processor refuses and stock QEMU lets pass (tools/qemu-strict)."""
+        self.errors.seek(0)
+        return [line.strip() for line in self.errors if line.startswith("strict:")]
 
     def unplug(self, *devices):
         for device in devices:
@@ -148,7 +158,7 @@ class Guest:
         # Not screendump: with four vCPUs, QEMU 8.2 can deadlock on the dirty
         # bitmap. This is the memory the display controller scans out.
         path = os.path.join(self.tmp, "screen.raw")
-        width, height = SCREEN
+        width, height = self.size
         self.monitor("pmemsave", val=FRAMEBUFFER, size=width * height * 4, filename=path)
         with open(path, "rb") as file:
             data = file.read()
@@ -230,9 +240,61 @@ class Failure(Exception):
     pass
 
 
+def esp(guest):
+    return f"{guest.card}@@{ESP_OFFSET}"
+
+
+def start_noted(guest):
+    """The loader's note that a start has not reached the login window yet."""
+    return subprocess.run(["mdir", "-b", "-i", esp(guest), "::/PARTIDA.TRY"], capture_output=True).returncode == 0
+
+
+def check_header(guest):
+    """The kernel's own lines are beside the mascot: a start that stops at them leaves the loader's."""
+    width, _, pixels = guest.screen()
+
+    def lit(left, top, right, bottom):
+        return sum(max(pixels[(y * width + x) * 3:(y * width + x) * 3 + 3]) > 64
+                   for y in range(top, bottom) for x in range(left, right))
+
+    area = width - 320 - 32
+    column = min(area // 2, 480)
+    for line, name in enumerate(("Board", "CPU", "Memory", "Display", "SD card",
+                                 "Build", "Config", "Root", "USB", "Network")):
+        x = 32 + area // 2 + (line // 5 - 1) * column + 80
+        y = 120 + line % 5 * 34
+        if lit(x, y, x + column - 96, y + 16) < 100:  # "..." is a dozen pixels
+            raise Failure(f"boot header: nothing known on the line {name}")
+    if lit(width - 300, 20, width - 13, 290) < 10000:
+        raise Failure("boot header: no mascot")
+    print("ok   boot header complete", flush=True)
+    check_pages(width, pixels)
+
+
+def check_pages(width, pixels):
+    """The log below is an open book: consecutive page numbers, the odd one at the left."""
+    stripes = [0xFFFFFF, 0xFCEF70, 0x8ADFF9, 0x84D45A, 0xC2A6F2, 0xD64A30, 0x4668EC]
+
+    def pixel(x, y):
+        return int.from_bytes(pixels[(y * width + x) * 3:(y * width + x) * 3 + 3], "big")
+
+    half = (width // 8 - 8 - 2) // 2
+    if any(pixel((4 + half + 1) * 8, y) != 0x3C3C3C for y in range(320, 700, 20)):
+        raise Failure("boot log: no line between the two halves")
+    # Each page has the colour of its number; the one being written is filled.
+    left, right = ((4 + start + half - 4) * 8 for start in (0, half + 2))
+    colours = [pixel(x, 320) for x in (left, right)]
+    if colours[0] not in stripes or colours[1] != stripes[(stripes.index(colours[0]) + 1) % 7]:
+        raise Failure(f"boot log: page marks {colours} do not follow each other")
+    if sum(pixel(x + 3, 323) != 0 for x in (left, right)) != 1:
+        raise Failure("boot log: not one page being written")
+    print("ok   boot log in two pages, left to right", flush=True)
+
+
 def boot_to_shell(guest, timeout):
     guest.wait("XNU 12377 banner", re.compile(rb"Darwin Kernel Version 25\.\S+.*BCM2837"), timeout)
     guest.wait("SDHOST card", b"BCM2837SDHost: card ready", timeout)
+    check_header(guest)
     guest.wait("ext4 root", re.compile(rb"BSD root: disk0s2"), timeout)
     guest.wait("launchd", b"has started up", timeout)
     guest.wait("console login", b"(console)", timeout)
@@ -250,6 +312,9 @@ def test_boot(guest, args):
     written = guest.run("write to the card",
                         "dd if=/dev/urandom of=$HOME/qemu.t bs=65536 count=16; sync; cksum <$HOME/qemu.t",
                         re.compile(rb"\n(\d+) 1048576\s")).group(1)
+    # The loader notes each start on the card, and the note goes away with the login window.
+    # Restarted before that, the board would leave out its radios and its sound.
+    guest.until("start finished", lambda: not start_noted(guest), timeout)
     guest.type("sudo reboot")
     guest.wait("reboot requested", b"MACH Reboot", 600)
     boot_to_shell(guest, timeout)
@@ -280,7 +345,7 @@ def test_boot(guest, args):
     # Second boot, second report. A computer reads it off the card's FAT partition, and so does this.
     report = read_report(guest, args)
     missing = [line for line in (
-        "Placa:    " + BOARDS[os.path.basename(args.board)], "Cartão SD OK", "Tela OK", "USB OK",
+        "Partida OK", "Placa:    " + BOARDS[os.path.basename(args.board)], "Cartão SD OK", "Tela OK", "USB OK",
         "Som pela saída P2 PRONTO", "Programas que caíram OK",
     ) if " ".join(line.split()) not in report]
     if missing:
@@ -298,7 +363,7 @@ def read_report(guest, args, timeout=900):
     shutil.rmtree(kept, ignore_errors=True)
     os.mkdir(kept)
     deadline = time.monotonic() + timeout
-    fat = f"{guest.card}@@{ESP_OFFSET}"
+    fat = esp(guest)
     while True:
         # The newest one; only a boot after another one has the log of the boot before.
         listing = subprocess.run(["mdir", "-b", "-i", fat, "::/RELATORIO"], capture_output=True, text=True).stdout
@@ -436,6 +501,7 @@ def test_desktop(guest, args):
 
 def test_ethernet(guest, args):
     boot_to_shell(guest, args.timeout)
+    guest.run("start without radios and sound", "sysctl kern.bootargs", b"kern.bootargs: pdretry=1 wifi=0 bt=0 audio=0")
     guest.run("DHCP address on en0", DHCP, b"inet 192.168.7.2 ", args.timeout)
     # 1400 bytes span three packets. 462 make a 512-byte transfer, which only
     # ends if the driver sends a zero-length packet.
@@ -476,6 +542,10 @@ def main():
         subprocess.run(["cp", "--sparse=always", args.image, card], check=True)
         os.chmod(card, 0o644)
         os.truncate(card, 4 << 30)
+        if args.test == "ethernet":
+            # As if the start before this one had stopped half way.
+            subprocess.run(["mcopy", "-i", f"{card}@@{ESP_OFFSET}", "-", "::/PARTIDA.TRY"],
+                           input=b"starting\r\n", check=True)
         # QEMU maps no PWM block: tell the audio driver to keep it in RAM.
         dtb = os.path.join(tmp, "board.dtb")
         shutil.copy(args.dtb, dtb)
@@ -484,6 +554,8 @@ def main():
         guest = Guest(args, card, tmp)
         try:
             TESTS[args.test](guest, args)
+            if guest.faults():
+                raise Failure(f"accesses the Cortex-A53 refuses: {guest.faults()[:5]}")
         except Failure as failure:
             print(f"FAIL {failure}")
             if guest.process.poll() is None:
@@ -492,6 +564,7 @@ def main():
                 except Failure:
                     pass
             print(ANSI.sub(b"", guest.log[-4000:]).decode("latin1"))
+            print("\n".join(guest.faults()[:5]))
             return 1
         finally:
             guest.process.kill()

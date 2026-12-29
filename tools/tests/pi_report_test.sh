@@ -11,7 +11,7 @@ sed '/^# what the kernel log saver kept/,$d; /^work=/,/^number=/d; /^case .*boot
 
 work=$tmp number=1
 timeout() { shift; "$@"; }
-sysctl() { :; }
+sysctl() { echo "$bootargs"; }
 ifconfig() { :; }
 uptime() { echo up; }
 wifiutil() { [ "$1" != scan ] || { echo x >> "$tmp/scans"; cat "$tmp/wifi"; }; }
@@ -46,5 +46,11 @@ check "no scan after it worked" "$up" 'OK +2 rede' 'OK +1 aparelho'
 [ "$(wc -l < "$tmp/scans")" = "$before" ] || fail "scanned again"
 networks= devices=
 check "joined" "${up}BCM43430Wifi: joined\n" 'OK +conectado' 'OK +1 aparelho'
+grep -Eq '^Partida +OK' "$tmp/out" || fail "complete start"
+bootargs="pdretry=1 wifi=0 bt=0 audio=0 vchiq=0 -v"
+check "start without radios and sound" '' DESLIGADO DESLIGADO
+grep -Eq '^Partida +REDUZIDA' "$tmp/out" || fail "reduced start"
+[ "$(grep -Ec '^Som .*DESLIGADO' "$tmp/out")" = 2 ] || fail "sound of the reduced start"
+bootargs=
 echo '| "compatible" = <"raspberrypi,2-model-b-rev2">' > "$work/IOREG.TXT"
 check "board without radio" '' 'NÃO SE APLICA' 'NÃO SE APLICA'

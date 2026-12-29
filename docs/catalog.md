@@ -53,9 +53,9 @@ Regra: cada recurso entra com o seu teste automático, e o teste seguinte já fi
 
 | Etiqueta | Teste automático atual | Próximo teste |
 |---|---|---|
-| `BOOT` | Emulador: partida com o DTB de cada modelo. Captura da tela | Comparar a captura com as listras em tela cheia e as margens |
-| `LOADER` | Emulador: banner do XNU, memória e raiz montada; a queda por memória da tela aparece no QEMU 10 da CI | |
-| `KERNEL` | Emulador: quatro núcleos, terminal e reinício | Relatório: tempo de cada etapa da partida, comparado com a anterior |
+| `BOOT` | Emulador rigoroso, em 1360x768: partida com o DTB de cada modelo, dez linhas do cabeçalho preenchidas, mascote presente, log em páginas 1 / 2, 3 / 4 (também em `boot_pages_test.sh`, com o código do kernel); partida reduzida depois de uma que não terminou | Comparar a captura com as listras em tela cheia e as margens |
+| `LOADER` | Emulador: banner do XNU, memória e raiz montada; `PARTIDA.TRY` criado na partida e apagado no login | |
+| `KERNEL` | Emulador rigoroso: quatro núcleos, terminal e reinício; nenhum acesso que a Cortex-A53 recusa | Relatório: tempo de cada etapa da partida, comparado com a anterior |
 | `ARMIO` | Emulador: drivers carregados. CI: DTBs oficiais | |
 | `SD` | Emulador: leitura e escrita. CI: divisor de clock (`test_sdhci_divider.sh`) | Relatório: velocidade de leitura do cartão |
 | `SDIO`, `WIFI` | Relatório: driver, firmware e número de redes encontradas. CI: as linhas do relatório com rádio simulado (`pi_report_test.sh`) | Relatório: endereço IP e sinal, depois de conectado |
@@ -98,7 +98,8 @@ Cada linha compara com a versão anterior. A imagem mais nova fica em cima.
 
 | Versão | O que entrou | O que saiu ou mudou | Emulador | Placa (Pi 3B+) |
 |---|---|---|---|---|
-| `288e3b6` ([<kbd>build 859</kbd>](https://github.com/dbtechnologia/xnu-iokit-pi3/actions/runs/52425663145)) | Wi-Fi, Bluetooth LE e som HDMI; USB plug and play; cache de bibliotecas no ARM64; relatório automático; tabela de esperas com limites folgados; tela como memória normal; busca de redes e aparelhos no relatório; compositor que volta sozinho | User clients próprios de Wi-Fi e Bluetooth; papéis de parede de 2560x1600; pausa das listras de 1,5 s para 0,5 s; contagem do U-Boot de 1 s para zero; 109 arquivos de testes concluídos do XNU 7195 retirados | três modelos passam em partida, pendrive recolocado e relatório; rede e desktop com cache | entregue em 28-12-2026, aguardando teste |
+| Partida em páginas (depois de `288e3b6`) | Correção da parada no cabeçalho; hardware mostrado desde o U-Boot; log em páginas 1 / 2, 3 / 4; pânico sempre visível; partida reduzida; emulador rigoroso na CI | Limpeza do cabeçalho com `memset`; rolagem do log durante a partida; mapa EFI repetido | em teste | não testada |
+| `288e3b6` ([<kbd>build 859</kbd>](https://github.com/dbtechnologia/xnu-iokit-pi3/actions/runs/52425663145)) | Wi-Fi, Bluetooth LE e som HDMI; USB plug and play; cache de bibliotecas no ARM64; relatório automático; tabela de esperas com limites folgados; tela como memória normal; busca de redes e aparelhos no relatório; compositor que volta sozinho | User clients próprios de Wi-Fi e Bluetooth; papéis de parede de 2560x1600; pausa das listras de 1,5 s para 0,5 s; contagem do U-Boot de 1 s para zero; 109 arquivos de testes concluídos do XNU 7195 retirados | três modelos passam em partida, pendrive recolocado e relatório; rede e desktop com cache | parou no cabeçalho, logo no início do kernel (defeito 29) |
 | `9abb204` | Tela de partida com listras, Hexley e cabeçalho; som P2; cartão a 50 MHz; drivers com `-O2`; leitura de rede estacionada | Pontes USB duplicadas e o segundo servidor de som | três modelos passam | não testada |
 | `8ddecfa` | Desktop Argon; rede LAN7800 | | 3B+ e 3B passam | 1ª partida: tela preta com ponteiro. 2ª: tela de login sem teclado e mouse |
 | `76537b3` | Espera por USB que conecta tarde | | passa | console com prompt, teclado e mouse; rede ausente |

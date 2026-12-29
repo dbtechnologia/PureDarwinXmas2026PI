@@ -543,8 +543,29 @@ index e10599a..a26ffef 100644
  
  #if CONFIG_NETBOOT
  	if (flags & 1) {
+diff --git a/src/Kernel/xnu/bsd/vm/vm_unix.c b/src/Kernel/xnu/bsd/vm/vm_unix.c
+index a93080f..28712bd 100644
+--- a/src/Kernel/xnu/bsd/vm/vm_unix.c
++++ b/src/Kernel/xnu/bsd/vm/vm_unix.c
+@@ -742,7 +742,16 @@ log_stack_execution_failure(addr64_t vaddr, vm_prot_t prot)
+  * 2	- unthrottled logging of unexpected unnesting events
+  * 3+	- unthrottled logging of all unnesting events
+  */
++/*
++ * BCM2837 has no TPRO: every program's dyld writes to constant data of the
++ * shared cache as it starts, so one line per program would fill the console
++ * with an expected event. vm.shared_region_unnest_logging turns it back on.
++ */
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++int shared_region_unnest_logging = 0;
++#else
+ int shared_region_unnest_logging = 1;
++#endif
+ 
+ SYSCTL_INT(_vm, OID_AUTO, shared_region_unnest_logging, CTLFLAG_RW | CTLFLAG_LOCKED,
+     &shared_region_unnest_logging, 0, "");
 diff --git a/src/Kernel/xnu/config/Private.arm64.exports b/src/Kernel/xnu/config/Private.arm64.exports
-index 5acd4a3..bafe5e1 100644
+index 5acd4a3..5568379 100644
 --- a/src/Kernel/xnu/config/Private.arm64.exports
 +++ b/src/Kernel/xnu/config/Private.arm64.exports
 @@ -110,3 +110,6 @@ __ZN27IOGuardPageMemoryDescriptor8withSizeEm
@@ -622,7 +643,7 @@ index f51a871..498727f 100644
  	// This is done right away in reset vector for pre-KTRR devices
  	// Set low reset vector now that we are in the KTRR-free zone
 diff --git a/src/Kernel/xnu/osfmk/console/video_console.c b/src/Kernel/xnu/osfmk/console/video_console.c
-index aa4109b..f50b262 100644
+index aa4109b..032cd48 100644
 --- a/src/Kernel/xnu/osfmk/console/video_console.c
 +++ b/src/Kernel/xnu/osfmk/console/video_console.c
 @@ -102,6 +102,10 @@
@@ -636,7 +657,7 @@ index aa4109b..f50b262 100644
  #include <sys/kdebug.h>
  
  #include "iso_font.c"
-@@ -210,6 +214,38 @@ static unsigned int gc_par[MAXPARS], gc_numpars, gc_hanging_cursor, gc_attr, gc_
+@@ -210,6 +214,51 @@ static unsigned int gc_par[MAXPARS], gc_numpars, gc_hanging_cursor, gc_attr, gc_
  /* VT100 scroll region */
  static unsigned int gc_scrreg_top, gc_scrreg_bottom;
  
@@ -672,10 +693,23 @@ index aa4109b..f50b262 100644
 +static void gc_header_setup(void);
 +static void gc_header_save_picture(void);
 +
++/*
++ * Boot log pages: below the header the log fills the left half of the screen,
++ * then the right one, as an open book: 1 / 2, then 3 / 4.  Text uses the columns
++ * from gc_left up to gc_right.  gc_page is 0 for an ordinary, full width terminal.
++ */
++static unsigned int gc_page;
++static unsigned int gc_left, gc_right;
++static void gc_page_draw(void);
++static void gc_page_end(void);
++static void gc_page_reset(void);
++static boolean_t gc_page_wrap(unsigned char ch);
++static void gc_line_feed(void);
++
  enum vt100state_e {
  	ESnormal,               /* Nothing yet                             */
  	ESesc,                  /* Got ESC                                 */
-@@ -461,8 +497,10 @@ gc_enable( boolean_t enable )
+@@ -461,8 +510,10 @@ gc_enable( boolean_t enable )
  		VCPUTC_LOCK_UNLOCK();
  		splx( s );
  
@@ -687,19 +721,37 @@ index aa4109b..f50b262 100644
  
  		gc_ops.enable(TRUE);
  		gc_enabled           = TRUE;
-@@ -504,8 +542,10 @@ gc_initialize(struct vc_info * info)
+@@ -504,8 +555,8 @@ gc_initialize(struct vc_info * info)
  
  	gc_ops.initialize(info);
  
-+	gc_header_setup();
- 	gc_reset_vt100();
+-	gc_reset_vt100();
 -	gc_x = gc_y = 0;
-+	gc_x = 0;
-+	gc_y = gc_header_rows;
++	gc_header_setup();
++	gc_reset_screen();
  }
  
  static void
-@@ -651,8 +691,9 @@ gc_putc_esc(unsigned char ch)
+@@ -620,6 +671,7 @@ static void
+ gc_putc_charsizecmd(unsigned char ch)
+ {
+ 	gc_vt100state = ESnormal;
++	gc_page_end();
+ 
+ 	switch (ch) {
+ 	case '3':
+@@ -645,25 +697,26 @@ gc_putc_esc(unsigned char ch)
+ {
+ 	gc_vt100state = ESnormal;
+ 
++	/* a program that moves the cursor wants the whole screen */
++	if (ch == 'c' || ch == 'M' || ch == '7' || ch == '8') {
++		gc_page_end();
++	}
++
+ 	switch (ch) {
+ 	case '[':
+ 		gc_vt100state = ESsquare;
  		break;
  	case 'c':               /* Reset terminal        */
  		gc_reset_vt100();
@@ -711,7 +763,30 @@ index aa4109b..f50b262 100644
  		break;
  	case 'D':               /* Line feed		 */
  	case 'E':
-@@ -786,6 +827,8 @@ gc_putc_gotpars(unsigned char ch)
+-		if (gc_y >= gc_scrreg_bottom - 1) {
+-			gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-			gc_y = gc_scrreg_bottom - 1;
+-		} else {
+-			gc_y++;
+-		}
++		gc_line_feed();
+ 		if (ch == 'E') {
+-			gc_x = 0;
++			gc_x = gc_left;
+ 		}
+ 		break;
+ 	case 'H':               /* Set tab stop		 */
+@@ -752,6 +805,9 @@ gc_putc_gotpars(unsigned char ch)
+ 		return;
+ 	}
+ 	gc_vt100state = ESnormal;
++	if (ch != 'm') {
++		gc_page_end();
++	}
+ 	switch (ch) {
+ 	case 'A':               /* Up			 */
+ 		gc_y -= gc_par[0] ? gc_par[0] : 1;
+@@ -786,6 +842,8 @@ gc_putc_gotpars(unsigned char ch)
  		gc_y = gc_par[0] ? gc_par[0] - 1 : 0;
  		if (gc_relative_origin) {
  			gc_y += gc_scrreg_top;
@@ -720,7 +795,7 @@ index aa4109b..f50b262 100644
  		}
  		gc_hanging_cursor = 0;
  		break;
-@@ -797,7 +840,7 @@ gc_putc_gotpars(unsigned char ch)
+@@ -797,7 +855,7 @@ gc_putc_gotpars(unsigned char ch)
  		}
  		break;
  	case 'J':               /* Clear part of screen	 */
@@ -729,7 +804,7 @@ index aa4109b..f50b262 100644
  		break;
  	case 'K':               /* Clear part of line	 */
  		gc_clear_line(gc_x, gc_y, gc_par[0]);
-@@ -861,26 +904,30 @@ gc_putc_gotpars(unsigned char ch)
+@@ -861,26 +919,30 @@ gc_putc_gotpars(unsigned char ch)
  		}
  		break;
  	case 'r':               /* Set scroll region	 */
@@ -767,17 +842,80 @@ index aa4109b..f50b262 100644
  }
  
  static void
-@@ -979,7 +1026,8 @@ static void
+@@ -893,12 +955,14 @@ gc_putc_normal(unsigned char ch)
+ 	case '\b':              /* Backspace		 */
+ 		if (gc_hanging_cursor) {
+ 			gc_hanging_cursor = 0;
+-		} else if (gc_x > 0) {
++		} else if (gc_x > gc_left) {
+ 			gc_x--;
+ 		}
+ 		break;
+ 	case '\t':              /* Tab			 */
+-		if (gc_buffer_tab_stops) {
++		if (gc_page) {
++			gc_x = MIN(gc_left + ((gc_x - gc_left) / 8 + 1) * 8, gc_right - 1);
++		} else if (gc_buffer_tab_stops) {
+ 			while (gc_x < vinfo.v_columns && !gc_is_tab_stop(++gc_x)) {
+ 				;
+ 			}
+@@ -911,15 +975,10 @@ gc_putc_normal(unsigned char ch)
+ 	case 0x0b:
+ 	case 0x0c:
+ 	case '\n':              /* Line feed		 */
+-		if (gc_y >= gc_scrreg_bottom - 1) {
+-			gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-			gc_y = gc_scrreg_bottom - 1;
+-		} else {
+-			gc_y++;
+-		}
++		gc_line_feed();
+ 		break;
+ 	case '\r':              /* Carriage return	 */
+-		gc_x = 0;
++		gc_x = gc_left;
+ 		gc_hanging_cursor = 0;
+ 		break;
+ 	case 0x0e:  /* Select G1 charset (Control-N) */
+@@ -939,18 +998,19 @@ gc_putc_normal(unsigned char ch)
+ 	default:
+ 		if (ch >= ' ') {
+ 			if (gc_hanging_cursor) {
+-				gc_x = 0;
+-				if (gc_y >= gc_scrreg_bottom - 1) {
+-					gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-					gc_y = gc_scrreg_bottom - 1;
++				gc_hanging_cursor = 0;
++				if (gc_page) {
++					if (gc_page_wrap(ch)) {
++						break;
++					}
+ 				} else {
+-					gc_y++;
++					gc_x = 0;
++					gc_line_feed();
+ 				}
+-				gc_hanging_cursor = 0;
+ 			}
+ 			gc_paint_char(gc_x, gc_y, (ch >= 0x60 && ch <= 0x7f) ? ch + gc_charset[gc_charset_select]
+ 			    : ch, gc_attr);
+-			if (gc_x == vinfo.v_columns - 1) {
++			if (gc_x == (gc_page ? gc_right : vinfo.v_columns) - 1) {
+ 				gc_hanging_cursor = gc_wrap_mode;
+ 			} else {
+ 				gc_x++;
+@@ -979,7 +1039,9 @@ static void
  gc_reset_screen(void)
  {
  	gc_reset_vt100();
 -	gc_x = gc_y = 0;
 +	gc_x = 0;
 +	gc_y = gc_header_rows;
++	gc_page_reset();
  }
  
  static void
-@@ -1021,7 +1069,7 @@ static void
+@@ -1021,7 +1083,7 @@ static void
  gc_reset_vt100(void)
  {
  	gc_reset_tabs();
@@ -786,7 +924,7 @@ index aa4109b..f50b262 100644
  	gc_scrreg_bottom = vinfo.v_rows;
  	gc_attr = ATTR_NONE;
  	gc_charset[0] = gc_charset[1] = 0;
-@@ -1252,6 +1300,294 @@ gc_update_color(int color, boolean_t fore)
+@@ -1252,6 +1314,535 @@ gc_update_color(int color, boolean_t fore)
  	gc_ops.update_color(color, fore);
  }
  
@@ -801,7 +939,6 @@ index aa4109b..f50b262 100644
 +#define GC_HEADER_ROWS          20
 +#define GC_HEADER_MIN_WIDTH     1024
 +#define GC_HEADER_MIN_HEIGHT    600
-+#define GC_HEADER_PICTURE       280             /* pixels, from the right edge */
 +#define GC_HEADER_RULE          4               /* pixels, the seven stripes under the header; a blank row follows */
 +#define GC_HEADER_MARGIN        320             /* pixels, from the right edge: where text must end */
 +#define GC_HEADER_TITLES        2               /* System and Kernel: centred, large */
@@ -836,6 +973,7 @@ index aa4109b..f50b262 100644
 +
 +static char gc_header_text[VC_BOOT_HEADER_COUNT][GC_HEADER_TEXT];
 +static uint32_t *gc_header_picture;
++static unsigned int gc_header_picture_width;
 +
 +static void
 +gc_header_setup(void)
@@ -854,25 +992,28 @@ index aa4109b..f50b262 100644
 +	return (uint32_t *)(vinfo.v_baseaddr + y * vinfo.v_rowbytes) + x;
 +}
 +
-+/* The loader's picture is only in the framebuffer: keep it for when the screen comes back from a client */
++/*
++ * The loader's header, mascot and detected hardware, is only in the framebuffer:
++ * keep it for when the screen comes back from a client
++ */
 +static void
 +gc_header_save_picture(void)
 +{
-+	const unsigned int height = (GC_HEADER_ROWS - 1) * ISO_CHAR_HEIGHT - GC_HEADER_RULE;
++	const unsigned int height = (GC_HEADER_ROWS - 1) * ISO_CHAR_HEIGHT;
 +	uint32_t *picture;
 +
 +	if (gc_header_picture || !gc_header_rows || !vm_initialized) {
 +		return;
 +	}
-+	picture = kalloc_data(GC_HEADER_PICTURE * height * sizeof(uint32_t), Z_WAITOK);
++	picture = kalloc_data(vinfo.v_width * height * sizeof(uint32_t), Z_WAITOK);
 +	if (picture == NULL) {
 +		return;
 +	}
 +	for (unsigned int y = 0; y < height; y++) {
-+		memcpy(picture + y * GC_HEADER_PICTURE,
-+		    gc_header_pixel(vinfo.v_width - GC_HEADER_PICTURE, y),
-+		    GC_HEADER_PICTURE * sizeof(uint32_t));
++		memcpy(picture + y * vinfo.v_width, gc_header_pixel(0, y),
++		    vinfo.v_width * sizeof(uint32_t));
 +	}
++	gc_header_picture_width = (unsigned int)vinfo.v_width;
 +	gc_header_picture = picture;
 +}
 +
@@ -902,7 +1043,12 @@ index aa4109b..f50b262 100644
 +		    end ? (int)(end - build - 2) : 0, build + 2);
 +	}
 +	if (config != NULL) {
-+		snprintf(gc_header_text[VC_BOOT_HEADER_CONFIG], GC_HEADER_TEXT, "%s  arm64", config + 1);
++		uint32_t retry = 0;
++
++		/* the loader's word for a start without radios and sound, after one that did not finish */
++		PE_parse_boot_argn("pdretry", &retry, sizeof(retry));
++		snprintf(gc_header_text[VC_BOOT_HEADER_CONFIG], GC_HEADER_TEXT, "%s  arm64%s", config + 1,
++		    retry ? "  reduced start" : "");
 +	}
 +	if (SecureDTLookupEntry(NULL, "/", &root) == kSuccess &&
 +	    SecureDTGetProperty(root, "model", &model, &size) == kSuccess && size != 0) {
@@ -977,9 +1123,14 @@ index aa4109b..f50b262 100644
 +	const unsigned int end = (unsigned int)vinfo.v_width - GC_HEADER_MARGIN;
 +	const unsigned int area = end - GC_HEADER_LEFT;
 +	const unsigned int column = MIN(area / 2, GC_HEADER_COLUMN);
-+	const char *text = gc_header_text[line][0] ? gc_header_text[line] : "...";
++	const char *text = gc_header_text[line];
 +	unsigned int x, y, length;
 +	uint32_t color;
++
++	/* U-Boot already wrote what it detected; a driver replaces it */
++	if (text[0] == 0) {
++		return;
++	}
 +
 +	if (line < GC_HEADER_TITLES) {
 +		char title[GC_HEADER_TEXT];
@@ -1019,11 +1170,10 @@ index aa4109b..f50b262 100644
 +	gc_header_refresh();
 +	s = splhigh();
 +	VCPUTC_LOCK_LOCK();
-+	if (gc_header_picture) {
++	if (gc_header_picture && gc_header_picture_width == vinfo.v_width) {
 +		for (unsigned int y = 0; y < height - GC_HEADER_RULE; y++) {
-+			memset(gc_header_pixel(0, y), 0, (vinfo.v_width - GC_HEADER_PICTURE) * sizeof(uint32_t));
-+			memcpy(gc_header_pixel(vinfo.v_width - GC_HEADER_PICTURE, y),
-+			    gc_header_picture + y * GC_HEADER_PICTURE, GC_HEADER_PICTURE * sizeof(uint32_t));
++			memcpy(gc_header_pixel(0, y), gc_header_picture + y * gc_header_picture_width,
++			    gc_header_picture_width * sizeof(uint32_t));
 +		}
 +	}
 +	for (unsigned int y = height - GC_HEADER_RULE; y < height; y++) {
@@ -1036,8 +1186,237 @@ index aa4109b..f50b262 100644
 +	for (unsigned int line = 0; line < VC_BOOT_HEADER_COUNT; line++) {
 +		gc_header_line(line);
 +	}
++	gc_page_draw();
 +	VCPUTC_LOCK_UNLOCK();
 +	splx(s);
++}
++
++/*
++ * Boot log pages
++ * --------------
++ */
++#define GC_PAGE_GAP             2               /* columns, around the line between the halves */
++#define GC_PAGE_BADGE           4               /* columns, the number at the right corner of each half */
++#define GC_PAGE_INDENT          2               /* columns, where a wrapped line goes on */
++#define GC_PAGE_WORD            40              /* longest word moved whole to the next line */
++#define GC_PAGE_OLD             0x005F5F5F      /* text of the pages before these two */
++#define GC_PAGE_LINE            0x003C3C3C
++
++static unsigned int vc_margin;
++
++/* The first column of page's half, and the columns of text in each */
++static unsigned int
++gc_page_left(unsigned int page)
++{
++	return (page & 1) ? 0 : (vinfo.v_columns - GC_PAGE_GAP) / 2 + GC_PAGE_GAP;
++}
++
++static unsigned int
++gc_page_columns(void)
++{
++	return (vinfo.v_columns - GC_PAGE_GAP) / 2 - GC_PAGE_BADGE - 1;
++}
++
++static void
++gc_page_fill(unsigned int x, unsigned int y, unsigned int width, unsigned int height, uint32_t color)
++{
++	for (unsigned int row = 0; row < height; row++) {
++		uint32_t *pixel = gc_header_pixel(x, y + row);
++
++		for (unsigned int column = 0; column < width; column++) {
++			pixel[column] = color;
++		}
++	}
++}
++
++/* The page's number: filled while it is being written, outlined before and after */
++static void
++gc_page_number(unsigned int page, boolean_t filled)
++{
++	const uint32_t color = gc_header_stripes[(page - 1) % ARRAY_COUNT(gc_header_stripes)];
++	const unsigned int x = (vc_margin + gc_page_left(page) + gc_page_columns() + 1) * ISO_CHAR_WIDTH;
++	const unsigned int y = gc_header_rows * ISO_CHAR_HEIGHT;
++	const unsigned int width = GC_PAGE_BADGE * ISO_CHAR_WIDTH;
++	const unsigned int height = ISO_CHAR_HEIGHT + 12;
++	char text[12];
++	unsigned int start;
++
++	/* four digits fit; after 9999 the count goes on without the first ones */
++	snprintf(text, sizeof(text), "%u", page % 10000);
++	start = x + (width - (unsigned int)strlen(text) * ISO_CHAR_WIDTH) / 2;
++	gc_page_fill(x, y, width, height, color);
++	if (!filled) {
++		gc_page_fill(x + 2, y + 2, width - 4, height - 4, 0);
++	}
++	for (unsigned int i = 0; text[i] != 0; i++, start += ISO_CHAR_WIDTH) {
++		const unsigned char *glyph = iso_font + (unsigned char)text[i] * ISO_CHAR_HEIGHT;
++
++		for (unsigned int row = 0; row < ISO_CHAR_HEIGHT; row++) {
++			uint32_t *pixel = gc_header_pixel(start, y + 6 + row);
++
++			for (unsigned int column = 0; column < ISO_CHAR_WIDTH; column++) {
++				if ((glyph[row] >> column) & 1) {
++					pixel[column] = filled ? 0 : color;
++				}
++			}
++		}
++	}
++}
++
++/* Blanks one row of the page being written, on the screen and in the text buffer */
++static void
++gc_page_clear_row(unsigned int row)
++{
++	gc_page_fill((vc_margin + gc_left) * ISO_CHAR_WIDTH, row * ISO_CHAR_HEIGHT,
++	    (gc_right - gc_left) * ISO_CHAR_WIDTH, ISO_CHAR_HEIGHT, 0);
++	if (row < gc_buffer_rows && gc_right <= gc_buffer_columns) {
++		uint32_t index = row * gc_buffer_columns + gc_left;
++
++		memset(gc_buffer_attributes + index, ATTR_NONE, gc_right - gc_left);
++		memset(gc_buffer_characters + index, ' ', gc_right - gc_left);
++		memset(gc_buffer_colorcodes + index, gc_color_code, gc_right - gc_left);
++	}
++}
++
++/* The cursor came to a new row: blank it, and draw the line that parts new text from old below it */
++static void
++gc_page_row(void)
++{
++	gc_page_clear_row(gc_y);
++	if (gc_page > 2 && gc_y + 1 < gc_scrreg_bottom) {
++		gc_page_clear_row(gc_y + 1);
++		gc_page_fill((vc_margin + gc_left) * ISO_CHAR_WIDTH, (gc_y + 1) * ISO_CHAR_HEIGHT + 7,
++		    (gc_right - gc_left) * ISO_CHAR_WIDTH, 2,
++		    gc_header_stripes[(gc_page - 1) % ARRAY_COUNT(gc_header_stripes)]);
++	}
++}
++
++/* Two new pages: both halves get their numbers, and what they hold becomes old text */
++static void
++gc_page_spread(void)
++{
++	const unsigned int columns = gc_page_columns();
++
++	for (unsigned int page = gc_page; page < gc_page + 2 && gc_page > 1; page++) {
++		const unsigned int left = gc_page_left(page);
++		const unsigned int x = (vc_margin + left) * ISO_CHAR_WIDTH;
++
++		for (unsigned int row = gc_header_rows; row < vinfo.v_rows; row++) {
++			const char *text = "";
++
++			if (row < gc_buffer_rows && left + columns <= gc_buffer_columns) {
++				text = (const char *)gc_buffer_characters + row * gc_buffer_columns + left;
++			}
++			gc_header_puts(x, x + columns * ISO_CHAR_WIDTH, row * ISO_CHAR_HEIGHT, 1,
++			    GC_PAGE_OLD, FALSE, text, columns);
++		}
++	}
++	gc_page_number(gc_page, TRUE);
++	gc_page_number(gc_page + 1, FALSE);
++}
++
++/* The page is full: go on at the top of the next, always from left to right */
++static void
++gc_page_turn(void)
++{
++	const unsigned int column = gc_x - gc_left;
++
++	gc_page++;
++	gc_left = gc_page_left(gc_page);
++	gc_right = gc_left + gc_page_columns();
++	gc_x = gc_left + column;
++	gc_y = gc_scrreg_top;
++	if (gc_page & 1) {
++		gc_page_spread();
++	} else {
++		gc_page_number(gc_page - 1, FALSE);
++		gc_page_number(gc_page, TRUE);
++	}
++	gc_page_row();
++}
++
++static void
++gc_line_feed(void)
++{
++	if (gc_y < gc_scrreg_bottom - 1) {
++		gc_y++;
++		if (gc_page) {
++			gc_page_row();
++		}
++	} else if (gc_page) {
++		gc_page_turn();
++	} else {
++		gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
++		gc_y = gc_scrreg_bottom - 1;
++	}
++}
++
++/*
++ * The row is full and ch comes next: go on below, indented, with the word that
++ * did not fit.  TRUE if ch was the space between two words, which nobody needs.
++ */
++static boolean_t
++gc_page_wrap(unsigned char ch)
++{
++	unsigned char word[GC_PAGE_WORD];
++	unsigned int length = 0;
++
++	if (ch != ' ' && gc_y < gc_buffer_rows && gc_right <= gc_buffer_columns) {
++		const unsigned char *end = gc_buffer_characters + gc_y * gc_buffer_columns + gc_right;
++
++		while (length < GC_PAGE_WORD && end[-1 - (int)length] != ' ') {
++			length++;
++		}
++		if (length == GC_PAGE_WORD) {
++			length = 0;     /* a longer one is cut */
++		}
++		memcpy(word, end - length, length);
++		for (unsigned int i = 0; i < length; i++) {
++			gc_paint_char(gc_right - length + i, gc_y, ' ', ATTR_NONE);
++		}
++	}
++	gc_x = gc_left;
++	gc_line_feed();
++	gc_x += GC_PAGE_INDENT;
++	for (unsigned int i = 0; i < length; i++) {
++		gc_paint_char(gc_x++, gc_y, word[i], gc_attr);
++	}
++	return ch == ' ';
++}
++
++/* A cleared screen starts again at page 1 */
++static void
++gc_page_reset(void)
++{
++	gc_page = gc_header_rows ? 1 : 0;
++	gc_left = 0;
++	gc_right = gc_page ? gc_page_columns() : vinfo.v_columns;
++}
++
++static void
++gc_page_draw(void)
++{
++	if (gc_page) {
++		gc_page_fill((vc_margin + gc_page_left(2) - GC_PAGE_GAP / 2) * ISO_CHAR_WIDTH - 1,
++		    gc_header_rows * ISO_CHAR_HEIGHT, 2,
++		    (vinfo.v_rows - gc_header_rows) * ISO_CHAR_HEIGHT, GC_PAGE_LINE);
++		gc_page_spread();
++	}
++}
++
++/* The boot log is over: a program draws on the terminal, which gets the full width */
++static void
++gc_page_end(void)
++{
++	if (gc_page) {
++		gc_page = 0;
++		gc_left = 0;
++		gc_right = vinfo.v_columns;
++		gc_clear_screen(0, gc_header_rows, gc_header_rows, vinfo.v_rows, 2);
++		gc_x = 0;
++		gc_y = gc_header_rows;
++		gc_hanging_cursor = 0;
++	}
 +}
 +
 +/* For the drivers: what was found on one of the header's lines */
@@ -1081,7 +1460,34 @@ index aa4109b..f50b262 100644
  extern void serial_putc(char);
  
  // draws without the uart mirror, for text the uart already printed
-@@ -1329,6 +1665,11 @@ static uint32_t vc_colors[8][4] = {
+@@ -1260,8 +1851,14 @@ vc_draw_char(char c)
+ {
+ 	if (gc_initialized && gc_enabled && !gc_panic_muted) {
+ 	    spl_t s;
++	    boolean_t locked = TRUE;
+ 	    s = splhigh();
+-		VCPUTC_LOCK_LOCK();
++		/* The other cpus are stopped, and this one may hold the lock: a panic never waits for it */
++		if (panic_active()) {
++			locked = lck_ticket_lock_try(&vcputc_lock, &vconsole_lck_grp);
++		} else {
++			VCPUTC_LOCK_LOCK();
++		}
+ 		if (gc_enabled) {
+ 			gc_hide_cursor(gc_x, gc_y);
+ 			gc_putchar(c);
+@@ -1270,7 +1867,9 @@ vc_draw_char(char c)
+ #if SCHED_HYGIENE_DEBUG
+ 		abandon_preemption_disable_measurement();
+ #endif /* SCHED_HYGIENE_DEBUG */
+-		VCPUTC_LOCK_UNLOCK();
++		if (locked) {
++			VCPUTC_LOCK_UNLOCK();
++		}
+ 		splx(s);
+ 	}
+ }
+@@ -1329,6 +1928,11 @@ static uint32_t vc_colors[8][4] = {
  static uint32_t vc_color_fore = 0;
  static uint32_t vc_color_back = 0;
  
@@ -1093,7 +1499,7 @@ index aa4109b..f50b262 100644
  /*
   * New Rendering code from Michel Pollet
   */
-@@ -1479,7 +1820,7 @@ vc_paint_char_8(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+@@ -1479,7 +2083,7 @@ vc_paint_char_8(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
  	}
  	where = (uint32_t*)(vinfo.v_baseaddr +
  	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
@@ -1102,7 +1508,7 @@ index aa4109b..f50b262 100644
  
  	if (!attrs) {
  		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attr? FLY !*/
-@@ -1547,7 +1888,7 @@ vc_paint_char_16(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+@@ -1547,7 +2151,7 @@ vc_paint_char_16(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
  	}
  	where = (uint32_t*)(vinfo.v_baseaddr +
  	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
@@ -1111,7 +1517,7 @@ index aa4109b..f50b262 100644
  
  	if (!attrs) {
  		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
-@@ -1617,7 +1958,7 @@ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+@@ -1617,7 +2221,7 @@ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
  	}
  	where = (uint32_t*)(vinfo.v_baseaddr +
  	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
@@ -1120,7 +1526,7 @@ index aa4109b..f50b262 100644
  
  	if (!attrs) {
  		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
-@@ -1769,7 +2110,7 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
+@@ -1769,7 +2373,7 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
  
  	where = (uint32_t*)(vinfo.v_baseaddr +
  	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
@@ -1129,7 +1535,7 @@ index aa4109b..f50b262 100644
  	for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
  		switch (vinfo.v_depth) {
  		case 8:
-@@ -2863,8 +3204,9 @@ gc_pause( boolean_t pause, boolean_t graphics_now )
+@@ -2863,8 +3467,9 @@ gc_pause( boolean_t pause, boolean_t graphics_now )
  static void
  vc_initialize(__unused struct vc_info * vinfo_p)
  {
@@ -1141,15 +1547,41 @@ index aa4109b..f50b262 100644
  	vinfo.v_rowscanbytes = ((vinfo.v_depth + 7) / 8) * vinfo.v_width;
  	vc_uiscale = vinfo.v_scale;
  	if (vc_uiscale > kMaxProgressData) {
-@@ -2947,6 +3289,7 @@ vc_panic_takeover(void)
+@@ -2919,6 +3524,24 @@ vc_panic_takeover(void)
+ {
+ 	vm_offset_t base = vc_panic_fb.base;
+ 
++	/*
++	 * Before a display driver there is only the firmware's framebuffer. A panic
++	 * that comes before the console took the screen would leave the loader's
++	 * last picture there, with no word of what happened.
++	 */
++	if (base == 0 && gc_initialized && !gc_enabled && !gc_acquired && !gc_panic_console &&
++	    vinfo.v_baseaddr != 0 && vinfo.v_depth != 0) {
++		gc_panic_console = TRUE;
++		vc_progress_enable = FALSE;
++		gc_reset_screen();
++		gc_ops.clear_screen(0, 0, gc_header_rows, vinfo.v_rows, 2);
++		gc_page_draw();
++		gc_enabled = TRUE;
++		disableConsoleOutput = FALSE;
++		(void)switch_to_video_console();
++		return;
++	}
++
+ 	// the font must already be rendered for 32 bit pixels
+ 	if (base == 0 || gc_panic_console || !gc_initialized || vc_rendered_font == NULL ||
+ 	    vc_rendered_char_size != ISO_CHAR_HEIGHT * ISO_CHAR_WIDTH * 4) {
+@@ -2947,6 +3570,8 @@ vc_panic_takeover(void)
  	gc_ops.show_cursor  = vc_reverse_cursor;
  	gc_ops.update_color = vc_update_color;
  	gc_ops.initialize(&vinfo);
 +	gc_header_rows = 0;     // the report needs every row
++	gc_page = gc_left = 0;
  
  	// the old text buffer has the firmware console's size, leak it rather than free it here
  	gc_buffer_attributes = NULL;
-@@ -2960,6 +3303,11 @@ vc_panic_takeover(void)
+@@ -2960,6 +3585,11 @@ vc_panic_takeover(void)
  	gc_reset_vt100();
  	gc_x = gc_y = 0;
  	gc_ops.clear_screen(0, 0, 0, vinfo.v_rows, 2);
@@ -1161,6 +1593,25 @@ index aa4109b..f50b262 100644
  	gc_enabled = TRUE;
  	disableConsoleOutput = FALSE;
  	// serial=3 leaves the console on the uart, vcputc mirrors to it anyway
+@@ -3051,13 +3681,17 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 			gc_acquired = TRUE;
+ 		} else {
+ 			if (makeMapping) {
+-#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
++#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || defined(BCM2837)
+ 				/*
+ 				 * Framebuffers would normally use VM_WIMG_RT, which
+ 				 * io_map doesn't support.  However this buffer is set up
+ 				 * by the bootloader and doesn't require D$ cleaning, so
+ 				 * VM_WIMG_RT and VM_WIMG_WCOMB are functionally
+ 				 * equivalent.
++				 *
++				 * BCM2837: VM_WIMG_IO is Device memory, where the
++				 * Cortex-A53 takes an alignment fault on the DC ZVA
++				 * of memset() and on every unaligned access.
+ 				 */
+ 				unsigned int flags = VM_WIMG_WCOMB;
+ #else
 diff --git a/src/Kernel/xnu/osfmk/vm/vm_compressor.c b/src/Kernel/xnu/osfmk/vm/vm_compressor.c
 index e9a562a..11e73a9 100644
 --- a/src/Kernel/xnu/osfmk/vm/vm_compressor.c
@@ -1382,24 +1833,3 @@ index 9a0eac0..4c51889 100644
  #define BCM2837
  // the generic timer arrives as an FIQ through the SoC's per-core interrupt block, sleh_fiq() takes it as is.
  // Device interrupts go through the legacy controller, PDBcm2835IC in the platform expert
-diff --git a/src/Kernel/xnu/bsd/vm/vm_unix.c b/src/Kernel/xnu/bsd/vm/vm_unix.c
-index a93080f22..28712bd12 100644
---- a/src/Kernel/xnu/bsd/vm/vm_unix.c
-+++ b/src/Kernel/xnu/bsd/vm/vm_unix.c
-@@ -742,7 +742,16 @@ log_stack_execution_failure(addr64_t vaddr, vm_prot_t prot)
-  * 2	- unthrottled logging of unexpected unnesting events
-  * 3+	- unthrottled logging of all unnesting events
-  */
-+/*
-+ * BCM2837 has no TPRO: every program's dyld writes to constant data of the
-+ * shared cache as it starts, so one line per program would fill the console
-+ * with an expected event. vm.shared_region_unnest_logging turns it back on.
-+ */
-+#if defined(ARM64_BOARD_CONFIG_BCM2837)
-+int shared_region_unnest_logging = 0;
-+#else
- int shared_region_unnest_logging = 1;
-+#endif
- 
- SYSCTL_INT(_vm, OID_AUTO, shared_region_unnest_logging, CTLFLAG_RW | CTLFLAG_LOCKED,
-     &shared_region_unnest_logging, 0, "");

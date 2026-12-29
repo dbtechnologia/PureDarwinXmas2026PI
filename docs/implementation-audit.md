@@ -250,6 +250,42 @@ O sintoma é igual ao das duas partidas do Pi 3B+ com a versão `8ddecfa`. Não 
 
 A Cortex-A53 da placa segue a mesma regra. É uma causa plausível da tela preta com ponteiro no 3B+ com a versão `8ddecfa`, ainda não confirmada na placa.
 
+### 9.12 Partida que parava no cabeçalho
+
+No Pi 3B+, a imagem `288e3b6` parou com o cabeçalho na tela e só o cursor abaixo dele (fotos de 29-12-2026). Os três modelos usam o mesmo caminho do kernel, portanto a falha vale para todos.
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `KERNEL` | **Causa da parada.** O kernel limpava a faixa do cabeçalho com `memset`. A tela estava mapeada como memória de dispositivo, e nela a instrução `DC ZVA`, usada pelo `memset` com zeros a partir de 128 bytes, é uma falha de alinhamento | O console mapeia a tela com `VM_WIMG_WCOMB`, que é memória normal sem cache, como o `IOGOPFramebuffer` já fazia. O `memset` do cabeçalho saiu | `osfmk/console/video_console.c`; `osfmk/arm64/bzero.s`; Arm ARM, `DC ZVA` |
+| `KERNEL` | A falha acontecia com a trava do console fechada. O texto do pânico esperava pela mesma trava, e nada aparecia | Durante um pânico, a escrita na tela tenta a trava e segue sem ela. Se o console ainda não assumiu a tela, o pânico o liga | `vc_draw_char`, `vc_panic_takeover` |
+| `TESTE` | O QEMU comum não gera essa falha, e o próprio código dele avisa disso. Por isso a imagem passou na CI | `tools/qemu-strict`: o mesmo QEMU com duas conferências da Cortex-A53, `DC ZVA` em memória de dispositivo e acesso exclusivo fora de memória com cache. Qualquer ocorrência reprova o teste | `target/arm/tcg/helper-a64.c`; `tools/qemu-strict/memory-types.patch` |
+| `BOOT` | O cabeçalho aparecia com "..." até o kernel detectar cada parte | O U-Boot preenche as dez linhas pelo DTB do firmware e pelo cartão. O kernel só troca a linha quando tem um dado melhor | `drivers/video/vidconsole-uclass.c`; tabela abaixo |
+| `LOADER` | A imagem da tela podia ficar no cache do processador na passagem para o kernel | O carregador grava a faixa da tela na memória antes do salto | `src/main.c`, `arm64_clean_to_poc` |
+| `LOADER` | O mapa EFI era impresso a cada leitura e empurrava as linhas úteis para fora da tela | Só a primeira leitura é impressa | `src/app.c` |
+| `BOOT`, `LOG` | Uma parada causada por rádio ou som se repetia a cada tentativa | **Partida reduzida.** O carregador cria `PARTIDA.TRY` na partição FAT, e o relatório apaga o arquivo quando a janela de login aparece. Se ele ainda existe na partida seguinte, Wi-Fi, Bluetooth e som ficam desligados só naquela vez, e o cabeçalho mostra `reduced start` | `boot_retry_apply` em `src/main.c`; `nix/image/pi-report.sh` |
+
+#### Log da partida em páginas
+
+| Etiqueta | Comportamento | Onde |
+|---|---|---|
+| `BOOT` | Abaixo do cabeçalho o log usa duas metades, como um livro aberto: 1 / 2, depois 3 / 4, 5 / 6 e assim por diante, sempre da esquerda para a direita | `gc_page_turn` em `osfmk/console/video_console.c` |
+| `BOOT` | O número fica no canto direito de cada metade: cheio na página que está sendo escrita, com contorno na outra. As cores seguem as listras | `gc_page_number` |
+| `BOOT` | Quando começa um novo par, o texto antigo das duas metades fica apagado e é coberto linha a linha. Uma linha colorida separa o novo do antigo | `gc_page_spread`, `gc_page_row` |
+| `BOOT` | Uma linha comprida continua abaixo, com recuo e sem cortar palavras | `gc_page_wrap` |
+| `BOOT` | As páginas terminam quando um programa move o cursor, como a linha de comando. O terminal passa a usar a largura toda | `gc_page_end` |
+
+Não há rolagem durante a partida: as últimas linhas antes de uma parada continuam na tela, com a página anterior ao lado. `tools/tests/boot_pages_test.sh` compila esse mesmo código do kernel e confere 12 páginas em cinco tamanhos de tela.
+
+A causa foi reproduzida: a própria imagem `288e3b6`, no emulador rigoroso, para no mesmo ponto da foto com `DC ZVA on Device memory` e `Unaligned kernel data abort`.
+
+O que o U-Boot reconhece em cada modelo, antes do kernel:
+
+| Linha | Pi 2B v1.2 | Pi 3B | Pi 3B+ | De onde vem |
+|---|---|---|---|---|
+| `CPU` | BCM2837, 4 núcleos | BCM2837, 4 núcleos | BCM2837B0, 4 núcleos | modelo no DTB |
+| `USB` e `Network` | LAN9514 | LAN9514 e BCM43438 | LAN7800 e CYW43455 | nós `usb424,ec00`, `usb424,7800` e `brcm,bcm4329-fmac` |
+| `Memory`, `Display`, `SD card` | medido | medido | medido | U-Boot: memória, tela HDMI e cartão |
+
 ## Fontes que não puderam ser abertas
 
 - **BCM2835 ARM Peripherals** (`datasheets.raspberrypi.com`): bloqueado pela rede deste ambiente. A cópia encontrada na web estava cortada antes do capítulo de USB. Os registradores vieram dos drivers do Linux, do FreeBSD e do U-Boot.
