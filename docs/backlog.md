@@ -23,7 +23,7 @@ Este backlog substitui a lista resumida. A ordem é por dependência: boot e pro
 A imagem inicializa até o shell root em QEMU `raspi3b` (veja [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md)). Itens marcados `[x]` têm teste automático em QEMU; **nenhum item tem teste físico**, e a regra de conclusão do plano continua exigindo-o. A prioridade passa a ser o boot no Pi 3B+ real e, em seguida, a Ethernet.
 
 ## A. Boot, firmware e identidade
-- [ ] Tratar Pi 2 Model B v1.1 (BCM2836/Cortex-A7/ARMv7) como alvo separado: kernel, loader, toolchain, Nix e userland de 32 bits.
+- O Pi 2 Model B v1.0/v1.1 (BCM2836, 32 bits) está fora do alvo deste projeto.
 - [ ] Validar Pi 2 Model B v1.3 (BCM2837B0) usando o DTB Pi 2B e confirmar clock/thermal via FDT/firmware.
 - [ ] Validar Pi 3 Model B com BCM2837 e BCM2837B0; não assumir um único SoC para todos os lotes.
 - [x] Confirmar que a imagem contém `bcm2710-rpi-2-b.dtb`, `bcm2710-rpi-3-b.dtb` e `bcm2710-rpi-3-b-plus.dtb`, com leitura de volta da partição FAT.
@@ -35,6 +35,8 @@ A imagem inicializa até o shell root em QEMU `raspi3b` (veja [<kbd>evidência d
 - [ ] `HORA`: guardar a última hora conhecida no cartão, para a partida sem rede não voltar a 1970. Escrito; falta o teste no emulador e na placa.
 - [ ] `RELOGIO`: pedir ao firmware a velocidade máxima do processador e mostrar temperatura, velocidade e alimentação. Escrito e compilado; falta o teste no emulador e na placa.
 - [ ] `ACASO`: semente do kernel vinda do gerador de números aleatórios da placa. Escrito e compilado; falta o teste no emulador e na placa.
+
+- [ ] `USB`: `GAHBCFG` no valor da Broadcom e fila de recepção de 774 palavras. Escrito em 2027-01-02; só a placa mostra o efeito ([<kbd>auditoria, 9.19</kbd>](implementation-audit.md)).
 
 ## B. XNU, IOKit, CPU e interrupções
 - [x] Auditar aplicação dos patches XNU/IOKit na árvore XNU 12377.
