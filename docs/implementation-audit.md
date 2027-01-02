@@ -100,7 +100,7 @@ O travamento de USB da seção 3 também atrasaria essa etapa. Não há registro
 | Servidor de som | Havia um segundo `coreaudiod` em `coreaudio/`, fora da imagem | Diretório removido; vale o do PureDarwin | `src/Userspace/Daemons/coreaudiod` | Emulador |
 | Primeiro som | O driver do P2 chamava `_disable_preemption`, que o kernel ARM64 não exporta. O gerador do Kernel Collection troca o símbolo ausente por `panic()`: o sistema cairia na primeira nota | Símbolos exportados em `Private.arm64.exports`, como já é no x86. O build agora falha com qualquer símbolo não resolvido que não esteja em uma lista curta | XNU `Libkern.x86_64.exports` | Compila |
 | Som pelo HDMI | Faltavam o canal com o firmware e o cliente de áudio | Seção 9.3 | Linux `bcm2835-audio` | Compila: o emulador não tem VideoCore |
-| Aceleração gráfica (V3D) | Não entregue | Seção 9.7 | Linux `drm/vc4` | Fora |
+| Aceleração gráfica (V3D) | Não entregue | Seções 9.7 e 9.19 | Linux `drm/vc4` | Imagem seguinte |
 | Wi-Fi (3B e 3B+) | Driver fora do build e sem ligação com os menus | Seção 9.1 | Linux `brcmfmac` | Compila: o emulador não tem rádio |
 | Bluetooth (3B e 3B+) | Driver fora do build e com pilha própria | Seção 9.2 | Linux `btbcm` e `hci_bcm` | Compila: o emulador não tem rádio |
 
@@ -201,6 +201,8 @@ Vale para as portas dos hubs internos do LAN9514 (Pi 2B e 3B) e do LAN7515 (3B+)
 ### 9.7 Aceleração gráfica: fora por falta de quem a use
 
 `iokit/BCM2837V3D` existe, mas o desktop do PureDarwin para ARM64 não tem uma interface gráfica capaz de usá-lo nesta placa. As opções conhecidas passam por Mesa e DRM, que `docs/gpu-opengl-plan.md` proíbe como substitutos. O desktop continua desenhado pela CPU.
+
+Atualização de 2027-01-02: esta conclusão mudou. Veja a linha `3D` da seção 9.19.
 
 ### 9.8 Esperas
 
@@ -348,12 +350,28 @@ Os programas da imagem já pediam estas funções, e o kernel não respondia. O 
 
 Ainda sem prova física. No emulador não existem relógio variável, HDMI nem câmera.
 
+### 9.19 Releitura de 2027-01-02: manuais que não abriam antes e o sistema antigo
+
+Pedidos, anotações, links e o histórico do sistema antigo (XNU 7195), que rodou em uma placa real, foram relidos e comparados com o código atual.
+
+| Etiqueta | O que a releitura mostrou | Solução | Referência |
+|---|---|---|---|
+| `USB` | A Broadcom mudou os bits [4:1] do registrador `GAHBCFG`. O driver escrevia o valor comum de outros chips, que aqui quer dizer rajada de 1 palavra, a mais lenta, e fim de transferência avisado sem esperar os dados chegarem à memória. Uma tecla podia ser lida antes de chegar. O emulador não imita isso | Rajada de 4 e bit 4 ligado (`0x10`), como faz o Linux | BCM2835 ARM Peripherals, 15.2; `dwc2_set_bcm_params` |
+| `USB` | A fila de recepção tinha 532 palavras | 774, como no Linux, das 4096 que o chip tem | BCM2835 ARM Peripherals, 15.1 |
+| `SOM` | No sistema antigo o som falhava até a thread que toca entrar na classe de tempo real. A solução não tinha vindo para este sistema | `coreaudiod` usa `THREAD_TIME_CONSTRAINT_POLICY`. Ele, a sessão gráfica e o Bluetooth são `Interactive` no launchd | commit `c823d6f` |
+| `SOM` | Com nada tocando, o servidor de som acordava 100 vezes por segundo para cada saída | Sem programa conectado, a thread dorme até um se conectar | `coreaudiod.c` |
+| `REDE` | O manual do LAN7800 confirma: `BIR` em 0 responde com pacote vazio e em 1 com NAK; o limite de rajada precisa ser maior que o maior quadro | O driver já segue as duas regras | LAN7800, DS00001992H, 5.3.3 e 15.1.3 |
+| `BIBLIOTECAS` | Com `-O2`, a CommonCrypto devolvia uma tabela vazia: a função que a prepara está declarada `__pure__`, e o compilador apagava a preparação. A criação da senha voltava ao início e a rede reiniciava sem parar. A Security leva uma cópia própria da mesma biblioteca | A declaração sai nas duas cópias | `digestTableFix`, em `nix/arm64.nix` |
+| `TESTE` | Um programa podia cair e ser reiniciado sem reprovar o teste | `no_crashes` reprova se houver qualquer relatório de queda | `tools/qemu_boot_test.py` |
+| `3D` | O sistema antigo desenhou OpenGL 2.1 e OpenGL ES 2.0 pelo V3D em um Pi 3 real. A seção 9.7 tratava isso como fora do projeto | O 3D está decidido para a imagem seguinte, a partir desse trabalho | commits `a01c638` e `8ed16f8` |
+
+Já estavam no código atual: relógio e DMA do som no conector (`37b2e1e`), recuperação da rede do LAN9514 (`ab27da0`, `e6e254f`, `ed1e29b`, `00c8d4d`) e descanso do primeiro núcleo (`2310534`).
+
+Nenhuma dessas correções tem prova física ainda.
+
 ## Fontes que não puderam ser abertas
 
-- **BCM2835 ARM Peripherals** (`datasheets.raspberrypi.com`): bloqueado pela rede deste ambiente. A cópia encontrada na web estava cortada antes do capítulo de USB. Os registradores vieram dos drivers do Linux, do FreeBSD e do U-Boot.
-- **Datasheet do LAN7800** (`ww1.microchip.com`): bloqueado. O significado de `BIR` vem dos drivers `lan78xx.c` e `if_muge.c`.
-
-O databook do DWC2 é da Synopsys e não é público.
+O databook do DWC2 é da Synopsys e não é público. Em 2027-01-02, estas páginas recusaram a leitura automática: `raspberrypi.com/documentation` e as páginas de produto do Pi 2B e do Pi 3B+ (erro 403; os mesmos textos foram lidos no repositório `raspberrypi/documentation`), o guia de segurança da Apple (erro 429) e o commit do U-Boot em `src.whiteboxsystems.nl` (erro 502).
 
 ## Próximos passos
 

@@ -173,7 +173,14 @@ enum {
 	kGOTGCTL_HSTSETHNPEN = 1U << 10,
 
 	kGAHBCFG_GLBLINTRMSK  = 1U << 0,
-	kGAHBCFG_HBURSTLEN_INCR4 = 3U << 1,
+	// Broadcom changed bits [4:1] of this register (BCM2835 ARM Peripherals,
+	// 15.2, "USB_GAHBCFG"). [2:1] is the longest AXI burst, inverted: 0 is a
+	// burst of 4 and 3, what other chips call INCR4, is a burst of 1. [4]
+	// holds the end of a transfer back until its data is in memory; without
+	// it the interrupt can come before the bytes. Linux writes 0x10 too
+	// (dwc2_set_bcm_params).
+	kGAHBCFG_BCM_BURST_4     = 0U << 1,
+	kGAHBCFG_BCM_WAIT_WRITES = 1U << 4,
 	kGAHBCFG_DMAENABLE    = 1U << 5,
 
 	kGUSBCFG_PHYIF          = 1U << 3,

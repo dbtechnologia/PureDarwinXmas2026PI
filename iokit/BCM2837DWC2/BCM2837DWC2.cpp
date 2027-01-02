@@ -56,8 +56,8 @@ OSDefineMetaClassAndStructors(BCM2837DWC2, IOService);
  */
 #define kBCM2837BusAddressBase  0xc0000000ULL
 
-// FIFO depths in 32-bit words, from u-boot's dwc2.h defaults for this core.
-#define kDWC2RxFIFOSize         (516 + 16)
+// FIFO depths in 32-bit words. The core has 4096 (BCM2835 ARM Peripherals, 15.1).
+#define kDWC2RxFIFOSize         774   // Linux, dwc2_set_bcm_params: room for isochronous packets too
 #define kDWC2NPTxFIFOSize       0x100
 #define kDWC2PTxFIFOSize        0x200
 
@@ -439,10 +439,8 @@ BCM2837DWC2::coreInit(void)
 
 	switch (arch) {
 	case kHWCFG2_ARCH_INT_DMA:
-		ahbcfg |= kGAHBCFG_HBURSTLEN_INCR4 | kGAHBCFG_DMAENABLE;
-		break;
 	case kHWCFG2_ARCH_EXT_DMA:
-		ahbcfg |= kGAHBCFG_HBURSTLEN_INCR4 | kGAHBCFG_DMAENABLE;
+		ahbcfg |= kGAHBCFG_BCM_BURST_4 | kGAHBCFG_BCM_WAIT_WRITES | kGAHBCFG_DMAENABLE;
 		break;
 	case kHWCFG2_ARCH_SLAVE_ONLY:
 	default:
@@ -2309,7 +2307,11 @@ BCM2837DWC2::splitRead(DWC2Endpoint *ep, void *dst, uint32_t len,
 	__asm__ volatile ("dmb ish" ::: "memory");
 	fSplitClaimed[chan - kDWC2SplitFirst] = false;
 
-	if (split.result != kIOReturnSuccess && failLogAllowed()) {
+	// A line on the console takes a while with the processor to itself, long
+	// enough to lose the next report. So losses are told at 1, 2, 4, 8...
+	const bool lost = split.result == kIOReturnOverrun;
+	if (split.result != kIOReturnSuccess &&
+	    (!lost || (fSplitsLost & (fSplitsLost - 1)) == 0) && failLogAllowed()) {
 		IOLog("BCM2837DWC2: interrupt IN of device %u endpoint %u: %s (HCINT=%#x, "
 		      "%u lost so far)\n", ep->devAddr, ep->epNum,
 		    split.result == kIOReturnOverrun ? "fetched too late, asking for the state" :

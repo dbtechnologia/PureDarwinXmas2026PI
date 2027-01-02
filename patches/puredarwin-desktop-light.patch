@@ -2112,6 +2112,19 @@ index 4a8ac7f3a..4f70ca3d3 100644
      [_title release];
      [_message release];
      [_check release];
+diff --git a/src/Userspace/Argon/argon-session/org.puredarwin.argon.plist b/src/Userspace/Argon/argon-session/org.puredarwin.argon.plist
+index c05130007..164451a66 100644
+--- a/src/Userspace/Argon/argon-session/org.puredarwin.argon.plist
++++ b/src/Userspace/Argon/argon-session/org.puredarwin.argon.plist
+@@ -35,5 +35,8 @@
+ 	</dict>
+ 	<key>ThrottleInterval</key>
+ 	<integer>5</integer>
++	<!-- the person waits for it: a standard daemon reads the disk behind everything else -->
++	<key>ProcessType</key>
++	<string>Interactive</string>
+ </dict>
+ </plist>
 diff --git a/src/Userspace/Argon/loginwindow/SecurityAgent.m b/src/Userspace/Argon/loginwindow/SecurityAgent.m
 index af002e71a..c9708908c 100644
 --- a/src/Userspace/Argon/loginwindow/SecurityAgent.m
@@ -2655,3 +2668,16 @@ index 7696a3611..53832e727 100644
      [super dealloc];
  }
  
+diff --git a/src/Userspace/Daemons/pdbluetoothd/org.puredarwin.pdbluetoothd.plist b/src/Userspace/Daemons/pdbluetoothd/org.puredarwin.pdbluetoothd.plist
+index d9c446ac9..fd2c05522 100644
+--- a/src/Userspace/Daemons/pdbluetoothd/org.puredarwin.pdbluetoothd.plist
++++ b/src/Userspace/Daemons/pdbluetoothd/org.puredarwin.pdbluetoothd.plist
+@@ -25,5 +25,8 @@
+     <true/>
+     <key>ThrottleInterval</key>
+     <integer>5</integer>
++	<!-- the person waits for it: a standard daemon reads the disk behind everything else -->
++	<key>ProcessType</key>
++	<string>Interactive</string>
+ </dict>
+ </plist>

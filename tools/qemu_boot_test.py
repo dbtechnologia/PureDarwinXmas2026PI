@@ -299,6 +299,16 @@ def check_header(guest):
     check_pages(width, pixels)
 
 
+def no_crashes(guest, timeout):
+    """No program crashed since the start. launchd starts one again at once, so nothing else shows it."""
+    found = guest.run("crash reports", "ls /Library/Logs/DiagnosticReports | tr '\\n' ' '; echo; echo listed=$?",
+                      re.compile(rb"\n([^\r\n]*)\r*\n+listed=0"), timeout).group(1).decode("latin1")
+    names = sorted(set(re.findall(r"(\S+?)-\d{4}-\d\d-\d\d-\d+\S*\.ips", found)))
+    if names:
+        raise Failure(f"programs that crashed: {', '.join(names)}")
+    print("ok   no program crashed", flush=True)
+
+
 def check_pages(width, pixels):
     """The log below is an open book: consecutive page numbers, the odd one at the left."""
     stripes = [0xFFFFFF, 0xFCEF70, 0x8ADFF9, 0x84D45A, 0xC2A6F2, 0xD64A30, 0x4668EC]
@@ -352,6 +362,7 @@ def test_boot(guest, args):
     # The loader notes each start on the card, and the note goes away with the login window.
     # Restarted before that, the board would leave out its radios and its sound.
     guest.until("start finished", lambda: not start_noted(guest), timeout)
+    no_crashes(guest, timeout)
     guest.type("sudo reboot")
     guest.wait("reboot requested", b"MACH Reboot", 600)
     boot_to_shell(guest, timeout)
@@ -475,6 +486,7 @@ def test_desktop(guest, args):
     shot("boot")
     # The text console is black; the login window and the desktop are not.
     login = settle("login window", "login")
+    no_crashes(guest, args.timeout)
     # A compositor that crashes must not leave a dead picture: launchd starts it and the
     # login window again, and what follows in this test uses that second pair.
     guest.run("compositor crashed on purpose", "sudo killall -SEGV neuswc; echo status=$?", b"status=0")
@@ -627,7 +639,7 @@ def test_desktop(guest, args):
 def idle_cost(guest, args, seconds=30, limit=0.5):
     """Processor time every program together takes while nobody touches the computer, with all of them open."""
     def used():
-        guest.type("ps -axo time,comm; echo listed=$?")
+        guest.type("sudo ps -axo time,comm; echo listed=$?")
         start = guest.mark
         guest.wait("processor times", b"listed=0", args.timeout)
         times = {}
@@ -679,6 +691,7 @@ def test_ethernet(guest, args):
     for size in (56, 1400, 462):
         guest.run(f"ping, {size} bytes", f"ping -c 3 -s {size} 192.168.7.1",
                   b"3 packets transmitted, 3 packets received")
+    no_crashes(guest, args.timeout)
     print(f"     chip: {guest.lan.counts}", flush=True)
     if guest.lan.errors:
         raise Failure(f"{args.ethernet}: {guest.lan.errors[:5]}")
