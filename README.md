@@ -33,7 +33,7 @@ O Raspberry Pi 2 Model B v1.0/v1.1 usa BCM2836/ARMv7 de 32 bits e não pertence 
 
 ## Build atual
 
-A origem do sistema é o upstream oficial `PureDarwin/PureDarwin`, fixado por commit no script. O repositório `dbtechnologia/xnu-iokit-pi3` contém apenas a integração e o produto Raspberry Pi. O ponto de entrada de imagem atualmente existente é:
+A origem do sistema é o upstream oficial `PureDarwin/PureDarwin`, fixado por commit no script. O repositório `dbtechnologia/PureDarwinXmas2026PI` contém apenas a integração e o produto Raspberry Pi. O ponto de entrada de imagem atualmente existente é:
 
 ```sh
 tools/build_puredarwin2026_rpi3_boot.sh

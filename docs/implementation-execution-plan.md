@@ -20,7 +20,7 @@
 
 - Produto ARM64: PureDarwin 2026.12.1 / Darwin 25.5.0 / XNU 12377.121.6 para Pi 2 Model B v1.2/v1.3, Pi 3 Model B e Pi 3 Model B+.
 - Pi 2 v1.1 (BCM2836/ARMv7) exige trilha separada; não anunciar suporte ARM64 para essa revisão.
-- Repositório único: dbtechnologia/xnu-iokit-pi3. Branch de trabalho: gpt/puredarwin-2026-migration.
+- Repositório único: dbtechnologia/PureDarwinXmas2026PI. Branch de trabalho: gpt/puredarwin-2026-migration.
 - Preservar master e todas as fontes/implementações existentes. Não excluir nem renomear arquivos para simplificar o produto; fazer seleção condicional e manifest Pi-only.
 - Dependências externas sempre pinadas por commit. Não atualizar upstream implicitamente.
 - Um item só passa de pendente para concluído com evidência: build/artefato, teste automatizado e, quando envolver hardware, teste físico correspondente.
@@ -186,7 +186,7 @@ Cada componente deve ter os seguintes campos no relatório:
 
 ## 4. Acompanhamento de integração QEMU
 
-`tools/qemu_boot_test.py` inicializa o artefato exato da CI em QEMU `raspi3b`, com critérios de kernel, raiz, launchd, shell, quatro CPUs, gravação e reboot; resultados e limites em [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md). O trabalho foi rastreado em [<kbd>issue #3</kbd>](https://github.com/dbtechnologia/xnu-iokit-pi3/issues/3). A issue só pode ser fechada depois de executar o artefato exato, com versão/máquina pinadas, logs e critérios de boot/root/userland aprovados.
+`tools/qemu_boot_test.py` inicializa o artefato exato da CI em QEMU `raspi3b`, com critérios de kernel, raiz, launchd, shell, quatro CPUs, gravação e reboot; resultados e limites em [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md). O trabalho foi rastreado em [<kbd>issue #3</kbd>](https://github.com/dbtechnologia/PureDarwinXmas2026PI/issues/3). A issue só pode ser fechada depois de executar o artefato exato, com versão/máquina pinadas, logs e critérios de boot/root/userland aprovados.
 
 ## 5. Estado inicial da rodada anterior
 

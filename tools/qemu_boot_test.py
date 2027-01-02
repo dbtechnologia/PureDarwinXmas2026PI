@@ -69,6 +69,7 @@ class Guest:
             "-serial", f"unix:{path},server=on,wait=on",
         ]
         self.tmp = tmp
+        self.log_name = args.log
         self.card = card
         self.lan = None
         if args.ethernet:
@@ -319,9 +320,12 @@ def check_pages(width, pixels):
 
 
 def boot_to_shell(guest, timeout):
-    guest.wait("random seed from the board's generator",
-               re.compile(rb"random seed from the hardware generator"), timeout)
     guest.wait("XNU 12377 banner", re.compile(rb"Darwin Kernel Version 25\.\S+.*BCM2837"), timeout)
+    # The loader still writes to the PL011, U-Boot's serial port.
+    with open(guest.log_name + ".pl011", "rb") as file:
+        if b"random seed from the hardware generator" not in file.read():
+            raise Failure("the kernel's random seed does not come from the board's generator")
+    print("ok   random seed from the board's generator", flush=True)
     guest.wait("SDHOST card", b"BCM2837SDHost: card ready", timeout)
     check_header(guest)
     guest.wait("ext4 root", re.compile(rb"BSD root: disk0s2"), timeout)

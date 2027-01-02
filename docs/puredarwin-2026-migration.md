@@ -29,7 +29,7 @@ Pi 2 Model B v1.0/v1.1 (BCM2836/ARMv7) e qualquer modelo fora dos três acima n�
 
 ## Repositório e branch
 
-- Integração: `dbtechnologia/xnu-iokit-pi3`.
+- Integração: `dbtechnologia/PureDarwinXmas2026PI`.
 - Branch autorizada: `gpt/puredarwin-2026-migration`.
 - Preservar `master`; não fazer merge antes de fechar os gates.
 
