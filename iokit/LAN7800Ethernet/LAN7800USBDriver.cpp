@@ -97,7 +97,7 @@ LAN7800USBDriver::start(IOService *provider)
 		return false;
 	}
 	fEthernet = new LAN7800Ethernet;
-	if (fEthernet == NULL || !fEthernet->init(NULL, fTransport) || !fEthernet->attach(this)) {
+	if (fEthernet == NULL || !fEthernet->init(NULL, fTransport, fBulkIn->GetMaxPacketSize()) || !fEthernet->attach(this)) {
 		IOLog("LAN7800USBDriver: LAN7800Ethernet init/attach failed\n");
 		OSSafeReleaseNULL(fEthernet);
 		teardown();

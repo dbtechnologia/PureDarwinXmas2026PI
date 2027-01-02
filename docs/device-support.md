@@ -1,3 +1,19 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
+</p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <kbd><b>Placas</b></kbd>
+  <a href="kernel-functions.md"><kbd>Kernel</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
+<!-- /cabecalho -->
+
 # Compatibilidade de placas Raspberry Pi
 
 ## Escopo oficial
@@ -36,7 +52,14 @@ Até que cada etapa seja comprovada, o status daquela placa ou periférico perma
 
 ## Estado de integração (não confundir alvo com suporte validado)
 
-O script atual integra a base de boot, platform expert BCM2837, controllers QA7/ARMCTRL, mailbox e SDHCI. Os drivers DWC2/USB, LAN9514/LAN7800, Wi-Fi, Bluetooth, PWM/áudio, VCHIQ e V3D ainda precisam entrar no pipeline de produção e passar pelos gates físicos. AppKit e o backend de display também não estão na imagem bootstrap. Consulte [auditoria integral](implementation-audit.md) para a matriz por camada.
+A imagem inicializa até o shell root em QEMU `raspi3b`, com os três DTBs de firmware; veja [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md). O **Pi 3B+ físico chegou ao prompt de root em 28-12-2026**, com console HDMI, raiz no SDHOST, quatro CPUs, teclado e mouse USB. Em 29-12-2026, com a imagem `464be10`, ele chegou ao **login e à área de trabalho**; depois do login o teclado repetia letras e o sistema ia ficando lento, causas e correções na [<kbd>auditoria</kbd>](implementation-audit.md), item 9.16. Pi 2B e Pi 3B seguem sem teste físico.
+
+- **Em execução no QEMU:** QA7/ARMCTRL, quatro CPUs, mailbox, cartão no SDHOST, DWC2/USB com teclado e mouse, console HDMI e serial, reboot, desktop Argon (AppKit, desenhado pela CPU) e as duas Ethernet, LAN7800 e LAN9514, em modelos nossos dos chips, com DHCP e ping.
+- **Na imagem, sem prova na placa:** áudio P2 (no QEMU os registradores são simulados) e a correção de USB que mantém teclado e mouse vivos junto com a rede.
+- **Na imagem, sem como exercitar no QEMU:** Wi-Fi e Bluetooth do 3B e do 3B+, e som pelo HDMI (VCHIQ). O emulador só mostra que carregam e que a ausência do hardware não atrapalha.
+- **Na imagem seguinte:** 3D pelo chip (V3D).
+
+O cartão SD fica no SDHOST (`mmc@7e202000`), como no FDT oficial; o controlador Arasan (`mmcnr@7e300000`) é o do rádio. Ele só entra em modo SDIO quando o DTB tem o nó `wifi`. `wifi=0` e `bt=0` nos boot-args desligam os rádios. O desktop está descrito em [<kbd>framebuffer</kbd>](framebuffer-mapping.md). Consulte [<kbd>auditoria integral</kbd>](implementation-audit.md) para a matriz por camada e [<kbd>funções do kernel</kbd>](kernel-functions.md) para o estado de cada função em cada modelo.
 
 ## Device Trees de firmware
 

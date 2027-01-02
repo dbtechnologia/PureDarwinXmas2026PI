@@ -1,5 +1,7 @@
+#include "BCM2837DeviceTree.h"
 #include "BCM2837SDHCI.h"
 #include "BCM2837Mailbox.h"
+#include "BCM2837BootHeader.h"
 #include "BCM2837SDCardOwner.h"
 
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -419,6 +421,10 @@ BCM2837SDHCI::pinmuxSDSlot(void)
 	fsel[0] = fsel3;
 
 	// GPFSEL4 (fsel[1]): GPIO48 at bits[26:24], GPIO49 at bits[29:27].
+	// All six go through input first, as in BCM2837SDHost::pinmux(): QEMU moves
+	// the card back from sdhost only on that transition, hardware does not mind.
+	fsel[1] = fsel[1] & ~(0x3FU << 24);
+	fsel[2] = fsel[2] & ~0xFFFU;
 	uint32_t fsel4 = fsel[1];
 	fsel4 = (fsel4 & ~(0x7U << 24)) | (kFSelAlt3 << 24); // GPIO48 = ALT3
 	fsel4 = (fsel4 & ~(0x7U << 27)) | (kFSelAlt3 << 27); // GPIO49 = ALT3
@@ -1370,14 +1376,20 @@ BCM2837SDHCI::cardIdentify(void)
 	fCardPresent = true;
 	IOLog("BCM2837SDHCI: card ready, RCA=%#x SDHC=%d blocks=%llu (%llu MB)\n",
 	    fRCA, fCardIsSDHC, fBlockCount, (fBlockCount * 512) / (1024 * 1024));
+	char text[64];
+	snprintf(text, sizeof(text), "%llu MB SD%s card on SDHCI",
+	    (fBlockCount * 512) / (1024 * 1024), fCardIsSDHC ? "HC/XC" : "");
+	vc_boot_header_set(kBootHeaderCard, text);
 	return true;
 }
 
 bool
 BCM2837SDHCI::wifiModeEnabled(void)
 {
-	uint32_t wifi = 0;
-	return PE_parse_boot_argn("wifi", &wifi, sizeof(wifi)) && wifi != 0;
+	// Same default as BCM2837SDHost.cpp: the two must agree on who owns the card.
+	uint32_t wifi = 1;
+	PE_parse_boot_argn("wifi", &wifi, sizeof(wifi));
+	return wifi != 0;
 }
 
 const char *
@@ -1437,13 +1449,27 @@ BCM2837SDHCI::start(IOService *provider)
 	}
 	fRegBase = (volatile void *)fRegMap->getVirtualAddress();
 
-	// docs/wifi-plan.md: with boot-arg wifi=1 the SD card belongs to
+	// docs/wifi-plan.md: unless boot-arg wifi=0, the SD card belongs to
 	// BCM2837SDHost (GPIO48-53 ALT0) unless that driver reports it could not
 	// bring the card up. Nothing below may touch GPIO48-53 or the card
 	// before that verdict is in.
 	if (wifiModeEnabled()) {
 		if (strcmp(waitForCardHostVerdict(), "sdhost") == 0) {
-			IOLog("BCM2837SDHCI: wifi=1 and the SD card is on sdhost - "
+			// The device tree says whether this board has the radio. On a
+			// Pi 2B v1.2 it does not, and GPIO34-43 are other things.
+			// pdretry=1 is the loader's: the last start did not finish, and
+			// this one leaves the radio alone. The card stays on SDHOST.
+			uint32_t reduced = 0;
+			PE_parse_boot_argn("pdretry", &reduced, sizeof(reduced));
+			if (reduced || !BCM2837DeviceTree::hasChild(provider, "wifi")) {
+				IOLog("BCM2837SDHCI: SD card is on sdhost, %s - Arasan controller idle\n",
+				    reduced ? "start without radios" : "no radio on this board");
+				fRegMap->release();
+				fRegMap = NULL;
+				fRegBase = NULL;
+				return false;
+			}
+			IOLog("BCM2837SDHCI: SD card is on sdhost - "
 			    "Arasan controller switching to SDIO (GPIO34-39)\n");
 			if (startSDIOMode(provider)) {
 				return true;
@@ -1453,7 +1479,7 @@ BCM2837SDHCI::start(IOService *provider)
 			fRegBase = NULL;
 			return false;
 		}
-		IOLog("BCM2837SDHCI: wifi=1 but sdhost does not have the card - "
+		IOLog("BCM2837SDHCI: sdhost does not have the card - "
 		    "driving the SD card from the Arasan controller as before\n");
 	}
 

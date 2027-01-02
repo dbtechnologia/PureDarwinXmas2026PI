@@ -5,16 +5,18 @@
  */
 
 #include "BCM2837DWC2.h"
-#include "SMSC9514USBTransport.h"
 #include "BCM2837Mailbox.h"
 #include "BCM2837USBController.h"
 
+#include <IOKit/network/IONetworkInterface.h>
+#include <IOKit/IOBSD.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/network/IONetworkStack.h>
 #include <pexpert/pexpert.h>
+#include <kern/sched_prim.h>
 extern "C" int cpu_number(void);
 
 // iokit/bsddev/IOKitBSDInit.cpp (real Apple source, kernel-private). Used
@@ -22,7 +24,6 @@ extern "C" int cpu_number(void);
 // netboot-root case - see the long comment at the call site below for why
 // it had to be exposed here too. extern "C" because IOKitBSDInit.cpp
 // defines it inside its own top-level `extern "C" { ... }` block.
-extern "C" bool IORegisterNetworkInterface(IOService *netif);
 
 #define super IOService
 OSDefineMetaClassAndStructors(BCM2837DWC2, IOService);
@@ -55,8 +56,8 @@ OSDefineMetaClassAndStructors(BCM2837DWC2, IOService);
  */
 #define kBCM2837BusAddressBase  0xc0000000ULL
 
-// FIFO depths in 32-bit words, from u-boot's dwc2.h defaults for this core.
-#define kDWC2RxFIFOSize         (516 + 16)
+// FIFO depths in 32-bit words. The core has 4096 (BCM2835 ARM Peripherals, 15.1).
+#define kDWC2RxFIFOSize         774   // Linux, dwc2_set_bcm_params: room for isochronous packets too
 #define kDWC2NPTxFIFOSize       0x100
 #define kDWC2PTxFIFOSize        0x200
 
@@ -177,6 +178,9 @@ BCM2837DWC2::interruptOccurred(OSObject *target, void * /*refCon*/, IOService * 
 	}
 
 	uint32_t gintsts = self->regRead(kDWC2_GINTSTS);
+	if (gintsts & kGINTSTS_SOF & self->regRead(kDWC2_GINTMSK)) {
+		self->isocStartOfFrame();
+	}
 	if (!(gintsts & kGINTSTS_HCHINT)) {
 		return;
 	}
@@ -188,22 +192,15 @@ BCM2837DWC2::interruptOccurred(OSObject *target, void * /*refCon*/, IOService * 
 		if (!(haint & (1U << chan))) {
 			continue;
 		}
-
-		uint32_t hcint = self->regRead(self->hcOffset(chan, kDWC2_HCINT));
-		if (hcint == 0) {
+		if (self->isocInterrupt(chan) || self->splitInterrupt(chan)) {
+			self->fRealInterruptHits++;
 			continue;
 		}
 
-		// Ack (W1C) exactly what was read, same reasoning as
-		// BCM2837SDHCI::interruptOccurred(): a blind full-register write
-		// risks clobbering a bit that arrived in the instant between the
-		// read above and this write.
-		self->regWrite(self->hcOffset(chan, kDWC2_HCINT), hcint);
-
-		IOInterruptState istate = IOSimpleLockLockDisableInterrupt(self->fStatusLock);
-		self->fPendingHcInt[chan] |= hcint;
+		if (self->collectHcInt(chan) == 0) {
+			continue;
+		}
 		self->fRealInterruptHits++;
-		IOSimpleLockUnlockEnableInterrupt(self->fStatusLock, istate);
 
 		IOLockWakeup(self->fInterruptLock, (void *)&self->fPendingHcInt[chan], false);
 
@@ -217,6 +214,37 @@ BCM2837DWC2::interruptOccurred(OSObject *target, void * /*refCon*/, IOService * 
 	if (notifyAsync && notify != NULL) {
 		notify->interruptOccurred(NULL, NULL, 0);
 	}
+}
+
+/*
+ * Read, acknowledge and record a channel's interrupt bits in one step. The
+ * interrupt handler and the waiting thread run on different CPUs: when both
+ * read the register before either acknowledged it, the slower one recorded the
+ * bits again after the transfer was over, and the next transfer took them for
+ * its own (docs/qemu-boot-evidence.md, defect 32). Acknowledges (W1C) exactly
+ * what was read, so a bit that arrives in between is not lost.
+ */
+uint32_t
+BCM2837DWC2::collectHcInt(uint32_t chan)
+{
+	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+	uint32_t raw = regRead(hcOffset(chan, kDWC2_HCINT));
+	if (raw != 0) {
+		regWrite(hcOffset(chan, kDWC2_HCINT), raw);
+		fPendingHcInt[chan] |= raw;
+	}
+	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	return raw;
+}
+
+/* Before a channel is enabled: nothing of the transfer before may be left. */
+void
+BCM2837DWC2::clearHcInt(uint32_t chan)
+{
+	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+	regWrite(hcOffset(chan, kDWC2_HCINT), kHCINT_ALL);
+	fPendingHcInt[chan] = 0;
+	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
 }
 
 /*
@@ -255,16 +283,10 @@ BCM2837DWC2::waitForChannelInt(uint32_t chan, uint32_t mask, uint32_t timeoutMS,
 			break;
 		}
 
-		// Poll fallback: read+ack the raw register ourselves, same bit
-		// handling as interruptOccurred(). A real interrupt for the same
-		// event may race this read - harmless, since ack is idempotent
-		// (W1C) and both paths take fStatusLock before touching
-		// fPendingHcInt[chan].
-		uint32_t raw = regRead(hcOffset(chan, kDWC2_HCINT));
-		if (raw != 0) {
-			regWrite(hcOffset(chan, kDWC2_HCINT), raw);
+		// Poll fallback: read and acknowledge the register ourselves, as
+		// interruptOccurred() does.
+		if (collectHcInt(chan) != 0) {
 			istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
-			fPendingHcInt[chan] |= raw;
 			fPollFallbackHits++;
 			if ((fPendingHcInt[chan] & mask) != 0) {
 				matched = true;
@@ -417,10 +439,8 @@ BCM2837DWC2::coreInit(void)
 
 	switch (arch) {
 	case kHWCFG2_ARCH_INT_DMA:
-		ahbcfg |= kGAHBCFG_HBURSTLEN_INCR4 | kGAHBCFG_DMAENABLE;
-		break;
 	case kHWCFG2_ARCH_EXT_DMA:
-		ahbcfg |= kGAHBCFG_HBURSTLEN_INCR4 | kGAHBCFG_DMAENABLE;
+		ahbcfg |= kGAHBCFG_BCM_BURST_4 | kGAHBCFG_BCM_WAIT_WRITES | kGAHBCFG_DMAENABLE;
 		break;
 	case kHWCFG2_ARCH_SLAVE_ONLY:
 	default:
@@ -454,7 +474,9 @@ BCM2837DWC2::coreInit(void)
 	regWrite(kDWC2_GINTMSK, kGINTSTS_HCHINT);
 	// Channel 0 only. Async channels add their own bit while they are
 	// parked (asyncStart()/asyncRelease()).
-	regWrite(kDWC2_HAINTMSK, 1U << kDWC2Channel);
+	// The split channels are gated by their own HCINTMSK.
+	regWrite(kDWC2_HAINTMSK, (1U << kDWC2Channel) |
+	    (((1U << kDWC2SplitChannels) - 1) << kDWC2SplitFirst));
 
 	// No HNP/SRP: forced host, nothing to negotiate.
 	regModify(kDWC2_GUSBCFG, kGUSBCFG_HNPCAP | kGUSBCFG_SRPCAP, 0);
@@ -582,7 +604,7 @@ BCM2837DWC2::portReset(void)
 	// Recovery time before the port is usable (spec: 10ms).
 	IOSleep(30);
 
-	if (!waitForBits(kDWC2_HPRT0, kHPRT0_PRTENA, true, 500)) {
+	if (!waitForBits(kDWC2_HPRT0, kHPRT0_PRTENA, true, 2000)) {
 		IOLog("BCM2837DWC2: port did not enable after reset (HPRT0=%#x)\n",
 		    regRead(kDWC2_HPRT0));
 		return false;
@@ -1430,7 +1452,7 @@ BCM2837DWC2::doTransfer(DWC2Endpoint *ep, uint8_t *pid, bool isIn,
 			regWrite(hcOffset(kDWC2Channel, kDWC2_HCDMA), (uint32_t)fDMABusAddr);
 
 			// Clear any stale conditions for this channel before arming it.
-			regWrite(hcOffset(kDWC2Channel, kDWC2_HCINT), kHCINT_ALL);
+			clearHcInt(kDWC2Channel);
 
 			// Unmask (DAR-136): the lowest level of the real 3-level
 			// HCINTMSK -> HAINTMSK -> GINTMSK -> GAHBCFG.GLBLINTRMSK
@@ -1672,9 +1694,9 @@ BCM2837DWC2::transfer(DWC2Endpoint *ep, void *buffer, uint32_t len, uint32_t *ac
 	// the only two ways into the shared channel/DMA buffer, and callers
 	// (SMSC9514Ethernet's TX via outputPacket() and RX via fRxTimer) run
 	// on genuinely different, unsynchronized threads.
-	IOLockLock(fTransferLock);
+	fTransferLock->lock();
 	IOReturn ret = doTransferRetrying(ep, &ep->toggle, ep->epIsIn, buffer, len, actualLen, timeoutMS);
-	IOLockUnlock(fTransferLock);
+	fTransferLock->unlock();
 	return ret;
 }
 
@@ -1700,14 +1722,14 @@ BCM2837DWC2::controlTransfer(DWC2Endpoint *ep, const USBSetupPacket *setup,
 	// transfer's own stages would be just as real a corruption as one
 	// interleaving mid-chunk within a single stage. See fTransferLock's
 	// header comment.
-	IOLockLock(fTransferLock);
+	fTransferLock->lock();
 
 	// SETUP stage: always OUT, always the SETUP PID, always 8 bytes.
 	USBSetupPacket setupCopy = *setup;
 	uint8_t pid = kHCPID_SETUP;
 	ret = doTransferRetrying(ep, &pid, false, &setupCopy, sizeof(setupCopy), &dummy, 1000);
 	if (ret != kIOReturnSuccess) {
-		IOLockUnlock(fTransferLock);
+		fTransferLock->unlock();
 		return ret;
 	}
 
@@ -1717,7 +1739,7 @@ BCM2837DWC2::controlTransfer(DWC2Endpoint *ep, const USBSetupPacket *setup,
 		pid = kHCPID_DATA1;
 		ret = doTransferRetrying(ep, &pid, dataIn, data, dataLen, &moved, 1000);
 		if (ret != kIOReturnSuccess) {
-			IOLockUnlock(fTransferLock);
+			fTransferLock->unlock();
 			return ret;
 		}
 		if (actualLen != NULL) {
@@ -1732,7 +1754,7 @@ BCM2837DWC2::controlTransfer(DWC2Endpoint *ep, const USBSetupPacket *setup,
 	bool statusIn = (dataLen > 0 && data != NULL) ? !dataIn : true;
 	pid = kHCPID_DATA1;
 	ret = doTransferRetrying(ep, &pid, statusIn, fDMAVirt, 0, &dummy, 1000);
-	IOLockUnlock(fTransferLock);
+	fTransferLock->unlock();
 	return ret;
 }
 
@@ -1772,9 +1794,9 @@ BCM2837DWC2::transferStage(DWC2Endpoint *ep, uint8_t *pid, bool isIn,
 		buffer = fDMAVirt;
 	}
 
-	IOLockLock(fTransferLock);
+	fTransferLock->lock();
 	IOReturn ret = doTransferRetrying(ep, pid, isIn, buffer, len, actualLen, timeoutMS);
-	IOLockUnlock(fTransferLock);
+	fTransferLock->unlock();
 	return ret;
 }
 
@@ -1789,7 +1811,8 @@ bool
 BCM2837DWC2::allocateAsyncDMABuffer(void)
 {
 	void *virt = NULL;
-	if (!allocateContiguousDMA(kDWC2AsyncChannels * kDWC2AsyncBufferSize,
+	if (!allocateContiguousDMA(kDWC2AsyncChannels * kDWC2AsyncBufferSize +
+	    kDWC2SplitChannels * kDWC2SplitBufferSize,
 	    "async DMA buffer", &fAsyncDMABuffer, &virt, &fAsyncDMABusAddr)) {
 		return false;
 	}
@@ -1865,11 +1888,7 @@ BCM2837DWC2::asyncStart(DWC2Endpoint *ep, uint32_t len, uint32_t *xferLenOut)
 	    ((uint32_t)ep->toggle << kHCTSIZ_PID_SHIFT));
 	regWrite(hcOffset(chan, kDWC2_HCDMA),
 	    (uint32_t)(fAsyncDMABusAddr + (uint64_t)(chan - 1) * kDWC2AsyncBufferSize));
-	regWrite(hcOffset(chan, kDWC2_HCINT), kHCINT_ALL);
-
-	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
-	fPendingHcInt[chan] = 0;
-	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	clearHcInt(chan);
 
 	fAsyncLen[chan] = xferLen;
 	*xferLenOut = xferLen;
@@ -1899,11 +1918,7 @@ BCM2837DWC2::asyncRelease(uint32_t chan)
 {
 	regWrite(hcOffset(chan, kDWC2_HCINTMSK), 0);
 	regModify(kDWC2_HAINTMSK, 1U << chan, 0);
-	regWrite(hcOffset(chan, kDWC2_HCINT), kHCINT_ALL);
-
-	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
-	fPendingHcInt[chan] = 0;
-	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	clearHcInt(chan);
 
 	__asm__ volatile ("dmb ish" ::: "memory");
 	fAsyncBusy[chan] = false;
@@ -1985,12 +2000,8 @@ BCM2837DWC2::asyncCollect(int chanIn, DWC2Endpoint *ep, void *dst, uint32_t dstL
 	// register. The register read is the same poll fallback
 	// waitForChannelInt() keeps for channel 0: a missed interrupt must
 	// delay a completion, not lose it.
-	uint32_t raw = regRead(hcOffset(chan, kDWC2_HCINT));
-	if (raw != 0) {
-		regWrite(hcOffset(chan, kDWC2_HCINT), raw);
-	}
+	collectHcInt(chan);
 	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
-	fPendingHcInt[chan] |= raw;
 	uint32_t hcint = fPendingHcInt[chan];
 	if (hcint & kHCINT_CHHLTD) {
 		fPendingHcInt[chan] = 0;
@@ -2034,6 +2045,280 @@ BCM2837DWC2::asyncAbort(int chanIn, DWC2Endpoint *ep, void *dst, uint32_t dstLen
 
 	IOReturn ret = asyncFinish(chan, ep, hcint, dst, dstLen, actualLen);
 	return (ret == kIOReturnSuccess) ? kIOReturnSuccess : kIOReturnAborted;
+}
+
+#pragma mark - Split interrupt IN
+
+/*
+ * USB 2.0 section 11.20. The start-split makes the hub ask the keyboard. The
+ * hub acknowledges the report to the keyboard, holds it for the host and drops
+ * it about four microframes (0.5 ms) after the start-split. The complete-split
+ * that fetches it used to be sent by a thread. With busy processors the thread
+ * came too late, the report was gone, and the keyboard did not send it again:
+ * a lost "key up" left the key repeating until the next one was pressed.
+ *
+ * So the interrupt handler sends both halves, as dwc_otg.c of FreeBSD, dwc2 of
+ * Linux (hcd_intr.c) and Circle (dwhciframeschedper.cpp) do. The controller
+ * keeps the time: HCCHAR.ODDFRM holds a periodic channel until a microframe of
+ * that parity, so "two later" needs no waiting here.
+ */
+static inline int32_t
+frameDistance(uint32_t to, uint32_t from)
+{
+	return (int32_t)((to - from) << 18) >> 18; // 14 bits, signed
+}
+
+// fStatusLock held. `frame` is the next microframe or the one after it.
+void
+BCM2837DWC2::splitArm(uint32_t chan, DWC2Split *split, uint32_t frame)
+{
+	const bool complete = split->state == DWC2Split::kComplete;
+
+	regWrite(hcOffset(chan, kDWC2_HCSPLT),
+	    split->hcsplt | (complete ? kHCSPLT_COMPSPLT : 0));
+	regWrite(hcOffset(chan, kDWC2_HCTSIZ),
+	    split->length | (1U << kHCTSIZ_PKTCNT_SHIFT) |
+	    ((uint32_t)split->pid << kHCTSIZ_PID_SHIFT));
+	regWrite(hcOffset(chan, kDWC2_HCDMA), (uint32_t)(fAsyncDMABusAddr +
+	    kDWC2AsyncChannels * kDWC2AsyncBufferSize +
+	    (chan - kDWC2SplitFirst) * kDWC2SplitBufferSize));
+	regWrite(hcOffset(chan, kDWC2_HCINT), kHCINT_ALL);
+	regWrite(hcOffset(chan, kDWC2_HCINTMSK), kHCINT_CHHLTD);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	regWrite(hcOffset(chan, kDWC2_HCCHAR), split->hcchar |
+	    ((frame & 1) ? kHCCHAR_ODDFRM : 0) | kHCCHAR_CHEN);
+}
+
+// Returns false if the channel has no split transaction running.
+bool
+BCM2837DWC2::splitInterrupt(uint32_t chan)
+{
+	if (chan < kDWC2SplitFirst || chan >= kDWC2SplitFirst + kDWC2SplitChannels) {
+		return false;
+	}
+
+	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+	DWC2Split *split = fSplit[chan - kDWC2SplitFirst];
+	if (split == NULL) {
+		IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+		return false;
+	}
+
+	const uint32_t hcint = regRead(hcOffset(chan, kDWC2_HCINT));
+	regWrite(hcOffset(chan, kDWC2_HCINT), hcint);
+	if (!(hcint & kHCINT_CHHLTD)) {
+		IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+		return true;
+	}
+
+	const uint32_t now = regRead(kDWC2_HFNUM) & kHFNUM_MAX_FRNUM;
+	const int32_t age = frameDistance(now, split->frame);
+	bool startAgain = false, done = false;
+
+	split->hcint = hcint;
+	if (split->state == DWC2Split::kStart) {
+		if (hcint & kHCINT_ACK) {
+			split->state = DWC2Split::kComplete;
+			splitArm(chan, split, age < 1 ? split->frame + 2 : now + 1);
+		} else if (hcint & kHCINT_STALL) {
+			split->result = kIOReturnNotResponding;
+			done = true;
+		} else if (hcint & (kHCINT_XACTERR | kHCINT_BBLERR | kHCINT_AHBERR)) {
+			startAgain = true;
+			split->errors++;
+		} else {
+			startAgain = true; // it missed its microframe
+		}
+	} else if (hcint & kHCINT_XFERCOMP) {
+		split->moved = channelInBytesDone(chan, split->length);
+		split->pid = channelNextPid(chan);
+		split->result = kIOReturnSuccess;
+		done = true;
+	} else if (hcint & kHCINT_STALL) {
+		split->result = kIOReturnNotResponding;
+		done = true;
+	} else if (hcint & kHCINT_NAK) {
+		split->state = DWC2Split::kNak;
+	} else if (hcint & (kHCINT_NYET | kHCINT_FRMOVRUN | kHCINT_DATATGLERR)) {
+		// After a loss the device is one packet ahead of this side.
+		if (hcint & kHCINT_DATATGLERR) {
+			split->pid ^= kHCPID_DATA0 ^ kHCPID_DATA1;
+		}
+		if (age < 6) {
+			splitArm(chan, split, now + 1);
+		} else {
+			fSplitsLost++;
+			split->result = kIOReturnOverrun;
+			done = true;
+		}
+	} else {
+		startAgain = true;
+		split->errors++;
+	}
+
+	if (startAgain) {
+		if (split->errors >= 3) {
+			split->result = kIOReturnDeviceError;
+			done = true;
+		} else {
+			// Not in microframe 6 of 8, where the answer would not fit.
+			uint32_t next = now + 1;
+			if ((next & 7) == 6) {
+				next++;
+			}
+			split->state = DWC2Split::kStart;
+			split->frame = next & kHFNUM_MAX_FRNUM;
+			splitArm(chan, split, next);
+		}
+	}
+	if (done) {
+		split->state = DWC2Split::kDone;
+	}
+	if (done || split->state == DWC2Split::kNak) {
+		// The thread reads nothing of the channel but the buffer.
+		regWrite(hcOffset(chan, kDWC2_HCINTMSK), 0);
+		fSplit[chan - kDWC2SplitFirst] = NULL;
+	}
+	if (split->state == DWC2Split::kNak) {
+		fSplitClaimed[chan - kDWC2SplitFirst] = false;
+	}
+	if (done || (split->late && split->state == DWC2Split::kNak)) {
+		// Still under the lock: once it is dropped, the thread may leave
+		// the stack frame that holds the transaction.
+		thread_wakeup_prim((event_t)split, false, THREAD_AWAKENED);
+	}
+	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	return true;
+}
+
+bool
+BCM2837DWC2::splitEligible(const DWC2Endpoint *ep, uint32_t len) const
+{
+	return ep != NULL && fRegBase != NULL && fAsyncDMAVirt != NULL &&
+	    fNumChannels >= kDWC2SplitFirst + kDWC2SplitChannels &&
+	    ep->epIsIn && ep->epType == kHCCHAR_EPTYPE_INTR &&
+	    ep->speed != kUSBSpeedHigh && ep->splitHubAddr != 0 &&
+	    fRootSpeed == kUSBSpeedHigh &&
+	    len != 0 && len <= ep->maxPacket && len <= kDWC2SplitBufferSize;
+}
+
+IOReturn
+BCM2837DWC2::splitRead(DWC2Endpoint *ep, void *dst, uint32_t len,
+    uint32_t *actualLen, uint32_t intervalMS)
+{
+	DWC2Split split;
+	uint32_t chan = 0;
+
+	*actualLen = 0;
+	if (fChannelWedged) {
+		return kIOReturnNotAttached;
+	}
+
+	bzero(&split, sizeof(split));
+	split.state = DWC2Split::kStart;
+	split.pid = ep->toggle;
+	split.length = len;
+	split.hcchar = ((uint32_t)ep->devAddr << kHCCHAR_DEVADDR_SHIFT) |
+	    ((uint32_t)ep->epNum << kHCCHAR_EPNUM_SHIFT) | kHCCHAR_EPDIR |
+	    ((uint32_t)ep->epType << kHCCHAR_EPTYPE_SHIFT) |
+	    ((uint32_t)ep->maxPacket & kHCCHAR_MPS_MASK) |
+	    (ep->speed == kUSBSpeedLow ? kHCCHAR_LSPDDEV : 0) |
+	    (1U << kHCCHAR_MULTICNT_SHIFT);
+	split.hcsplt = kHCSPLT_SPLTENA |
+	    ((uint32_t)ep->splitHubAddr << kHCSPLT_HUBADDR_SHIFT) |
+	    ((uint32_t)ep->splitHubPort << kHCSPLT_PRTADDR_SHIFT);
+
+	IOInterruptState istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+	for (uint32_t i = 0; i < kDWC2SplitChannels; i++) {
+		if (!fSplitClaimed[i] && !fAsyncWedged[kDWC2SplitFirst + i]) {
+			chan = kDWC2SplitFirst + i;
+			fSplitClaimed[i] = true;
+			fSplit[i] = &split;
+			break;
+		}
+	}
+	if (chan != 0) {
+		uint32_t frame = (regRead(kDWC2_HFNUM) & kHFNUM_MAX_FRNUM) + 1;
+		if ((frame & 7) == 6) {
+			frame++;
+		}
+		split.frame = frame & kHFNUM_MAX_FRNUM;
+		splitArm(chan, &split, frame);
+	}
+	IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+	if (chan == 0) {
+		IOSleep(1); // all in use, for less than a millisecond
+		return kIOReturnTimeout;
+	}
+
+	// The handler wakes this thread for data and errors only, so an idle
+	// keyboard costs one wake-up per interval.
+	uint64_t deadline;
+	clock_interval_to_deadline(intervalMS, kMillisecondScale, &deadline);
+	for (;;) {
+		assert_wait_deadline((event_t)&split, THREAD_UNINT, deadline);
+		if (split.state == DWC2Split::kDone ||
+		    (split.late && split.state == DWC2Split::kNak)) {
+			// It finished before this thread was on the queue.
+			thread_wakeup_prim((event_t)&split, false, THREAD_AWAKENED);
+		}
+		wait_result_t woken = thread_block(THREAD_CONTINUE_NULL);
+
+		// Taken once more, so that the handler is out of `split`.
+		istate = IOSimpleLockLockDisableInterrupt(fStatusLock);
+		const uint8_t state = split.state;
+		const bool running = state < DWC2Split::kNak;
+		if (running && split.late) {
+			fSplit[chan - kDWC2SplitFirst] = NULL;
+		}
+		IOSimpleLockUnlockEnableInterrupt(fStatusLock, istate);
+
+		if (state == DWC2Split::kNak) {
+			if (woken == THREAD_TIMED_OUT || split.late) {
+				return kIOReturnTimeout;
+			}
+			continue;
+		}
+		if (state == DWC2Split::kDone) {
+			break;
+		}
+		if (split.late) {
+			// The controller stopped, or is being reset.
+			uint32_t hcint = 0;
+			haltChannel(chan, &hcint);
+			regWrite(hcOffset(chan, kDWC2_HCINTMSK), 0);
+			clearHcInt(chan);
+			fSplitClaimed[chan - kDWC2SplitFirst] = false;
+			return kIOReturnTimeout;
+		}
+		if (woken == THREAD_TIMED_OUT) {
+			split.late = true;
+			clock_interval_to_deadline(100, kMillisecondScale, &deadline);
+		}
+	}
+
+	if (split.result == kIOReturnSuccess) {
+		__asm__ volatile ("dsb sy" ::: "memory");
+		memcpy(dst, fAsyncDMAVirt + kDWC2AsyncChannels * kDWC2AsyncBufferSize +
+		    (chan - kDWC2SplitFirst) * kDWC2SplitBufferSize, split.moved);
+		*actualLen = split.moved;
+	}
+	ep->toggle = split.pid;
+	__asm__ volatile ("dmb ish" ::: "memory");
+	fSplitClaimed[chan - kDWC2SplitFirst] = false;
+
+	// A line on the console takes a while with the processor to itself, long
+	// enough to lose the next report. So losses are told at 1, 2, 4, 8...
+	const bool lost = split.result == kIOReturnOverrun;
+	if (split.result != kIOReturnSuccess &&
+	    (!lost || (fSplitsLost & (fSplitsLost - 1)) == 0) && failLogAllowed()) {
+		IOLog("BCM2837DWC2: interrupt IN of device %u endpoint %u: %s (HCINT=%#x, "
+		      "%u lost so far)\n", ep->devAddr, ep->epNum,
+		    split.result == kIOReturnOverrun ? "fetched too late, asking for the state" :
+		    split.result == kIOReturnNotResponding ? "stalled" : "no answer",
+		    split.hcint, fSplitsLost);
+	}
+	return split.result;
 }
 
 uint32_t
@@ -2146,9 +2431,9 @@ BCM2837DWC2::start(IOService *provider)
 
 	IOLog("BCM2837DWC2: start\n");
 
-	fTransferLock = IOLockAlloc();
+	fTransferLock = DWC2FairLock::create();
 	if (fTransferLock == NULL) {
-		IOLog("BCM2837DWC2: IOLockAlloc failed\n");
+		IOLog("BCM2837DWC2: transfer lock failed\n");
 		return false;
 	}
 
@@ -2166,6 +2451,11 @@ BCM2837DWC2::start(IOService *provider)
 	fEnumLock = IOLockAlloc();
 	if (fEnumLock == NULL) {
 		IOLog("BCM2837DWC2: IOLockAlloc (enum) failed\n");
+		return false;
+	}
+	fTopologyLock = IOLockAlloc();
+	if (fTopologyLock == NULL) {
+		IOLog("BCM2837DWC2: IOLockAlloc (topology) failed\n");
 		return false;
 	}
 	fRecoveryCall = thread_call_allocate(recoveryFired, this);
@@ -2229,6 +2519,10 @@ BCM2837DWC2::start(IOService *provider)
 	bool asyncOff = PE_parse_boot_argn("dwc2-no-async", &noAsync, sizeof(noAsync)) &&
 	    noAsync != 0;
 	uint32_t spare = (fNumChannels > 1) ? fNumChannels - 1 : 0;
+	fIsocLock = IOLockAlloc();
+	if (fIsocLock != NULL && !isocInit()) {
+		IOLog("BCM2837DWC2: no memory for isochronous transfers\n");
+	}
 	if (!asyncOff && spare > 0 && allocateAsyncDMABuffer()) {
 		fAsyncChannelCount = (spare < kDWC2AsyncChannels) ? spare : kDWC2AsyncChannels;
 	}
@@ -2288,7 +2582,7 @@ BCM2837DWC2::start(IOService *provider)
 		IOLog("BCM2837DWC2: ignoring usb-apple-hub=1: AppleUSBHub is not "
 		      "included; DWC2 retains bus enumeration ownership\n");
 	}
-	if (!portWaitForConnect(1000)) {
+	if (!portWaitForConnect(5000)) {
 		/*
 		 * Nothing plugged in. On a real Pi 3 the LAN9514 is soldered on
 		 * and this should not happen; under QEMU it just means no
@@ -2322,54 +2616,16 @@ BCM2837DWC2::start(IOService *provider)
 	 * Resolve (and log) the board's real Ethernet identity from the
 	 * VideoCore mailbox, ahead of the Ethernet block below.
 	 *
-	 * SMSC9514Ethernet::start() is the actual consumer - the LAN9514 on a
-	 * Pi has no EEPROM, so the firmware's answer is the only real MAC
-	 * address that exists for this board (DAR-144). But that start() is
-	 * unreachable in QEMU for the reason the next comment spells out
-	 * (findEthernetFunction() never matches a generic usb-net), so
-	 * priming here is what gives the mailbox path a real, exercised,
-	 * boot-log-visible run in emulation instead of leaving it
-	 * real-hardware-only code. The result is cached, so that later call
-	 * costs nothing and cannot produce a second, racing mailbox
-	 * transaction. Failure is not fatal: SMSC9514Ethernet has its own
-	 * last-resort fallback.
+	 * The Ethernet drivers read it in start(), and the LAN9514 and LAN7515 of
+	 * a Pi have no EEPROM (DAR-144). The result is cached, so theirs costs
+	 * nothing. Failure is not fatal: both have a fallback.
 	 */
 	BCM2837Mailbox::primeBoardIdentity();
 
 	/*
-	 * The one IONetworkStack instance this kernel ever creates.
-	 *
-	 * This used to live inside the SMSC block below, which made it
-	 * real-hardware-only: under QEMU no SMSC part enumerates, so no stack was
-	 * ever created, so any IOEthernetInterface published by any other driver
-	 * could never reach BSD. That is no longer a hypothetical - the real
-	 * AppleUSBCDCECMData driver publishes exactly such an interface for
-	 * QEMU's usb-net once the IOUSBController below starts publishing nubs
-	 * (DAR-243). Nothing in this hand-built personality tree
-	 * (BCM2837Personalities.cpp) ever matches or starts an IONetworkStack,
-	 * and IOService::serviceMatching("IONetworkStack") only finds an
-	 * ALREADY-registered instance rather than creating one, so if this does
-	 * not run, IORegisterNetworkInterface() blocks forever in
-	 * waitForService().
-	 *
-	 * It must exist before any interface is published, hence here rather than
-	 * after the driver blocks below.
+	 * IONetworkStack is not created here: IONetworkingFamily's own personality
+	 * starts the one instance once IOResources publishes IOBSD.
 	 */
-	IONetworkStack *stack = new IONetworkStack;
-	if (stack != NULL && stack->init() && stack->attach(this)) {
-		if (stack->start(this)) {
-			fNetworkStack = stack;
-		} else {
-			IOLog("BCM2837DWC2: IONetworkStack start() failed - no interface can reach BSD\n");
-			stack->detach(this);
-			stack->release();
-		}
-	} else {
-		IOLog("BCM2837DWC2: IONetworkStack init/attach failed - no interface can reach BSD\n");
-		if (stack != NULL) {
-			stack->release();
-		}
-	}
 
 	/*
 	 * On real macOS, naming an interface and attaching it to BSD is driven
@@ -2410,86 +2666,6 @@ BCM2837DWC2::start(IOService *provider)
 	if (fInterfaceNotifier == NULL) {
 		IOLog("BCM2837DWC2: could not install IONetworkInterface notification - "
 		      "no interface will reach BSD\n");
-	}
-
-	/*
-	 * BRING-UP SCAFFOLDING, not the final wiring.
-	 *
-	 * This is an SMSC-specific call inside an otherwise chip-agnostic host
-	 * controller, which is the wrong home for it long-term - the real fix
-	 * is a personality-based match once this driver publishes a nub per
-	 * enumerated USB device (it does not yet; BCM2837USBEnum.cpp's device
-	 * table is internal to this class, not IOService objects other drivers
-	 * could match against). It is here because nothing else in this tree
-	 * can reach the LAN9514's Ethernet function at all otherwise: the SMSC
-	 * vendor-request register protocol was unverified against real silicon
-	 * until this session (QEMU models no LAN9514), and the device only
-	 * became reachable in the first place with the HFIR fix in
-	 * portReset().
-	 *
-	 * probe() is read-only and cannot become load-bearing - its result is
-	 * logged, not consulted, and a board with no SMSC part (every QEMU
-	 * run, which substitutes a generic usb-net) simply finds no device and
-	 * skips this whole block. What follows it is NOT read-only: once
-	 * probe() confirms the register protocol is real, a genuine
-	 * SMSC9514Ethernet is constructed, attached, and started by hand -
-	 * IONetworkingFamily is landed now (iokit/Network/, this kernel
-	 * build), so it can actually create a live IOEthernetInterface rather
-	 * than just proving the transport works. attach()+start() are called
-	 * directly rather than through registerService()+matching because
-	 * there is no nub for a personality to match against (see above) -
-	 * this is the same manual-construction shortcut IOService's own
-	 * matching engine takes internally, just without a matching dictionary
-	 * driving it.
-	 */
-	const DWC2USBDevice *ethFunction =
-	    SMSC9514USBTransport::findEthernetFunction(this);
-	if (ethFunction != NULL) {
-		SMSC9514USBTransport *transport = new SMSC9514USBTransport;
-		if (transport != NULL && transport->init(this, ethFunction) && transport->probe()) {
-			SMSC9514Ethernet *eth = new SMSC9514Ethernet;
-			if (eth != NULL && eth->init(NULL, transport) && eth->attach(this)) {
-				if (eth->start(this)) {
-					fEthernetTransport = transport;
-					fEthernetDriver = eth;
-					transport = NULL; // ownership moved to fEthernetTransport
-
-					/*
-					 * eth->start() (attachInterface(), inside
-					 * SMSC9514Ethernet::start()) only creates the
-					 * IOEthernetInterface inside the IORegistry - it does
-					 * NOT make it visible to BSD/ifconfig. That second half
-					 * used to be done by an explicit
-					 * IORegisterNetworkInterface() call right here; it is now
-					 * done by the IONetworkInterface publish notification
-					 * installed above, which catches this interface and the
-					 * CDC-ECM one through the same code path.
-					 *
-					 * Registering explicitly as well is done deliberately
-					 * rather than relying on notification ordering: the
-					 * notification is asynchronous, and this is the real
-					 * hardware path that is already verified working. Both
-					 * routes funnel through registerInterfaceWithBSD(), which
-					 * is idempotent, so whichever runs second does nothing.
-					 * eth's fNetif is private for exactly this one caller -
-					 * see getEthernetInterface()'s header comment.
-					 */
-					registerInterfaceWithBSD(eth->getEthernetInterface());
-				} else {
-					IOLog("BCM2837DWC2: SMSC9514Ethernet start() failed\n");
-					eth->detach(this);
-					eth->release();
-				}
-			} else {
-				IOLog("BCM2837DWC2: SMSC9514Ethernet init/attach failed\n");
-				if (eth != NULL) {
-					eth->release();
-				}
-			}
-		}
-		// Either genuinely no probe(), or ownership was handed off above
-		// (transport == NULL in that case) - safe either way.
-		delete transport;
 	}
 
 	startUSBHostController();
@@ -2573,16 +2749,32 @@ BCM2837DWC2::startUSBHostController(void)
 	uint32_t published = publishEnumeratedDevices();
 
 	IOLog("BCM2837DWC2: IOUSBController up, %u device nub(s) published\n", published);
+
+	thread_t thread = THREAD_NULL;
+	fHotplugRunning = true;
+	retain();                       // the thread's; dropped when it ends
+	if (kernel_thread_start(&BCM2837DWC2::hotplugMain, this, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	} else {
+		fHotplugRunning = false;
+		release();
+		IOLog("BCM2837DWC2: no hot-plug thread, ports are not watched\n");
+	}
 }
 
-// Publish every enumerated device boot's rules allow (publishable()).
-// Shared by startUSBHostController() and recoverController().
+// Publish every enumerated device boot's rules allow (publishable()) and that
+// is not published yet. Shared by startUSBHostController(), recoverController()
+// and hotplugPass().
 uint32_t
 BCM2837DWC2::publishEnumeratedDevices(void)
 {
 	uint32_t published = 0;
 	for (uint32_t i = 0; i < fNumDevices; i++) {
-		const DWC2USBDevice *dev = deviceAt(i);
+		DWC2USBDevice *dev = &fDevices[i];
+		if (!dev->inUse || dev->published) {
+			continue;
+		}
+		dev->published = true;
 		if (!publishable(dev)) {
 			continue;
 		}
@@ -2614,11 +2806,6 @@ BCM2837DWC2::publishEnumeratedDevices(void)
  * in haltChannel() with fTransferLock held, and recovery takes that lock
  * and blocks. At most kMaxRecoveries per boot, so hardware that wedges
  * again straight away does not loop forever.
- *
- * NOT covered: the hand-wired SMSC9514Ethernet on real hardware. It holds
- * its DWC2Endpoints from start() and has no re-attach path, and the LAN9514
- * loses its register setup in the USB reset, so its networking stays down
- * after a recovery until a reboot (DAR-352 item 3). Logged explicitly.
  */
 #define kMaxRecoveries 3
 
@@ -2643,10 +2830,10 @@ BCM2837DWC2::testWedgeFired(thread_call_param_t owner, thread_call_param_t)
 	BCM2837DWC2 *me = (BCM2837DWC2 *)owner;
 	IOLog("BCM2837DWC2: dwc2-test-wedge: marking channel 0 wedged, as "
 	      "haltChannel() does when a forced halt never completes\n");
-	IOLockLock(me->fTransferLock);
+	me->fTransferLock->lock();
 	me->fChannelWedged = true;
 	me->scheduleRecovery();
-	IOLockUnlock(me->fTransferLock);
+	me->fTransferLock->unlock();
 }
 
 /*
@@ -2657,7 +2844,7 @@ BCM2837DWC2::testWedgeFired(thread_call_param_t owner, thread_call_param_t)
 bool
 BCM2837DWC2::reinitController(void)
 {
-	IOLockLock(fTransferLock);
+	fTransferLock->lock();
 
 	regModify(kDWC2_GAHBCFG, kGAHBCFG_GLBLINTRMSK, 0);
 
@@ -2675,23 +2862,23 @@ BCM2837DWC2::reinitController(void)
 		regModify(kDWC2_GAHBCFG, 0, kGAHBCFG_GLBLINTRMSK);
 	}
 	if (!ok) {
-		IOLockUnlock(fTransferLock);
+		fTransferLock->unlock();
 		IOLog("BCM2837DWC2: recovery: core/host re-init failed\n");
 		return false;
 	}
 
 	// Root-port bring-up still under fTransferLock, with channel 0 still
-	// marked wedged: nothing (in particular the hand-wired SMSC9514Ethernet
+	// marked wedged: nothing (in particular an Ethernet driver
 	// on real hardware, which recovery does not unbind) may run a transfer
 	// against a bus in reset. reenumerateDevice() holds the lock around
 	// portReset() for the same reason.
 	// No external root-hub driver is included; restore the physical root
 	// port here and let this driver own the subsequent enumeration.
-	bool portOK = portPowerOn() && portWaitForConnect(1000) && portReset();
+	bool portOK = portPowerOn() && portWaitForConnect(5000) && portReset();
 	if (portOK) {
 		fChannelWedged = false;
 	}
-	IOLockUnlock(fTransferLock);
+	fTransferLock->unlock();
 
 	if (!portOK) {
 		IOLog("BCM2837DWC2: recovery: root port did not come back (HPRT0=%#x)\n",
@@ -2708,6 +2895,7 @@ BCM2837DWC2::recoverController(void)
 		return;
 	}
 	fRecovering = true;
+	IOLockLock(fTopologyLock);
 	fRecoveries++;
 	OSIncrementAtomic((volatile SInt32 *)&fRecoveryGen);
 	IOLog("BCM2837DWC2: recovery %u/%u: channel 0 wedged - resetting the "
@@ -2719,11 +2907,7 @@ BCM2837DWC2::recoverController(void)
 	if (fUSBController != NULL) {
 		fUSBController->RemoveAllDevices();
 	}
-	if (fEthernetDriver != NULL) {
-		IOLog("BCM2837DWC2: recovery: SMSC9514Ethernet cannot be re-bound after "
-		      "a controller reset (DAR-352 item 3) - its networking stays down "
-		      "until a reboot\n");
-	}
+	isocClose(0, 0, false);
 
 	// 2-4.
 	IOLockLock(fEnumLock);
@@ -2742,6 +2926,7 @@ BCM2837DWC2::recoverController(void)
 	IOLog("BCM2837DWC2: recovery %u %s: %u device(s) enumerated, %u republished\n",
 	    fRecoveries, ok ? "done" : "FAILED", found, published);
 
+	IOLockUnlock(fTopologyLock);
 	fRecovering = false;
 
 	// A wedge during this recovery (e.g. one of enumerateBus()'s own control
@@ -2759,7 +2944,7 @@ BCM2837DWC2::recoverController(void)
 }
 
 /*
- * Fallback for registerInterfaceWithBSD(): ask IONetworkStack to name and
+ * For registerInterfaceWithBSD(): ask IONetworkStack to name and
  * BSD-attach one interface the way Apple's own namer does. configd's
  * InterfaceNamer passes the interface's registry entry ID, the unit, and
  * kIONetworkStackRegisterInterfaceWithLowestUnit (configd
@@ -2767,23 +2952,19 @@ BCM2837DWC2::recoverController(void)
  * :1427-1449, :2988-2993), and IONetworkStack::setProperties() finds it
  * with registryEntryIDMatching() (IONetworkStack.cpp:968-1000).
  *
- * The first attempt stays IORegisterNetworkInterface() (IOKitBSDInit.cpp:
- * 272-341), which looks the interface up by service-plane PATH
- * (IORegistryEntry::fromPath, IONetworkStack.cpp:1003-1010), because only
- * that one works from inside the publish notification: the entry-ID lookup
- * goes through getMatchingServices() and finds nothing yet (QEMU,
- * 2026-09-25). After a DAR-352 controller recovery on real hardware the
- * path fails instead: the re-bound interface's own path resolved to
- * nothing, because fromPath walks by name@location and the old,
- * still-terminating VendorSpecificDevice@110000 has the same one. An entry
- * ID names exactly one object, so registerInterfaceWithBSD() retries by ID
- * from a thread call, after the notification has returned.
+ * The lookup finds nothing while the interface's publish notification is
+ * still running, so registerInterfaceWithBSD() does it from a thread call.
  */
 static bool
 nameInterfaceByEntryID(IOService *netif)
 {
-	IOService *stack = IOService::waitForService(
-		IOService::serviceMatching("IONetworkStack"));
+	// The stack starts with IOBSD, which can be long after USB enumeration.
+	OSDictionary *match = IOService::serviceMatching("IONetworkStack");
+	if (match == NULL) {
+		return false;
+	}
+	IOService *stack = IOService::waitForMatchingService(match, 30ULL * NSEC_PER_SEC);
+	match->release();
 	if (stack == NULL) {
 		return false;
 	}
@@ -2799,37 +2980,12 @@ nameInterfaceByEntryID(IOService *netif)
 		dict->setObject(kIOInterfaceUnit, unit);
 		stack->setProperties(dict);
 	}
+	stack->release();
 	OSSafeReleaseNULL(dict);
 	OSSafeReleaseNULL(cmd);
 	OSSafeReleaseNULL(unit);
 	OSSafeReleaseNULL(id);
-	return netif->getProperty(gIOBSDNameKey) != NULL;
-}
-
-/*
- * Diagnostic for a naming failure: does the interface's own service-plane
- * path resolve back to it? (IORegisterNetworkInterface()'s lookup, above.)
- */
-static void
-logInterfacePathLookup(IOService *netif)
-{
-	enum { kMaxPathLen = 512 };
-	char *buf = (char *)IOMalloc(kMaxPathLen);
-	if (buf == NULL) {
-		return;
-	}
-	int len = kMaxPathLen;
-	if (netif->getPath(buf, &len, gIOServicePlane)) {
-		IORegistryEntry *e = IORegistryEntry::fromPath(buf);
-		IOLog("BCM2837DWC2: interface id 0x%llx path %s -> %s%s\n",
-		    netif->getRegistryEntryID(), buf,
-		    (e == NULL) ? "nothing" : (e == netif ? "itself" : "a DIFFERENT entry"),
-		    (e != NULL && e != netif && e->inPlane(gIOServicePlane) &&
-		    OSDynamicCast(IOService, e) && ((IOService *)e)->isInactive())
-		    ? " (inactive)" : "");
-		OSSafeReleaseNULL(e);
-	}
-	IOFree(buf, kMaxPathLen);
+	return netif->getProperty(kIOBSDNameKey) != NULL;
 }
 
 // registerInterfaceWithBSD()'s entry-ID retry: every 100 ms, up to 5 s.
@@ -2848,7 +3004,7 @@ logInterfacePathLookup(IOService *netif)
  * start()'s direct call and interfacePublished()'s notification callback
  * are documented (see the call site in start()) as asynchronous with
  * respect to each other, so two threads can both observe
- * getProperty(gIOBSDNameKey) == NULL before either has called
+ * getProperty(kIOBSDNameKey) == NULL before either has called
  * IORegisterNetworkInterface(). fBSDRegisterLock closes that window: the
  * check and the register call now happen as one atomic section.
  */
@@ -2859,27 +3015,15 @@ BCM2837DWC2::registerInterfaceWithBSD(IOService *netif)
 		return;
 	}
 	IOLockLock(fBSDRegisterLock);
-	// gIOBSDNameKey, not the kIOBSDNameKey string macro: that one lives in
-	// <IOKit/IOBSD.h>, while the OSSymbol is already declared by IOService.h
-	// and is what the property is actually keyed on.
-	if (netif->getProperty(gIOBSDNameKey) != NULL) {
+	// The string key: the gIOBSDNameKey symbol is not a KPI export.
+	if (netif->getProperty(kIOBSDNameKey) != NULL) {
 		IOLockUnlock(fBSDRegisterLock);
 		return; // already named and attached
 	}
-	// dwc2-test-name-by-id=1 skips the path attempt so QEMU, where it never
-	// fails, can exercise the entry-ID retry below.
-	uint32_t testByID = 0;
-	PE_parse_boot_argn("dwc2-test-name-by-id", &testByID, sizeof(testByID));
-	bool ok = (testByID == 0) && IORegisterNetworkInterface(netif);
-	if (ok) {
-		IOLockUnlock(fBSDRegisterLock);
-		return;
-	}
-	// See nameInterfaceByEntryID(). The entry-ID lookup cannot see the
-	// interface until its publish notification (this call) has finished,
-	// so retry it from fBSDRetryCall, as configd's namer runs after the
-	// interface is registered rather than inside its notification.
-	logInterfacePathLookup(netif);
+	// IORegisterNetworkInterface() is not a KPI export in XNU 12377, so the
+	// entry-ID path is the only one. It cannot see the interface until its
+	// publish notification (this call) has finished, so it runs from
+	// fBSDRetryCall, as configd's namer runs after the interface is registered.
 	fBSDPending->setObject(netif);
 	fBSDRetries = 0;
 	IOLockUnlock(fBSDRegisterLock);
@@ -2927,7 +3071,7 @@ BCM2837DWC2::retryPendingBSDNames(void)
 			 * IONetworkStack.cpp:684-690), so nothing needs the lock here.
 			 */
 			bool gone = netif->isInactive();
-			bool named = !gone && (netif->getProperty(gIOBSDNameKey) != NULL ||
+			bool named = !gone && (netif->getProperty(kIOBSDNameKey) != NULL ||
 			    nameInterfaceByEntryID(netif));
 			IOLockLock(fBSDRegisterLock);
 			if (gone || named) {
@@ -2985,43 +3129,26 @@ BCM2837DWC2::stop(IOService *provider)
 	if (fRecoveryCall != NULL) {
 		thread_call_cancel_wait(fRecoveryCall);
 	}
+	while (fHotplugRunning) {
+		IOSleep(10);
+	}
 	if (fBSDRetryCall != NULL) {
 		thread_call_cancel_wait(fBSDRetryCall);
 	}
 
-	// Undo start()'s manual attach()+start() of the Ethernet scaffolding
-	// child, mirroring what IOService::terminate() would have done had
-	// this gone through normal matching (stop() then detach()) - there was
-	// no registerService()+match for it to begin with, so there is no
-	// automatic teardown for it either.
 	if (fInterfaceNotifier != NULL) {
 		fInterfaceNotifier->remove();
 		fInterfaceNotifier = NULL;
 	}
 
-	// Same reasoning as the Ethernet scaffolding below: attached and started
-	// by hand in start(), so it has no automatic teardown either. Stopped
-	// before the Ethernet driver because its UIM holds a pointer to this
-	// controller and its poll timer must stop touching the hardware first.
+	// Attached and started by hand in start(), so it has no automatic
+	// teardown. Stopped before the core because its UIM holds a pointer to
+	// this controller.
 	if (fUSBController != NULL) {
 		fUSBController->stop(this);
 		fUSBController->detach(this);
 		fUSBController->release();
 		fUSBController = NULL;
-	}
-
-	if (fEthernetDriver != NULL) {
-		fEthernetDriver->stop(this);
-		fEthernetDriver->detach(this);
-		fEthernetDriver->release();
-		fEthernetDriver = NULL;
-	}
-
-	if (fNetworkStack != NULL) {
-		fNetworkStack->stop(this);
-		fNetworkStack->detach(this);
-		fNetworkStack->release();
-		fNetworkStack = NULL;
 	}
 
 	if (fRegBase != NULL) {
@@ -3042,12 +3169,6 @@ BCM2837DWC2::stop(IOService *provider)
 void
 BCM2837DWC2::free(void)
 {
-	// Plain C++ object, not OSObject-derived (see SMSC9514USBTransport.h) -
-	// deleted directly rather than release()'d. fEthernetDriver no longer
-	// references it: stop() already tore that down first.
-	delete fEthernetTransport;
-	fEthernetTransport = NULL;
-
 	if (fDMABuffer != NULL) {
 		fDMABuffer->complete();
 		fDMABuffer->release();
@@ -3066,10 +3187,25 @@ BCM2837DWC2::free(void)
 	}
 	fRegBase = NULL;
 	if (fTransferLock != NULL) {
-		IOLockFree(fTransferLock);
+		fTransferLock->destroy();
 		fTransferLock = NULL;
 	}
 	if (fStatusLock != NULL) {
+		for (uint32_t i = 0; i < kDWC2IsocStreams; i++) {
+			if (fIsoc[i].deliver != NULL) {
+				thread_call_free(fIsoc[i].deliver);
+				fIsoc[i].deliver = NULL;
+			}
+		}
+		if (fIsocStaging != NULL) {
+			fIsocStaging->complete();
+			fIsocStaging->release();
+			fIsocStaging = NULL;
+		}
+		if (fIsocLock != NULL) {
+			IOLockFree(fIsocLock);
+			fIsocLock = NULL;
+		}
 		IOSimpleLockFree(fStatusLock);
 		fStatusLock = NULL;
 	}
@@ -3099,6 +3235,10 @@ BCM2837DWC2::free(void)
 		thread_call_cancel_wait(fRecoveryCall);
 		thread_call_free(fRecoveryCall);
 		fRecoveryCall = NULL;
+	}
+	if (fTopologyLock != NULL) {
+		IOLockFree(fTopologyLock);
+		fTopologyLock = NULL;
 	}
 	if (fEnumLock != NULL) {
 		IOLockFree(fEnumLock);

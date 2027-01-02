@@ -22,24 +22,12 @@ tools/userland_staging/bash_build/
 # config, object files, generated data/tools - see that script's own
 # header comment for why this is stage 1 of a two-stage cross build).
 tools/userland_staging/icu_build/
-tools/libinfo_custom/host_test
-tools/libinfo_custom/crypt_des_host_test
 tools/libinfo_custom/*.o
 
 # Raspberry Pi image provisioning utility -- local build artifacts only;
 # regenerate with tools/pwtool/build.py.
 tools/pwtool/pwtool.macho
-tools/pwtool/host_test
 tools/pwtool/*.o
-
-# XNU ARM64 pthread kernel-ABI smoke test -- local build artifact only.
-tools/pthread_kthread_test/pthread_kthread_test.macho
-
-# XNU ARM64 workq/thread-stack kernel-ABI smoke test -- local build artifact only.
-tools/workq_kthread_test/workq_kthread_test.macho
-
-# XNU ARM64 ulock blocking-handoff kernel-ABI smoke test -- local build artifact only.
-tools/ulock_kthread_test/ulock_kthread_test.macho
 
 # Downloaded precompiled binaries and local QEMU test scaffolding -
 # large, reproducible, not our source (precompiled/rpi.dtb is also known-bad,
@@ -68,3 +56,6 @@ tools/sdhci_baremetal/*.log
 
 # stray linker output from libinfo_smoketest builds
 tools/userland_staging/*_link.err
+
+# Everything tools/build_puredarwin2026_rpi3_boot.sh and the host tests produce.
+/build/

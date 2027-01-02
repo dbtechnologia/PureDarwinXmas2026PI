@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<!-- GitHub Pages: one layout for every page, from a 256x144 screen to 4K. The Markdown header that github.com
+     shows (tools/docs_header.py) is left out here, because this page has its own. -->
+{%- assign here = page.url | replace: 'index.html', '' -%}
+{%- assign menu = "Início|/,Catálogo|/docs/catalog.html,Auditoria|/docs/implementation-audit.html,Placas|/docs/device-support.html,Kernel|/docs/kernel-functions.html,Testes|/docs/qemu-boot-evidence.html,Arquitetura|/architecture.html,Pendências|/docs/backlog.html" | split: "," -%}
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>{{ page.title | default: "PureDarwin 2026 para Raspberry Pi" | strip_html }}</title>
+<link rel="icon" href="{{ '/assets/docs/hexley.png' | relative_url }}">
+<link rel="stylesheet" href="{{ '/assets/docs/site.css' | relative_url }}">
+</head>
+<body>
+<header class="hero">
+  <img src="{{ '/assets/docs/hexley.png' | relative_url }}" alt="Hexley, mascote do PureDarwin">
+  <div>
+    <p class="name">PureDarwin 2026</p>
+    <p class="boards">Raspberry Pi 2 v1.2, 3B e 3B+</p>
+    <p class="system">Darwin 25.5.0, XNU 12377.121.6, IOKit, AppKit</p>
+  </div>
+</header>
+<div class="stripes" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<div class="page">
+  <nav aria-label="Páginas">
+    {%- for entry in menu -%}
+    {%- assign part = entry | split: "|" %}
+    <a class="button" href="{{ part[1] | relative_url }}"{% if here == part[1] %} aria-current="page"{% endif %}>{{ part[0] }}</a>
+    {%- endfor %}
+    <a class="button" href="https://github.com/dbtechnologia/PureDarwinXmas2026PI">GitHub</a>
+  </nav>
+  <main>
+    {%- if here == "/" %}
+    <div class="shots">
+      <a href="{{ '/assets/docs/boot.png' | relative_url }}"><img src="{{ '/assets/docs/boot.png' | relative_url }}" alt="">Partida</a>
+      <a href="{{ '/assets/docs/login.png' | relative_url }}"><img src="{{ '/assets/docs/login.png' | relative_url }}" alt="">Login</a>
+      <a href="{{ '/assets/docs/desktop.png' | relative_url }}"><img src="{{ '/assets/docs/desktop.png' | relative_url }}" alt="">Área de trabalho</a>
+    </div>
+    <p class="note">Telas da imagem atual no emulador, com o DTB do Pi 3B+.</p>
+    {%- endif %}
+    {%- assign parts = content | split: "<!-- /cabecalho -->" %}
+    {{ parts | last }}
+  </main>
+</div>
+<script>
+// On a narrow screen each table row becomes a card, and each cell needs its column's name
+document.querySelectorAll('td code, td a').forEach(function (word) {
+  if (word.textContent.length > 20) word.classList.add('long');
+});
+document.querySelectorAll('main table').forEach(function (table) {
+  var names = Array.from(table.querySelectorAll('thead th'), function (th) { return th.textContent.trim(); });
+  if (!names.length) return;
+  table.classList.add('cards');
+  table.querySelectorAll('tbody tr').forEach(function (row) {
+    Array.from(row.cells).forEach(function (cell, i) {
+      if (names[i]) cell.dataset.name = names[i];
+      if (!cell.textContent.trim()) cell.classList.add('empty');
+    });
+  });
+});
+</script>
+</body>
+</html>

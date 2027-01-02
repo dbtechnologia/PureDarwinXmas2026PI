@@ -1,3 +1,19 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
+</p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="kernel-functions.md"><kbd>Kernel</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
+<!-- /cabecalho -->
+
 # VideoCore IV / V3D — integração Darwin e AppKit
 
 As três placas alvo usam VideoCore IV/V3D na família BCM2837. O driver deve compartilhar o caminho do SoC e obter endereços, interrupções e reservas de memória exclusivamente do FDT de cada placa.
@@ -12,7 +28,7 @@ As três placas alvo usam VideoCore IV/V3D na família BCM2837. O driver deve co
 
 ## Limites de escopo
 
-- Xorg, X11, GLX, GNUstep GUI, Mesa e libdrm não são substitutos de Apple AppKit e não pertencem à imagem-base.
+- Xorg, X11, GLX, GNUstep GUI, Mesa e libdrm não são substitutos de Apple AppKit. Mesa e libdrm só estão na imagem como dependências de ligação dos binários do PureDarwin, sem aceleração.
 - Não portar uma pilha Linux DRM para a imagem de produção apenas para fazer uma demonstração OpenGL.
 - Se o PureDarwin ARM64 não oferecer ainda uma API gráfica oficial capaz de usar V3D, registrar essa lacuna como pendência; não declarar aceleração gráfica concluída.
 - Não assumir que o driver compila porque seus fontes estão na árvore.

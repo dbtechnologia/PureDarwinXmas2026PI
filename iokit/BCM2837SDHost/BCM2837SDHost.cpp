@@ -1,5 +1,6 @@
 #include "BCM2837SDHost.h"
 #include "BCM2837Mailbox.h"
+#include "BCM2837BootHeader.h"
 #include "BCM2837GPIO.h"
 #include "BCM2837SDCardOwner.h"
 
@@ -24,8 +25,13 @@ static const uint32_t kFallbackCoreHz = 250000000;
 static bool
 wifiModeEnabled(void)
 {
-	uint32_t wifi = 0;
-	return PE_parse_boot_argn("wifi", &wifi, sizeof(wifi)) && wifi != 0;
+	// The firmware device tree of every BCM2837 board wires the card slot to
+	// sdhost (mmc@7e202000) and the Arasan controller to the radio
+	// (mmcnr@7e300000), so that is the default. wifi=0 puts the card back on
+	// the Arasan controller.
+	uint32_t wifi = 1;
+	PE_parse_boot_argn("wifi", &wifi, sizeof(wifi));
+	return wifi != 0;
 }
 
 IOService *
@@ -220,7 +226,7 @@ BCM2837SDHost::sendCommand(uint8_t idx, uint32_t arg, int respType, uint32_t res
     uint32_t dataFlags, uint32_t blockSize, uint32_t blockCount)
 {
 	uint32_t cmd;
-	if (!waitCmdIdle(100000, &cmd)) {
+	if (!waitCmdIdle(1000000, &cmd)) {
 		IOLog("BCM2837SDHost: previous command never completed (before CMD%u)\n", idx);
 		dumpRegs("stuck NEW_FLAG");
 		return false;
@@ -307,7 +313,7 @@ BCM2837SDHost::sendCommand(uint8_t idx, uint32_t arg, int respType, uint32_t res
 			if (hsts & (kHstsBusyIrpt | kHstsErrorMask)) {
 				break;
 			}
-			if (waitedMs >= 1000) {
+			if (waitedMs >= 5000) {
 				IOLog("BCM2837SDHost: CMD%u busy never ended\n", idx);
 				dumpRegs("busy timeout");
 				return false;
@@ -340,12 +346,15 @@ BCM2837SDHost::sendCommand(uint8_t idx, uint32_t arg, int respType, uint32_t res
 	return true;
 }
 
+// The next word ends the wait at once; a worn card gets ten times Linux's limit.
+static const uint32_t kPioLimitMs = 5000;
+
 bool
 BCM2837SDHost::pioTransfer(bool isRead, uint32_t *buf, uint32_t words)
 {
 	// bcm2835_transfer_block_pio(): the FIFO fill level is SDEDM bits 8:4.
 	uint64_t deadline;
-	clock_interval_to_deadline(500, kMillisecondScale, &deadline);
+	clock_interval_to_deadline(kPioLimitMs, kMillisecondScale, &deadline);
 	while (words > 0) {
 		uint32_t edm = readReg(kRegEdm);
 		uint32_t level = (edm >> 4) & 0x1f;
@@ -374,11 +383,11 @@ BCM2837SDHost::pioTransfer(bool isRead, uint32_t *buf, uint32_t words)
 		if (avail > words) {
 			avail = words;
 		}
-		// The 500 ms is per block in Linux (bcm2835_transfer_block_pio()
+		// The limit is per block in Linux, 500 ms there (bcm2835_transfer_block_pio()
 		// is called once per block), and a card may hold off a block for
 		// up to 250 ms during a multi-block write. Restart it on progress
 		// rather than spending it on the whole chunk.
-		clock_interval_to_deadline(500, kMillisecondScale, &deadline);
+		clock_interval_to_deadline(kPioLimitMs, kMillisecondScale, &deadline);
 		words -= avail;
 		while (avail--) {
 			if (isRead) {
@@ -462,6 +471,39 @@ BCM2837SDHost::widenBusTo4Bit(void)
 	return true;
 }
 
+bool
+BCM2837SDHost::switchHighSpeed(void)
+{
+	// SD Physical Layer spec 4.3.10, Linux mmc_sd_switch_hs(): CMD6 mode 1,
+	// function group 1 = 1 (High Speed), the other groups unchanged. The
+	// 64-byte status names the function actually selected in bits 379:376,
+	// the low nibble of byte 16.
+	uint32_t r[4] = {0};
+	uint32_t status[16] = {0};
+	fLatchedDataErr = 0;
+	if (!sendCommand(6, 0x80fffff1, kRespShort, r, kCmdRead, 64, 1)) {
+		return false;
+	}
+	bool ok = r1Ok(6, r[0], kR1CmdErrors);
+	ok = pioTransfer(true, status, 16) && ok;
+	ok = waitFsmIdle(true) && ok;
+	ok = dataOk("function switch", 0, 1) && ok;
+	return ok && (((const uint8_t *)status)[16] & 0xf) == 1;
+}
+
+bool
+BCM2837SDHost::fallBackToDefaultSpeed(void)
+{
+	// A card that has switched to High Speed timing also accepts any lower
+	// clock, so only the host divisor has to change.
+	if (fClockHz <= kDataClockHz) {
+		return false;
+	}
+	IOLog("BCM2837SDHost: errors at %u Hz, going back to default speed\n", fClockHz);
+	setClock(kDataClockHz);
+	return true;
+}
+
 static uint32_t
 unstuffBits(const uint32_t resp[4], int start, int size)
 {
@@ -492,7 +534,7 @@ BCM2837SDHost::cardIdentify(void)
 
 	uint32_t ocr = 0;
 	bool ready = false;
-	for (int i = 0; i < 100; i++) {
+	for (int i = 0; i < 500; i++) {
 		uint32_t r55[4], r41[4];
 		if (!sendCommand(55, 0, kRespShort, r55)) {
 			break;
@@ -532,6 +574,8 @@ BCM2837SDHost::cardIdentify(void)
 		return false;
 	}
 	fBlockCount = ((uint64_t)unstuffBits(resp, 48, 22) + 1) * 1024;
+	// Command class 10 (CMD6 switch), CSD bits 95:84.
+	bool canSwitch = (unstuffBits(resp, 84, 12) & (1U << 10)) != 0;
 
 	if (!sendCommand(7, fRCA << 16, kRespShortBusy, NULL)) {
 		IOLog("BCM2837SDHost: CMD7 failed\n");
@@ -547,6 +591,13 @@ BCM2837SDHost::cardIdentify(void)
 	}
 
 	setClock(kDataClockHz);
+	if (canSwitch && fBus4Bit) {
+		if (switchHighSpeed()) {
+			setClock(kHighSpeedClockHz);
+		} else {
+			IOLog("BCM2837SDHost: card stays at default speed\n");
+		}
+	}
 
 	// Prove the data path at the new clock before IOKit sees the disk,
 	// like BCM2837SDHCI::tryRaiseDataPhaseClock(): block 0 must read, and
@@ -557,6 +608,9 @@ BCM2837SDHost::cardIdentify(void)
 		return false;
 	}
 	bool ok = readBlocks(0, 1, mbr);
+	if (!ok && fallBackToDefaultSpeed()) {
+		ok = readBlocks(0, 1, mbr);
+	}
 	if (ok && (mbr[510] != 0x55 || mbr[511] != 0xAA)) {
 		IOLog("BCM2837SDHost: block 0 has no MBR signature (%02x %02x)\n", mbr[510], mbr[511]);
 		ok = false;
@@ -570,6 +624,10 @@ BCM2837SDHost::cardIdentify(void)
 	fCardPresent = true;
 	IOLog("BCM2837SDHost: card ready, RCA=%#x SDHC=%d %s-bus blocks=%llu (%llu MB)\n",
 	    fRCA, fCardIsSDHC, fBus4Bit ? "4" : "1", fBlockCount, (fBlockCount * 512) / (1024 * 1024));
+	char text[64];
+	snprintf(text, sizeof(text), "%llu MB SD%s card on SDHOST",
+	    (fBlockCount * 512) / (1024 * 1024), fCardIsSDHC ? "HC/XC" : "");
+	vc_boot_header_set(kBootHeaderCard, text);
 	return true;
 }
 
@@ -774,7 +832,7 @@ BCM2837SDHost::writeBlocks(uint64_t start, uint32_t n, const void *buf)
 	if (!waitFsmIdle(false)) {
 		ok = false;
 	}
-	if (!waitCardReady(1000)) {
+	if (!waitCardReady(10000)) {
 		ok = false;
 	}
 	return dataOk("write", start, n) && ok;
@@ -901,8 +959,14 @@ BCM2837SDHost::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block, UInt64
 		if (isWrite) {
 			buffer->readBytes(off, bounce, len);
 			ok = writeBlocks(block + done, (uint32_t)n, bounce);
+			if (!ok && fallBackToDefaultSpeed()) {
+				ok = writeBlocks(block + done, (uint32_t)n, bounce);
+			}
 		} else {
 			ok = readBlocks(block + done, (uint32_t)n, bounce);
+			if (!ok && fallBackToDefaultSpeed()) {
+				ok = readBlocks(block + done, (uint32_t)n, bounce);
+			}
 			if (ok) {
 				buffer->writeBytes(off, bounce, len);
 			}

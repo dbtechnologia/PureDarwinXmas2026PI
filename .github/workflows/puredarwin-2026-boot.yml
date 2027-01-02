@@ -3,11 +3,11 @@ name: PureDarwin 2026 Raspberry Pi 2/3/3B+ BCM2837 bootstrap image
 
 on:
   push:
-    branches: [gpt/puredarwin-2026-migration]
+    branches: [gpt/puredarwin-2026-migration, master]
     paths:
       - "tools/**"
+      - "assets/**"
       - "compat/**"
-      - "coreaudio/**"
       - "generated/**"
       - "sdcard/**"
       - "CLAUDE.md"
@@ -23,8 +23,8 @@ on:
     branches: [master]
     paths:
       - "tools/**"
+      - "assets/**"
       - "compat/**"
-      - "coreaudio/**"
       - "generated/**"
       - "sdcard/**"
       - "CLAUDE.md"
@@ -250,13 +250,11 @@ jobs:
 
           patch = pathlib.Path("patches/puredarwin-bcm2837-xnu-usb.patch").read_text()
           script = pathlib.Path("tools/build_puredarwin2026_rpi3_boot.sh").read_text()
-          if "BCM2837USBHostController.cpp" in patch:
-              raise SystemExit("legacy IOUSBControllerV2 source must not be in the active DWC2 KEXT")
           for fragment in (
               "BCM2837DWC2.cpp",
               "BCM2837USBEnum.cpp",
+              "BCM2837USBIsoc.cpp",
               "BCM2837USBController.cpp",
-              "SMSC9514USBTransport.cpp",
               "SMSC9514Ethernet.cpp",
               "SMSC9514USBDriver.cpp",
               "LAN7800USBDriver.cpp",
@@ -264,6 +262,7 @@ jobs:
               "idVendor",
               "idProduct",
               "<integer>30720</integer>",
+              "<integer>60416</integer>",
               "IOUSBFamily/include",
               "IONetworkingFamily/shim-include",
               "PureDarwin BCM2837 DWC2 USB host controller",
@@ -353,7 +352,7 @@ jobs:
               "src/devtree.c",
               "src/devtree-fdt.c",
               "src/app.c",
-              "DT: EFI map pass=%u index=%lu type=%u",
+              "DT: EFI map index=%lu type=%u",
               "DT: XNU memory ramTotal=",
               "XNU_LOADER_PLATFORM_BCM2837",
               "dt_import_fdt",
@@ -468,11 +467,11 @@ jobs:
           grep -Fq -- '-kext "$KEXTS/BCM2837DWC2.kext"' patches/puredarwin-bcm2837-nix-image.patch
           grep -Fq -- '-kext "$KEXTS/IOUSBFamily.kext"' patches/puredarwin-bcm2837-nix-image.patch
           grep -Fq -- '-kext "$KEXTS/IONetworkingFamily.kext"' patches/puredarwin-bcm2837-nix-image.patch
-          if grep -E '^[+].*(IOPCIFamily|IOVirtIO|RavynAHCI|IONVME|PDTegra|PDSun50i|PDQcom|PDPowerVR|PDSun60i|PDArmPCI|PDEcamPCI)' patches/puredarwin-bcm2837-nix-image.patch; then
+          if grep -E '^[+].*(IOVirtIO|RavynAHCI|IONVME|PDTegra|PDSun50i|PDQcom|PDPowerVR|PDSun60i|PDArmPCI|PDEcamPCI)' patches/puredarwin-bcm2837-nix-image.patch; then
             echo "non-Raspberry KEXT added to the BCM2837 image patch" >&2
             exit 1
           fi
-          if grep -nE 'xnu-7195|iPhoneOS' compile_flags.txt coreaudio/PLAN.md devicetrees/rpi3.dts; then
+          if grep -nE 'xnu-7195|iPhoneOS' compile_flags.txt devicetrees/rpi3.dts; then
             echo "legacy XNU 7195 or iPhoneOS target reference remains" >&2
             exit 1
           fi
@@ -614,12 +613,9 @@ jobs:
           # current bootstrap image; require that this limitation stays explicit.
           if "não demonstram, por si" not in plan or "Não usar virt como prova de BCM2837 MMIO" not in plan:
               raise SystemExit("VM plan must distinguish generic QEMU from BCM2837 physical validation")
-          for path in ("tools/hid_userdevice_qemu_test.sh",
-                       "tools/bt_netbt_qemu_test.sh", "tools/jetsam_qemu_test.sh"):
-              if not pathlib.Path(path).is_file():
-                  raise SystemExit(f"referenced QEMU harness is missing: {path}")
-          if "Não há atualmente um tools/boot_test.py genérico neste branch." not in plan:
-              raise SystemExit("VM plan must disclose that no generic boot_test.py harness exists")
+          harness = "tools/qemu_boot_test.py"
+          if harness not in plan or not pathlib.Path(harness).is_file():
+              raise SystemExit(f"VM plan must name the current QEMU harness: {harness}")
           reuse = pathlib.Path("docs/bsd-reuse-matrix.md").read_text()
           required_reuse = (
               "fbsdkpi", "FreeBSD", "LAN9514", "LAN7800", "dwcotg",
@@ -647,7 +643,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             bc bison build-essential curl device-tree-compiler file flex gcc-aarch64-linux-gnu \
-            gdisk libgnutls28-dev mtools libncurses-dev libssl-dev python3-dev swig xz-utils
+            gdisk qemu-system-arm libgnutls28-dev mtools libncurses-dev libssl-dev python3-dev swig xz-utils
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
@@ -674,6 +670,58 @@ jobs:
 
       - name: Validate firmware DTB board identity and declared RAM
         run: bash tools/validate_rpi_firmware_dtbs.sh build/raspberrypi-firmware
+
+      - name: Turn the boot log's pages with the kernel's own console code
+        run: |
+          sh tools/tests/boot_pages_test.sh third_party/PureDarwin
+
+      # Stock QEMU lets pass two accesses that stop the board's Cortex-A53.
+      - name: Build the QEMU that refuses what the Cortex-A53 refuses
+        run: nix build -L -f tools/qemu-strict -o qemu-strict 2>&1 | tail -n 40
+
+      # raspi3b models one board; the other two trees check that the image selects
+      # its drivers from the device tree, not that the board itself works.
+      - name: Boot the image in QEMU with each firmware DTB
+        run: |
+          for dtb in bcm2710-rpi-3-b bcm2710-rpi-3-b-plus bcm2710-rpi-2-b; do
+            echo "== $dtb"
+            python3 tools/qemu_boot_test.py --qemu "$PWD/qemu-strict/bin/qemu-system-aarch64" \
+              --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
+              --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
+              --dtb "build/puredarwin-2026-rpi3-boot/dtb/$dtb.dtb" \
+              --log "qemu-$dtb.log"
+          done
+
+      # The Pi 3B+ has a LAN7800, the other two a LAN9514. The desktop runs with
+      # the chip on the same hub as the keyboard and the mouse, as on the boards.
+      - name: Use the desktop and the Ethernet drivers in QEMU
+        run: |
+          while read -r mode dtb chip; do
+            echo "== $mode $dtb $chip"
+            python3 tools/qemu_boot_test.py --test "$mode" --ethernet "$chip" \
+              --qemu "$PWD/qemu-strict/bin/qemu-system-aarch64" \
+              --image build/puredarwin-2026-rpi3-boot/puredarwin-rpi3.img \
+              --uboot build/puredarwin-2026-rpi3-boot/u-boot.bin \
+              --dtb "build/puredarwin-2026-rpi3-boot/dtb/$dtb.dtb" \
+              --screenshots "qemu-screens/$chip" --log "qemu-$mode-$chip.log" </dev/null
+          done <<'TESTS'
+          ethernet bcm2710-rpi-3-b-plus lan7800
+          ethernet bcm2710-rpi-2-b lan9514
+          desktop bcm2710-rpi-3-b-plus lan7800
+          desktop bcm2710-rpi-3-b lan9514
+          TESTS
+
+      - name: Upload QEMU console logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-console-logs
+          path: |
+            qemu-*.log
+            qemu-*.log.qemu
+            qemu-*.log.report/
+            qemu-screens/*/*.ppm
+          if-no-files-found: ignore
 
       - name: Upload concise build failure diagnostics
         if: failure()
@@ -712,10 +760,16 @@ jobs:
         run: |
           bash -n tools/build_puredarwin2026_rpi3_boot.sh
           bash -n tools/test_sdhci_divider.sh
-          python3 -m py_compile tools/realhw_serial_test.py tools/apply_puredarwin_cpuic_patch.py
+          python3 -m py_compile tools/qemu_boot_test.py tools/pi_ethernet_usbredir.py tools/realhw_serial_test.py tools/apply_puredarwin_cpuic_patch.py
+
+      - name: Every page has the shared header
+        run: python3 tools/docs_header.py --check
 
       - name: Run exhaustive SDHCI divider regression
         run: tools/test_sdhci_divider.sh
+
+      - name: Run the card report's radio lines with fake radios
+        run: sh tools/tests/pi_report_test.sh
 
       - name: Run PWM audio arithmetic regression
         run: |

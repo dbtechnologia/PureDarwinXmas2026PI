@@ -1,4 +1,5 @@
 #include "BCM2837ArmIO.h"
+#include "BCM2837Clock.h"
 
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -58,6 +59,8 @@ BCM2837ArmIO::start(IOService *provider)
 
 	IOLog("BCM2837ArmIO: started, published children of \"%s\"\n",
 	    provider->getName() ? provider->getName() : "?");
+
+	BCM2837Clock::publish(this);
 
 	// Deliberately no registerService() here: this is a terminal bus-
 	// enumeration leaf (its whole job is publishing its DT children above,

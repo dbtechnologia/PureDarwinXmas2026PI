@@ -105,12 +105,12 @@ BCM2837SDHCI::startSDIOMode(IOService *provider)
 	BCM2837GPIO::setFunction(34, 6, BCM2837GPIO::kFSelAlt3);
 	BCM2837GPIO::setPull(34, 1, BCM2837GPIO::kPullOff);
 	BCM2837GPIO::setPull(35, 5, BCM2837GPIO::kPullUp);
-	unsigned gpclk = 0;
-	BCM2837GPIO::getFunction(43, &gpclk);
-	// GPIO43 ALT0 = GPCLK2, the 43438's 32 kHz LPO in Linux's DT
-	// (bcm2710-rpi-3-b.dts bt_pins). The firmware is expected to have set it.
-	IOLog("BCM2837SDHCI: SDIO pins routed (GPIO34-39 ALT3); GPIO43 function %u%s\n",
-	    gpclk, gpclk == BCM2837GPIO::kFSelAlt0 ? " (GPCLK2)" : " (NOT GPCLK2)");
+	// GPIO43 ALT0 = GPCLK2, the radio's 32 kHz sleep clock (Linux
+	// bcm2710-rpi-3-b.dts and -3-b-plus.dts bt_pins, brcm,pins = <43>). The
+	// firmware starts the clock; the pin is Linux's to route, so ours here.
+	BCM2837GPIO::setFunction(43, 1, BCM2837GPIO::kFSelAlt0);
+	BCM2837GPIO::setPull(43, 1, BCM2837GPIO::kPullOff);
+	IOLog("BCM2837SDHCI: SDIO pins routed (GPIO34-39 ALT3, GPIO43 GPCLK2)\n");
 
 	IOReturn r = provider->registerInterrupt(0, this, &BCM2837SDHCI::interruptOccurred);
 	if (r == kIOReturnSuccess) {

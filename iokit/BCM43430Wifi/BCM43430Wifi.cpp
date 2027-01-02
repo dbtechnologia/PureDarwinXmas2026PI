@@ -7,15 +7,18 @@
  */
 #include "BCM43430Wifi.h"
 #include "BCM2837SDIODevice.h"
+#include "BCM2837Mailbox.h"
+#include "BCM2837Firmware.h"
 
 #include <IOKit/IOLib.h>
 #include <libkern/OSByteOrder.h>
 #include <sys/kpi_mbuf.h>
 #include <stdarg.h>
 #include <string.h>
+#include <sys/errno.h>
 
-#define super IOEthernetController
-OSDefineMetaClassAndStructors(BCM43430Wifi, IOEthernetController);
+#define super IO80211Controller
+OSDefineMetaClassAndStructors(BCM43430Wifi, IO80211Controller);
 
 extern "C" int vsnprintf(char *, size_t, const char *, va_list);
 
@@ -119,8 +122,11 @@ enum {
 
 	// events (brcmfmac fweh.h)
 	E_SET_SSID      = 0,
+	E_AUTH          = 3,
 	E_DEAUTH        = 5,
 	E_DEAUTH_IND    = 6,
+	E_ASSOC         = 7,
+	E_REASSOC       = 9,
 	E_DISASSOC      = 11,
 	E_DISASSOC_IND  = 12,
 	E_LINK          = 16,
@@ -159,7 +165,6 @@ BCM43430Wifi::init(OSDictionary *properties)
 	fSDIO = NULL;
 	fThread = NULL;
 	fWake = fCardIrq = false;
-	fNetif = NULL;
 	fNetStats = NULL;
 	fMedium = NULL;
 	fNetifEnabled = false;
@@ -187,13 +192,17 @@ BCM43430Wifi::init(OSDictionary *properties)
 	fSsid[0] = 0;
 	bzero(fBssid, sizeof(fBssid));
 	fScanning = fScanDone = false;
+	fOps = 0;
+	bzero(&fJoinReq, sizeof(fJoinReq));
+	fWantPower = true;
+	fJoinAbort = fJoining = fJoinSeen = fKeyRefused = false;
+	fFoundAt = 0;
 	fTxHead = fTxTail = fTxDrops = 0;
 	fTxStalled = false;
 
 	fBusLock = IOLockAlloc();
 	fEventLock = IOLockAlloc();
 	fCmdLock = IOLockAlloc();
-	fOpLock = IOLockAlloc();
 	fTxLock = IOSimpleLockAlloc();
 	fRxBuf = (uint8_t *)IOMalloc(kRxMax);
 	fCmdBuf = (uint8_t *)IOMalloc(kRxMax);
@@ -202,21 +211,21 @@ BCM43430Wifi::init(OSDictionary *properties)
 	fNvram = (uint8_t *)IOMalloc(8192);
 	fClm = (uint8_t *)IOMalloc(65536);
 	fScan = (wifi_scan_results *)IOMalloc(sizeof(wifi_scan_results));
+	fFound = (wifi_scan_results *)IOMallocZero(sizeof(wifi_scan_results));
 	fTxRing = (TxSlot *)IOMalloc(sizeof(TxSlot) * kTxSlots);
-	return fBusLock && fEventLock && fCmdLock && fOpLock && fTxLock && fRxBuf && fCmdBuf &&
-	    fTxFrame && fRespBuf && fNvram && fClm && fScan && fTxRing;
+	return fBusLock && fEventLock && fCmdLock && fTxLock && fRxBuf && fCmdBuf &&
+	    fTxFrame && fRespBuf && fNvram && fClm && fScan && fFound && fTxRing;
 }
 
 void
 BCM43430Wifi::free(void)
 {
-	// The driver is never unloaded (compiled into the kernel, no stop()
-	// path tears the thread down); this only runs if init()/start() failed
-	// before the thread existed.
+	// The radio is soldered on and the kext sits in the kernel collection, so
+	// nothing unloads the driver and no stop() tears its threads down; this
+	// only runs if init()/start() failed before they existed.
 	if (fBusLock) IOLockFree(fBusLock);
 	if (fEventLock) IOLockFree(fEventLock);
 	if (fCmdLock) IOLockFree(fCmdLock);
-	if (fOpLock) IOLockFree(fOpLock);
 	if (fTxLock) IOSimpleLockFree(fTxLock);
 	if (fRxBuf) IOFree(fRxBuf, kRxMax);
 	if (fCmdBuf) IOFree(fCmdBuf, kRxMax);
@@ -225,6 +234,7 @@ BCM43430Wifi::free(void)
 	if (fNvram) IOFree(fNvram, 8192);
 	if (fClm) IOFree(fClm, 65536);
 	if (fScan) IOFree(fScan, sizeof(wifi_scan_results));
+	if (fFound) IOFree(fFound, sizeof(wifi_scan_results));
 	if (fTxRing) IOFree(fTxRing, sizeof(TxSlot) * kTxSlots);
 	OSSafeReleaseNULL(fMedium);
 	super::free();
@@ -249,9 +259,14 @@ BCM43430Wifi::start(IOService *provider)
 	}
 	thread_deallocate(fThread);
 
-	setProperty("IOUserClientClass", "BCM43430WifiUserClient");
+	thread_t ops;
+	if (kernel_thread_start(&BCM43430Wifi::opEntry, this, &ops) != KERN_SUCCESS) {
+		// The first thread is running and holds this object: stay, unusable.
+		setError("could not start the operations thread");
+		return true;
+	}
+	thread_deallocate(ops);
 	registerService();
-	IOLog("BCM43430Wifi: started\n");
 	return true;
 }
 
@@ -432,13 +447,14 @@ BCM43430Wifi::sdioInit(void)
 	fSDIO->command(0, 0, BCM2837SDIODevice::kRespNone, NULL);
 	IOReturn r = fSDIO->command(5, 0, BCM2837SDIODevice::kRespR4, &ocr);
 	for (int i = 0; !(r == kIOReturnSuccess && (ocr & 0x80000000)); i++) {
-		if (i >= 5) {
+		// A chip that answers may take a while to power up; one that is not there never answers.
+		if (i >= (r == kIOReturnSuccess ? 300 : 5)) {
 			setError("no response to SDIO CMD5 (ocr %#x) - no WiFi chip on this bus?", ocr);
 			return false;
 		}
 		r = fSDIO->command(5, 3U << 20 /* 3.2-3.4 V */, BCM2837SDIODevice::kRespR4, &ocr);
 		if (!(r == kIOReturnSuccess && (ocr & 0x80000000))) {
-			IOSleep(100);
+			IOSleep(10);
 		}
 	}
 	uint32_t resp = 0;
@@ -476,11 +492,11 @@ BCM43430Wifi::sdioInit(void)
 		if (fSDIO->readDirect(Fn0, kCccrIoReady, &v) == kIOReturnSuccess && (v & (1 << Fn1))) {
 			break;
 		}
-		if (i == 10) {
+		if (i == 300) {
 			setError("SDIO function 1 never became ready");
 			return false;
 		}
-		IOSleep(100);
+		IOSleep(10);
 	}
 	IOLog("BCM43430Wifi: SDIO card up, RCA %#x, OCR %#x, %u Hz 4-bit\n", rca, ocr, hz);
 	return true;
@@ -655,13 +671,20 @@ BCM43430Wifi::sbInit(void)
 bool
 BCM43430Wifi::probeChip(void)
 {
+	// WL_ON is firmware expander line 1 on both boards (Linux
+	// bcm2837-rpi-3-b.dts and -3-b-plus.dts, wifi_pwrseq reset-gpios). Cycle it
+	// as mmc-pwrseq-simple does, so a warm restart finds the chip in reset too.
+	if (BCM2837Mailbox::setExpGPIO(1, false)) {
+		IOSleep(10);
+		BCM2837Mailbox::setExpGPIO(1, true);
+		IOSleep(150);
+	} else {
+		IOLog("BCM43430Wifi: the firmware did not take WL_ON, using the radio as it was left\n");
+	}
 	IOLockLock(fBusLock);
 	bool ok = sdioInit() && sbInit();
 	IOLockUnlock(fBusLock);
 	fState = ok ? kWifiStateProbed : kWifiStateFailed;
-	if (ok) {
-		IOLog("BCM43430Wifi: chip ready for firmware (run `wifi up`)\n");
-	}
 	return ok;
 }
 
@@ -677,11 +700,11 @@ BCM43430Wifi::sbEnable(void)
 	IODelay(1000);
 	cfgw(kClkCsr, kReqHT);
 	for (int i = 0; !(cfgr8(kClkCsr) & kHTAvail); i++) {
-		if (i == 50) {
+		if (i == 1000) {
 			setError("HT clock never became available (CLKCSR %#x)", cfgr8(kClkCsr));
 			return false;
 		}
-		IOSleep(100);
+		IOSleep(10);
 	}
 	cfgw(kClkCsr, cfgr8(kClkCsr) | kForceHT);
 	IODelay(10000);
@@ -695,11 +718,11 @@ BCM43430Wifi::sbEnable(void)
 		if (fSDIO->readDirect(Fn0, kCccrIoReady, &v) == kIOReturnSuccess && (v & (1 << Fn2))) {
 			break;
 		}
-		if (i == 20) {
+		if (i == 500) {
 			setError("SDIO function 2 never became ready (IORDY %#x) - firmware did not start?", v);
 			return false;
 		}
-		IOSleep(100);
+		IOSleep(10);
 	}
 	fSDIO->writeDirect(Fn0, kCccrIntEnable, (1 << Fn1) | (1 << Fn2) | 1);
 	if (fChipId == kChip4345) {
@@ -910,8 +933,8 @@ BCM43430Wifi::boot(void)
 		return r;
 	}
 
-	if (fNetif == NULL) {
-		if (!createMedium() || !attachInterface((IONetworkInterface **)&fNetif, true)) {
+	if (fInterface == NULL) {
+		if (!createMedium() || !attachInterface((IONetworkInterface **)&fInterface, true)) {
 			setError("attachInterface failed");
 			return kIOReturnError;
 		}
@@ -1038,7 +1061,7 @@ BCM43430Wifi::dispatchFrame(uint32_t len)
 			handleEvent(frame, flen);
 			return;
 		}
-		if (flen < 14 || fNetif == NULL || !fNetifEnabled) {
+		if (flen < 14 || fInterface == NULL || !fNetifEnabled) {
 			return;
 		}
 		mbuf_t m = allocatePacket(flen);
@@ -1046,7 +1069,7 @@ BCM43430Wifi::dispatchFrame(uint32_t len)
 			return;
 		}
 		mbuf_copyback(m, 0, flen, frame, MBUF_DONTWAIT);
-		fNetif->inputPacket(m, flen);
+		fInterface->inputPacket(m, flen);
 		return;
 	}
 	default:
@@ -1075,6 +1098,11 @@ BCM43430Wifi::handleEvent(const uint8_t *p, uint32_t len)
 
 	IOLockLock(fEventLock);
 	switch (type) {
+	case E_AUTH: case E_ASSOC: case E_REASSOC:
+		if (status == 0) {
+			fJoinSeen = true;
+		}
+		break;
 	case E_SET_SSID:
 		memcpy(fBssid, e + 24, 6);
 		fJoinResult = (int)status;
@@ -1171,6 +1199,8 @@ BCM43430Wifi::handleScanResult(const uint8_t *p, uint32_t len, uint32_t status)
 			s->channel = b[88] ? b[88] : (get2(b + 72) & 0xFF);
 			s->rssi = (int16_t)get2(b + 78);
 			uint32_t cap = get2(b + 16);
+			s->capability = (uint16_t)cap;
+			s->beacon_int = (uint16_t)get2(b + 14);
 			if (cap & 0x10) {
 				s->security |= kWifiSecPrivacy;
 			}
@@ -1274,6 +1304,7 @@ void
 BCM43430Wifi::threadMain(void)
 {
 	probeChip();
+	postOp(kOpProbed);
 
 	uint32_t idleTicks = 0;
 	for (;;) {
@@ -1373,8 +1404,8 @@ BCM43430Wifi::wlcmd(uint32_t cmd, bool set, const void *data, uint32_t dlen, voi
 			break;
 		}
 		IOLockUnlock(fBusLock);
-		if (tries >= 2000) {
-			IOLog("BCM43430Wifi: ioctl %u: no SDPCM credit for 2 s\n", cmd);
+		if (tries >= 10000) {
+			IOLog("BCM43430Wifi: ioctl %u: no SDPCM credit for 10 s\n", cmd);
 			break;
 		}
 		fCtlWaiting = true;
@@ -1391,7 +1422,7 @@ BCM43430Wifi::wlcmd(uint32_t cmd, bool set, const void *data, uint32_t dlen, voi
 		ret = kIOReturnIOError;
 	} else {
 		uint64_t deadline;
-		clock_interval_to_deadline(2000, kMillisecondScale, &deadline);
+		clock_interval_to_deadline(10000, kMillisecondScale, &deadline);
 		while (!fRespReady) {
 			if (IOLockSleepDeadline(fEventLock, &fRespReady, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) {
 				break;
@@ -1528,8 +1559,8 @@ BCM43430Wifi::wlInit(void)
 		setError("cannot read the MAC address (firmware not answering)");
 		return r;
 	}
-	IOLog("BCM43430Wifi: MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
-	    fMAC[0], fMAC[1], fMAC[2], fMAC[3], fMAC[4], fMAC[5]);
+	// The log goes to the screen and to the card's report: no address and no network name in it.
+	IOLog("BCM43430Wifi: MAC address read\n");
 	wlsetint("assoc_listen", 10);
 	wlcmdint(WLC_SET_PM, 0);                // power save off (43430, see header)
 	wlsetint("bus:txglom", 0);
@@ -1627,7 +1658,9 @@ BCM43430Wifi::scan(wifi_scan_results *out)
 		}
 	}
 	fScanning = false;
-	memcpy(out, fScan, sizeof(*out));
+	if (r == kIOReturnSuccess) {
+		memcpy(out, fScan, sizeof(*out));
+	}
 	IOLockUnlock(fEventLock);
 	return r;
 }
@@ -1666,6 +1699,7 @@ BCM43430Wifi::join(const wifi_join *req)
 	fLinkUp = false;
 	fAssociated = false;
 	fPskStatus = -1;
+	fJoinSeen = false;
 	strlcpy(fSsid, ssid, sizeof(fSsid));
 	IOLockUnlock(fEventLock);
 	updateLink();
@@ -1702,11 +1736,20 @@ BCM43430Wifi::join(const wifi_join *req)
 	wlcmdint(WLC_SET_INFRA, 1);
 	wlcmdint(WLC_SET_AUTH, 0);
 
-	uint8_t ssidle[36];
+	// brcmf_join_params: SSID, then brcmf_assoc_params_le {bssid, chanspec_num}.
+	// brcmf_cfg80211_connect() sends the same with the access point asked for,
+	// or broadcast to let the firmware choose.
+	uint8_t ssidle[4 + 32 + 6 + 2 + 4 + 2];
+	static const uint8_t anyAP[6] = { 0, 0, 0, 0, 0, 0 };
 	bzero(ssidle, sizeof(ssidle));
 	put4(ssidle, (uint32_t)sl);
 	memcpy(ssidle + 4, ssid, sl);
-	r = wlcmd(WLC_SET_SSID, true, ssidle, sizeof(ssidle), NULL, 0);
+	uint32_t joinLen = 36;                          // plain SSID, any access point
+	if (memcmp(req->bssid, anyAP, 6) != 0) {
+		memcpy(ssidle + 36, req->bssid, 6);
+		joinLen = sizeof(ssidle);
+	}
+	r = wlcmd(WLC_SET_SSID, true, ssidle, joinLen, NULL, 0);
 	if (r != kIOReturnSuccess) {
 		setError("SET_SSID failed");
 		return r;
@@ -1726,6 +1769,9 @@ BCM43430Wifi::join(const wifi_join *req)
 		if (wpa && fPskStatus == (int)kSupTimeout) {
 			break;
 		}
+		if (fJoinAbort) {
+			break;
+		}
 		if (IOLockSleepDeadline(fEventLock, &fJoinResult, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) {
 			timedOut = true;
 			break;
@@ -1734,12 +1780,17 @@ BCM43430Wifi::join(const wifi_join *req)
 	int result = fJoinResult;
 	bool assoc = fAssociated;
 	int psk = fPskStatus;
+	bool aborted = fJoinAbort;
 	IOLockUnlock(fEventLock);
 
 	if (assoc) {
-		IOLog("BCM43430Wifi: joined \"%s\" (%s)\n", ssid, wpa ? "WPA2-PSK" : "open");
+		IOLog("BCM43430Wifi: joined (%s)\n", wpa ? "WPA2-PSK" : "open");
 		fLastError[0] = 0;
 		return kIOReturnSuccess;
+	}
+	if (aborted) {
+		wlcmd(WLC_DISASSOC, true, NULL, 0, NULL, 0);
+		return kIOReturnAborted;
 	}
 	if (result > 0) {
 		// E_SET_SSID status: 1 fail, 2 timeout, 3 no networks (brcmfmac
@@ -1754,7 +1805,7 @@ BCM43430Wifi::join(const wifi_join *req)
 	wlcmd(WLC_DISASSOC, true, NULL, 0, NULL, 0);
 	// The associated-but-never-keyed case gets its own code, so a client can
 	// tell "wrong passphrase" (ask again) from "not found / no answer".
-	return (result <= 0 && wpa) ? kIOReturnNotPermitted : kIOReturnError;
+	return (result == 0 && wpa) ? kIOReturnNotPermitted : kIOReturnError;
 }
 
 IOReturn
@@ -1865,6 +1916,376 @@ BCM43430Wifi::getStatus(wifi_status *out)
 	}
 }
 
+// ------------------------------------------------- operations, apple80211
+
+void
+BCM43430Wifi::postOp(uint32_t op)
+{
+	IOLockLock(fEventLock);
+	fOps |= op;
+	IOLockWakeup(fEventLock, &fOps, true);
+	IOLockUnlock(fEventLock);
+}
+
+void
+BCM43430Wifi::opEntry(void *arg, wait_result_t)
+{
+	((BCM43430Wifi *)arg)->opMain();
+}
+
+bool
+BCM43430Wifi::loadBlob(const char *name, uint32_t type, uint32_t maxSize)
+{
+	uint8_t *data;
+	uint32_t size;
+	int error = BCM2837Firmware::load(name, maxSize, &data, &size);
+	if (error != 0) {
+		setError("cannot read /Library/Firmware/brcm/%s (error %d)", name, error);
+		return false;
+	}
+	IOReturn r = kIOReturnSuccess;
+	for (uint32_t off = 0; off < size && r == kIOReturnSuccess; off += kWifiChunkMax) {
+		uint32_t n = size - off < kWifiChunkMax ? size - off : kWifiChunkMax;
+		r = uploadChunk(type, off, data + off, n);
+	}
+	IOFreeData(data, size);
+	if (r != kIOReturnSuccess) {
+		setError("%s was not accepted (%#x)", name, r);
+	}
+	return r == kIOReturnSuccess;
+}
+
+bool
+BCM43430Wifi::loadFirmware(void)
+{
+	// The chip found on this board picks the files (brcmfmac sdio.c
+	// brcmf_sdio_fwnames[]: 43430 rev 1 on the 3B, 4345 rev 6 on the 3B+).
+	const char *base = fChipId == kChip4345 ? "brcmfmac43455-sdio" : "brcmfmac43430-sdio";
+	char fw[40], nv[40], clm[40];
+	snprintf(fw, sizeof(fw), "%s.bin", base);
+	snprintf(nv, sizeof(nv), "%s.txt", base);
+	snprintf(clm, sizeof(clm), "%s.clm_blob", base);
+	if (!BCM2837Firmware::waitForRoot()) {
+		setError("no root file system to read the firmware from");
+		return false;
+	}
+	for (int attempt = 0; attempt < 2; attempt++) {
+		if (uploadBegin() == kIOReturnSuccess && loadBlob(fw, kWifiBlobFirmware, 1024 * 1024) &&
+		    loadBlob(nv, kWifiBlobNvram, 8192 - 8) && loadBlob(clm, kWifiBlobClm, 65536) &&
+		    boot() == kIOReturnSuccess) {
+			return true;
+		}
+		IOSleep(500);
+	}
+	return false;
+}
+
+void
+BCM43430Wifi::opMain(void)
+{
+	for (;;) {
+		IOLockLock(fEventLock);
+		while (fOps == 0) {
+			IOLockSleep(fEventLock, &fOps, THREAD_UNINT);
+		}
+		uint32_t ops = fOps;
+		fOps = 0;
+		wifi_join req = fJoinReq;
+		bzero(&fJoinReq, sizeof(fJoinReq));
+		bool power = fWantPower;
+		if (ops & (kOpJoin | kOpLeave)) {
+			fJoinAbort = false;
+		}
+		IOLockUnlock(fEventLock);
+
+		if ((ops & kOpProbed) && fState == kWifiStateProbed) {
+			if (!loadFirmware()) {
+				IOLog("BCM43430Wifi: the radio stays off\n");
+			}
+		}
+		if (ops & kOpPower) {
+			setPower(power);
+		}
+		if (ops & kOpLeave) {
+			leave();
+		}
+		if (ops & kOpJoin) {
+			IOReturn r = join(&req);
+			IOLockLock(fEventLock);
+			fKeyRefused = r == kIOReturnNotPermitted;
+			// a newer join is already waiting: keep reporting one in progress
+			fJoining = (fOps & kOpJoin) != 0;
+			IOLockUnlock(fEventLock);
+		}
+		bzero(&req, sizeof(req));
+		if (ops & kOpScan) {
+			wifi_scan_results *out = (wifi_scan_results *)IOMallocZero(sizeof(*out));
+			if (out != NULL && scan(out) == kIOReturnSuccess) {
+				IOLockLock(fEventLock);
+				memcpy(fFound, out, sizeof(*fFound));
+				clock_get_uptime(&fFoundAt);
+				IOLockUnlock(fEventLock);
+			}
+			if (out != NULL) {
+				IOFree(out, sizeof(*out));
+			}
+		}
+	}
+}
+
+// Each request checks its buffer is big enough, a get reports the size it filled
+// (IO80211Controller.cpp).
+#define NEED(type) do { if (*len < sizeof(type)) return EINVAL; *len = sizeof(type); } while (0)
+
+SInt32
+BCM43430Wifi::apple80211Request(bool set, int type, int value, void *data, uint32_t *len)
+{
+	if (fState != kWifiStateUp) {
+		return ENXIO;
+	}
+	if (set) {
+		switch (type) {
+		case APPLE80211_IOC_SCAN_REQ:
+			if (fRadioOff) {
+				return ENETDOWN;
+			}
+			postOp(kOpScan);
+			return 0;
+		case APPLE80211_IOC_ASSOCIATE: {
+			NEED(struct apple80211_assoc_data);
+			const struct apple80211_assoc_data *a = (const struct apple80211_assoc_data *)data;
+			bool wpa = (a->ad_auth_type & (APPLE80211_AUTHTYPE_WPA_PSK | APPLE80211_AUTHTYPE_WPA2_PSK)) != 0;
+			if (fRadioOff) {
+				return ENETDOWN;
+			}
+			if (a->ad_ssid_len == 0 || a->ad_ssid_len > APPLE80211_MAX_SSID_LEN ||
+			    (wpa && a->ad_key_len != 32)) {
+				return EINVAL;
+			}
+			wifi_join req;
+			bzero(&req, sizeof(req));
+			memcpy(req.ssid, a->ad_ssid, a->ad_ssid_len);
+			memcpy(req.bssid, a->ad_bssid, sizeof(req.bssid));
+			// The firmware takes the 32-byte key as 64 hex digits (brcmf_set_pmk()).
+			for (int i = 0; wpa && i < 32; i++) {
+				static const char hex[] = "0123456789abcdef";
+				req.passphrase[i * 2] = hex[a->ad_key[i] >> 4];
+				req.passphrase[i * 2 + 1] = hex[a->ad_key[i] & 0xf];
+			}
+			IOLockLock(fEventLock);
+			fJoinReq = req;
+			fJoinAbort = true;
+			fJoining = true;
+			fJoinSeen = false;
+			fKeyRefused = false;
+			// what the old link reports must not pass for the new one
+			fAssociated = false;
+			fOps = (fOps & ~kOpLeave) | kOpJoin;
+			IOLockWakeup(fEventLock, &fJoinResult, false);
+			IOLockWakeup(fEventLock, &fOps, true);
+			IOLockUnlock(fEventLock);
+			bzero(&req, sizeof(req));
+			return 0;
+		}
+		case APPLE80211_IOC_DISASSOCIATE:
+			IOLockLock(fEventLock);
+			fJoinAbort = true;
+			fJoining = false;
+			fOps = (fOps & ~kOpJoin) | kOpLeave;
+			IOLockWakeup(fEventLock, &fJoinResult, false);
+			IOLockWakeup(fEventLock, &fOps, true);
+			IOLockUnlock(fEventLock);
+			return 0;
+		case APPLE80211_IOC_POWER: {
+			NEED(struct apple80211_power_data);
+			IOLockLock(fEventLock);
+			fWantPower = ((const struct apple80211_power_data *)data)->power_state != 0;
+			fOps |= kOpPower;
+			if (!fWantPower) {
+				fJoinAbort = true;
+				fJoining = false;
+				fOps = (fOps & ~kOpJoin) | kOpLeave;
+			}
+			IOLockWakeup(fEventLock, &fJoinResult, false);
+			IOLockWakeup(fEventLock, &fOps, true);
+			IOLockUnlock(fEventLock);
+			return 0;
+		}
+		default:
+			return EOPNOTSUPP;
+		}
+	}
+
+	switch (type) {
+	case APPLE80211_IOC_STATE: {
+		NEED(struct apple80211_state_data);
+		struct apple80211_state_data *out = (struct apple80211_state_data *)data;
+		out->version = APPLE80211_VERSION;
+		IOLockLock(fEventLock);
+		if (fRadioOff || !fWantPower) {
+			out->state = APPLE80211_S_INIT;
+		} else if (fAssociated) {
+			out->state = APPLE80211_S_RUN;
+		} else if (fJoining) {
+			// Associated and waiting for the WPA2 handshake, answered, or
+			// still looking for the access point.
+			out->state = fLinkUp ? APPLE80211_S_ASSOC : fJoinSeen ? APPLE80211_S_AUTH : APPLE80211_S_SCAN;
+		} else {
+			out->state = APPLE80211_S_SCAN;
+		}
+		IOLockUnlock(fEventLock);
+		return 0;
+	}
+	case APPLE80211_IOC_ASSOCIATE_RESULT: {
+		NEED(struct apple80211_assoc_result_data);
+		struct apple80211_assoc_result_data *out = (struct apple80211_assoc_result_data *)data;
+		out->version = APPLE80211_VERSION;
+		out->result = fKeyRefused ? APPLE80211_RESULT_KEY_REFUSED : APPLE80211_RESULT_PENDING;
+		return 0;
+	}
+	case APPLE80211_IOC_SSID: {
+		NEED(struct apple80211_ssid_data);
+		struct apple80211_ssid_data *out = (struct apple80211_ssid_data *)data;
+		bzero(out, sizeof(*out));
+		out->version = APPLE80211_VERSION;
+		IOLockLock(fEventLock);
+		out->ssid_len = (uint32_t)strlen(fSsid);
+		memcpy(out->ssid_bytes, fSsid, out->ssid_len);
+		IOLockUnlock(fEventLock);
+		return out->ssid_len != 0 ? 0 : ENXIO;
+	}
+	case APPLE80211_IOC_BSSID: {
+		NEED(struct apple80211_bssid_data);
+		struct apple80211_bssid_data *out = (struct apple80211_bssid_data *)data;
+		out->version = APPLE80211_VERSION;
+		IOLockLock(fEventLock);
+		bool up = fAssociated;
+		memcpy(out->bssid, fBssid, sizeof(out->bssid));
+		IOLockUnlock(fEventLock);
+		return up ? 0 : ENXIO;
+	}
+	case APPLE80211_IOC_CHANNEL:
+	case APPLE80211_IOC_RSSI: {
+		wifi_status st;
+		if (type == APPLE80211_IOC_CHANNEL) {
+			NEED(struct apple80211_channel);
+		} else {
+			NEED(struct apple80211_rssi_data);
+		}
+		getStatus(&st);
+		if (!st.associated) {
+			return ENXIO;
+		}
+		if (type == APPLE80211_IOC_CHANNEL) {
+			struct apple80211_channel *out = (struct apple80211_channel *)data;
+			out->version = APPLE80211_VERSION;
+			out->channel = st.channel;
+			out->flags = st.channel > 14 ? APPLE80211_C_FLAG_5GHZ : APPLE80211_C_FLAG_2GHZ;
+		} else {
+			struct apple80211_rssi_data *out = (struct apple80211_rssi_data *)data;
+			out->version = APPLE80211_VERSION;
+			out->rssi = st.rssi;
+			out->noise = st.noise != 0 ? st.noise : -95;
+		}
+		return 0;
+	}
+	case APPLE80211_IOC_PHY_MODE: {
+		NEED(struct apple80211_phymode_data);
+		struct apple80211_phymode_data *out = (struct apple80211_phymode_data *)data;
+		out->version = APPLE80211_VERSION;
+		out->phy_mode = phyModes();
+		out->active_phy_mode = fChipId == kChip4345 ? APPLE80211_MODE_11AC : APPLE80211_MODE_11N;
+		return 0;
+	}
+	case APPLE80211_IOC_CARD_CAPABILITIES: {
+		NEED(struct apple80211_capability_data);
+		struct apple80211_capability_data *out = (struct apple80211_capability_data *)data;
+		out->version = APPLE80211_VERSION;
+		out->phy_modes = phyModes();
+		out->auth_types = APPLE80211_AUTHTYPE_WPA2_PSK;
+		return 0;
+	}
+	case APPLE80211_IOC_POWER: {
+		NEED(struct apple80211_power_data);
+		struct apple80211_power_data *out = (struct apple80211_power_data *)data;
+		out->version = APPLE80211_VERSION;
+		out->power_state = fWantPower ? 1 : 0;
+		return 0;
+	}
+	case APPLE80211_IOC_HW_ADDR: {
+		NEED(struct apple80211_hwaddr_data);
+		struct apple80211_hwaddr_data *out = (struct apple80211_hwaddr_data *)data;
+		out->version = APPLE80211_VERSION;
+		memcpy(out->addr, fMAC, sizeof(out->addr));
+		return 0;
+	}
+	case APPLE80211_IOC_SCAN_RESULT: {
+		NEED(struct apple80211_scan_result);
+		struct apple80211_scan_result *out = (struct apple80211_scan_result *)data;
+		bzero(out, sizeof(*out));
+		IOLockLock(fEventLock);
+		// a scan still running shows what it has found so far
+		const wifi_scan_results *from = fScanning ? fScan : fFound;
+		if (value < 0 || (uint32_t)value >= from->count) {
+			IOLockUnlock(fEventLock);
+			return ENOENT;
+		}
+		wifi_scan_entry e = from->entries[value];
+		uint64_t at = fFoundAt;
+		bool live = fScanning;
+		IOLockUnlock(fEventLock);
+		out->version = APPLE80211_VERSION;
+		out->asr_channel.version = APPLE80211_VERSION;
+		out->asr_channel.channel = e.channel;
+		out->asr_channel.flags = e.channel > 14 ? APPLE80211_C_FLAG_5GHZ : APPLE80211_C_FLAG_2GHZ;
+		out->asr_rssi = e.rssi;
+		out->asr_noise = -95;
+		out->asr_beacon_int = e.beacon_int;
+		out->asr_cap = e.capability;
+		memcpy(out->asr_bssid, e.bssid, sizeof(out->asr_bssid));
+		out->asr_ssid_len = (uint8_t)strlen(e.ssid);
+		memcpy(out->asr_ssid, e.ssid, out->asr_ssid_len);
+		if (e.security & kWifiSecWPA2) {
+			out->asr_auth_types |= APPLE80211_AUTHTYPE_WPA2_PSK;
+		}
+		if (e.security & kWifiSecWPA) {
+			out->asr_auth_types |= APPLE80211_AUTHTYPE_WPA_PSK;
+		}
+		if (out->asr_auth_types == 0 && (e.security & kWifiSecPrivacy)) {
+			out->asr_auth_types = APPLE80211_AUTHTYPE_WEP;
+		}
+		if (!live) {
+			uint64_t now, ns;
+			clock_get_uptime(&now);
+			absolutetime_to_nanoseconds(now - at, &ns);
+			out->asr_age = (uint32_t)(ns / 1000000);
+		}
+		return 0;
+	}
+	default:
+		return EOPNOTSUPP;
+	}
+}
+
+uint32_t
+BCM43430Wifi::phyModes(void) const
+{
+	uint32_t modes = APPLE80211_MODE_11B | APPLE80211_MODE_11G | APPLE80211_MODE_11N;
+	return fChipId == kChip4345 ? modes | APPLE80211_MODE_11A | APPLE80211_MODE_11AC : modes;
+}
+
+const OSString *
+BCM43430Wifi::newVendorString() const
+{
+	return OSString::withCString("Broadcom");
+}
+
+const OSString *
+BCM43430Wifi::newModelString() const
+{
+	return OSString::withCString(fChipId == kChip4345 ? "BCM43455" : "BCM43430");
+}
+
 // ------------------------------------------------------- IONetworking glue
 
 bool
@@ -1877,7 +2298,7 @@ BCM43430Wifi::createMedium(void)
 	if (dict == NULL) {
 		return false;
 	}
-	fMedium = IONetworkMedium::medium(kIOMediumEthernetAuto, 0);
+	fMedium = IONetworkMedium::medium(kIOMediumIEEE80211Auto, 0);
 	bool ok = fMedium != NULL && IONetworkMedium::addMedium(dict, fMedium) && publishMediumDictionary(dict);
 	dict->release();
 	return ok;
@@ -1890,9 +2311,9 @@ BCM43430Wifi::updateLink(void)
 		return;
 	}
 	// setLinkStatus() only takes the medium lock (IONetworkController.cpp),
-	// so it is safe from threadMain and user-client threads alike.
+	// so it is safe from threadMain and opMain alike.
 	if (fAssociated) {
-		setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, fMedium, 54 * 1000000ULL);
+		setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, fMedium);
 	} else {
 		setLinkStatus(kIONetworkLinkValid, fMedium);
 	}

@@ -1,3 +1,19 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
+</p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="kernel-functions.md"><kbd>Kernel</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
+<!-- /cabecalho -->
+
 # Migração PureDarwin 2026 — Raspberry Pi BCM2837
 
 ## Produto
@@ -13,7 +29,7 @@ Pi 2 Model B v1.0/v1.1 (BCM2836/ARMv7) e qualquer modelo fora dos três acima n�
 
 ## Repositório e branch
 
-- Integração: `dbtechnologia/xnu-iokit-pi3`.
+- Integração: `dbtechnologia/PureDarwinXmas2026PI`.
 - Branch autorizada: `gpt/puredarwin-2026-migration`.
 - Preservar `master`; não fazer merge antes de fechar os gates.
 
@@ -66,6 +82,8 @@ O código BCM2837 compartilhado deve atender aos três modelos por dados FDT. Ev
 - Não publicar como completo nem declarar suporte de hardware sem evidência específica.
 
 ## Estado atual
+
+Em 28-12-2026 a imagem passou a inicializar até o shell root em QEMU `raspi3b` ([<kbd>evidência</kbd>](qemu-boot-evidence.md)). O boot físico segue pendente nos três modelos.
 
 A automação atual gera uma imagem experimental BCM2837 a partir da origem oficial PureDarwin e usa o perfil de controle U-Boot BCM2837 Pi 3B, passando ao EFI loader o FDT real fornecido pelo firmware de cada placa. O teste estático pode passar sem que o build de imagem tenha terminado. O caminho ainda não comprova boot físico nos três modelos e ainda não integra todos os drivers locais ao Kernel Collection. O sistema completo e o boot físico permanecem pendentes.
 

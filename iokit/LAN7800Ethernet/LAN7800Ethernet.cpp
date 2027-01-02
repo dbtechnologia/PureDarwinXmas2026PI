@@ -5,6 +5,7 @@
  */
 #include "LAN7800Ethernet.h"
 #include "BCM2837Mailbox.h"
+#include "BCM2837BootHeader.h"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -30,12 +31,14 @@ validMAC(const uint8_t *a)
 }
 
 bool
-LAN7800Ethernet::init(OSDictionary *properties, SMSCUSBTransport *transport)
+LAN7800Ethernet::init(OSDictionary *properties, SMSCUSBTransport *transport,
+    uint32_t usbPacketSize)
 {
 	if (!super::init(properties)) {
 		return false;
 	}
 	fTransport = transport;
+	fUsbPacketSize = usbPacketSize;
 	fInterface = NULL;
 	fNetif = NULL;
 	bzero(fMedium, sizeof(fMedium));
@@ -230,15 +233,19 @@ LAN7800Ethernet::chipInit(void)
 		IOLog("LAN7800Ethernet: chip id %#x not supported\n", fChipId);
 		return false;
 	}
-	// NAK bulk-in while the RX FIFO is empty.
-	if (!rd(kRegUsbCfg0, &v) || !wr(kRegUsbCfg0, v | kUsbCfgBir)) {
+	// Answer bulk-in with a zero-length packet while the RX FIFO is empty.
+	// Linux and FreeBSD set BIR (NAK) because they leave the transfer on the
+	// controller until a frame arrives. This driver polls with a timeout, so
+	// each NAK ended in a forced channel halt, 250 times a second, and on the
+	// Pi 3B+ the DWC2 core eventually hangs on one, taking the keyboard and
+	// the mouse with it. U-Boot polls too and clears BIR for this reason:
+	// af15946aa081 ("dwc2 USB controller hangs with lan78xx").
+	if (!rd(kRegUsbCfg0, &v) || !wr(kRegUsbCfg0, v & ~kUsbCfgBir)) {
 		return false;
 	}
-	// Burst cap in high-speed packets. The LAN7515 is a USB 2.0 device
-	// behind the Pi's high-speed hub, so the HS case of if_muge.c's switch.
-	// It bounds one bulk-IN transfer, which must fit the transport's
-	// kRxBufferSize read.
-	bool ok = wr(kRegBurstCap, kBurstCapBytes / kHsUsbPktSize) &&
+	// Burst cap in packets, as if_muge.c's switch on the speed. It bounds one
+	// bulk-IN transfer, which must fit the transport's kRxBufferSize read.
+	bool ok = wr(kRegBurstCap, kBurstCapBytes / fUsbPacketSize) &&
 	    wr(kRegBulkInDly, kBulkInDelay) &&
 	    rd(kRegHwCfg, &v) && wr(kRegHwCfg, v | kHwCfgMef) &&      // several frames per transfer
 	    rd(kRegUsbCfg0, &v) && wr(kRegUsbCfg0, v | kUsbCfgBce) &&
@@ -354,8 +361,7 @@ LAN7800Ethernet::start(IOService *provider)
 		memcpy(fMAC.bytes, ph, 6);
 		src = "placeholder (no mailbox answer, no EEPROM/OTP)";
 	}
-	IOLog("LAN7800Ethernet: MAC %02x:%02x:%02x:%02x:%02x:%02x from %s\n",
-	    fMAC.bytes[0], fMAC.bytes[1], fMAC.bytes[2], fMAC.bytes[3], fMAC.bytes[4], fMAC.bytes[5], src);
+	IOLog("LAN7800Ethernet: MAC address from %s\n", src);
 
 	if (!chipInit()) {
 		IOLog("LAN7800Ethernet: chip init failed\n");
@@ -372,6 +378,7 @@ LAN7800Ethernet::start(IOService *provider)
 	if (fLinkTimer == NULL || wl->addEventSource(fLinkTimer) != kIOReturnSuccess) {
 		return false;
 	}
+	vc_boot_header_set(kBootHeaderNetwork, "LAN7800  no cable");
 	fRxBuffer = (uint8_t *)IOMalloc(kRxBufferSize);
 	if (fRxBuffer == NULL) {
 		return false;
@@ -435,6 +442,7 @@ LAN7800Ethernet::updateLink(void)
 			fLinkMedium = -1;
 			setLinkStatus(kIONetworkLinkValid, NULL);
 			IOLog("LAN7800Ethernet: link down\n");
+			vc_boot_header_set(kBootHeaderNetwork, "LAN7800  no cable");
 		}
 		return;
 	}
@@ -443,14 +451,14 @@ LAN7800Ethernet::updateLink(void)
 	uint16_t gtcr = 0, gtsr = 0, anar = 0, anlpar = 0;
 	int medium = kMediumAuto;
 	UInt64 speed = 0;
-	mdioRead(kMiiAnar, &anar);
-	mdioRead(kMiiAnlpar, &anlpar);
-	if (mdioRead(kMiiGtcr, &gtcr) && mdioRead(kMiiGtsr, &gtsr)) {
-		if ((gtcr & kGtcr1000Full) && (gtsr & kGtsr1000Full)) {
-			medium = kMedium1000Full;
-		} else if ((gtcr & kGtcr1000Half) && (gtsr & kGtsr1000Half)) {
-			medium = kMedium1000Half;
-		}
+	if (!mdioRead(kMiiAnar, &anar) || !mdioRead(kMiiAnlpar, &anlpar) ||
+	    !mdioRead(kMiiGtcr, &gtcr) || !mdioRead(kMiiGtsr, &gtsr)) {
+		return;		// a failed read says nothing about the link: ask again next poll
+	}
+	if ((gtcr & kGtcr1000Full) && (gtsr & kGtsr1000Full)) {
+		medium = kMedium1000Full;
+	} else if ((gtcr & kGtcr1000Half) && (gtsr & kGtsr1000Half)) {
+		medium = kMedium1000Half;
 	}
 	if (medium == kMediumAuto) {
 		uint16_t c = anar & anlpar;
@@ -488,6 +496,11 @@ LAN7800Ethernet::updateLink(void)
 	setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive, fMedium[medium], speed);
 	IOLog("LAN7800Ethernet: link up, %llu Mb/s %s duplex, pause tx %u rx %u\n",
 	    speed / 1000000, full ? "full" : "half", txPause, rxPause);
+
+	char text[64];
+	snprintf(text, sizeof(text), "LAN7800  %llu Mb/s %s duplex",
+	    speed / 1000000, full ? "full" : "half");
+	vc_boot_header_set(kBootHeaderNetwork, text);
 }
 
 void
@@ -575,7 +588,7 @@ LAN7800Ethernet::enable(IONetworkInterface *interface)
 	updateLink();
 	if (fLinkTimer) fLinkTimer->setTimeoutMS(kLinkPollIntervalMS);
 	fRxBurstCount = 0;
-	if (fRxTimer) fRxTimer->setTimeoutMS(kRxPollIntervalMS * (UInt32)debug_cpu_performance_degradation_factor);
+	if (fRxTimer) fRxTimer->setTimeoutMS(kRxPollIntervalMS);
 	return kIOReturnSuccess;
 }
 
@@ -708,6 +721,6 @@ LAN7800Ethernet::rxTimerFired(OSObject *owner, IOTimerEventSource *sender)
 		sender->setTimeoutMS(0);
 	} else {
 		self->fRxBurstCount = 0;
-		sender->setTimeoutMS(kRxPollIntervalMS * (UInt32)debug_cpu_performance_degradation_factor);
+		sender->setTimeoutMS(kRxPollIntervalMS);
 	}
 }

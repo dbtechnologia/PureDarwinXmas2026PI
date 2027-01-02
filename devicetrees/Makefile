@@ -1,4 +1,4 @@
-# Builds four legacy BCM2837 Apple DeviceTree bring-up/test fixtures.
+# Builds the two legacy BCM2837 Apple DeviceTree bring-up/test fixtures.
 #
 # CRITICAL: `dtc` here MUST be third_party/dtc-AppleDeviceTree's patched
 # build, NOT a stock/homebrew dtc. XNU does not read flattened device tree
@@ -23,7 +23,7 @@
 # outside this directory.
 
 DTC := ../third_party/dtc-AppleDeviceTree/dtc
-DTS := rpi3 rpi3-realhw rpi3-v3dtest rpi3-pwmtest
+DTS := rpi3 rpi3-realhw
 DTBS := $(addsuffix .dtb,$(DTS))
 
 all: $(DTBS)

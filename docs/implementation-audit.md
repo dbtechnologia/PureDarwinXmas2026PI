@@ -1,284 +1,378 @@
-# Auditoria integral de implementação — PureDarwin 2026 BCM2837
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
+</p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <kbd><b>Auditoria</b></kbd>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="kernel-functions.md"><kbd>Kernel</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
+<!-- /cabecalho -->
 
-## Resultado executivo
+# Auditoria: Raspberry Pi 2B v1.2, 3B e 3B+
 
-## Evidência de bring-up físico — Raspberry Pi 3 Model B+ (BCM2837B0)
+Data: 28-12-2026. Base: PureDarwin `bc192982` (XNU 12377.121.6, Darwin 25.5), U-Boot v2026.10, firmware `9e4cd259`.
 
-A placa usada no teste físico foi identificada pelo usuário como Raspberry Pi 3B+. Esta é a referência física primária para a próxima rodada; não generalizar o resultado como validação de Pi 2 ou Pi 3B.
+As etiquetas e os donos de cada parte estão no [<kbd>catálogo</kbd>](catalog.md). Cada linha traz o problema, a solução e a referência. O estado usa quatro níveis, que não se substituem:
 
-### Contratos específicos confirmados nas referências primárias
-- SoC BCM2837B0, Cortex-A53 ARMv8 de 64 bits, quatro núcleos e 1 GB LPDDR2.
-- O 3B+ usa o dispositivo combinado LAN7515 (hub USB 2.0 + função Ethernet Gigabit). A função Ethernet enumera como Microchip VID:PID 0424:7800 e usa o protocolo/controlador da família LAN78xx. Portanto, o driver Ethernet LAN7800 existente pode atender a função Ethernet se o protocolo/IDs forem compatíveis, mas a topologia física é LAN7515 + hub; o suporte do hub e o encadeamento de portas USB também precisam ser tratados. Não confundir o LAN7515 físico com um LAN7800 standalone nem assumir USB SuperSpeed no Pi: o host BCM2837 é USB 2.0.
-- O DTB oficial bcm2710-rpi-3-b-plus.dtb identifica raspberrypi,3-model-b-plus, inclui a topologia bcm283x-rpi-lan7515 e declara memory@0 com 1 GiB.
-- No DTB Pi 3B+, os aliases são `serial0 = &uart1` e `serial1 = &uart0`. O DTS de Bluetooth habilita `uart0` (PL011) para o rádio e deixa `uart1` (mini-UART) desabilitado para Bluetooth; `serial0` é portanto o alias da mini-UART nos GPIO14/15. Não confundir `serial1` com a mini-UART. O loader BCM2837 pinado usa diretamente AUX mini-UART em `0x3f215040`, 115200 8-N-1, com `enable_uart=1` e `core_freq=250` na imagem. Não foi encontrado `stdout-path = serial1` como propriedade padrão no DTS consultado.
+- **Placa**: visto no Pi 3B+ físico.
+- **Emulador**: passou em `tools/qemu_boot_test.py`.
+- **Compila**: está na imagem, sem teste de execução.
+- **Fora**: não está na imagem.
 
-### Discrepância observada na captura física
-A linha DRAM extent base=0x0 size=0x30000000 reporta 768 MiB, enquanto a especificação do 3B+ e o DTB oficial declaram 1 GiB. Não assumir automaticamente que 256 MiB estão disponíveis para XNU nem que o valor é erro: comparar /memory/reg, todos os nós reserved-memory, o mapa EFI/loader, a janela contígua escolhida por FindXnuWindow, framebuffer/VideoCore e reservas de firmware. O valor gerenciado por XNU deve ser explicado por uma partição contígua válida e reservas explícitas; não pode resultar de truncamento silencioso de RAM. A primeira captura física mostrava 0x30000000 (768 MiB); a captura associada ao build #784 mostra 0x38000000 (896 MiB). A diferença entre as capturas não prova que o mapa EFI foi corrigido: comparar os logs EFI por descritor e os hashes exatos das imagens.
+Só o Pi 3B+ foi testado fisicamente. O Pi 2B v1.2 e o Pi 3B têm apenas evidência de emulador, com o DTB de cada um.
 
-### Plano específico de diagnóstico/aceitação 3B+
-1. Fixar DTB, firmware, U-Boot, xnu-loader, configuração e imagem por hash para que a captura seja reproduzível.
-2. Capturar UART TX/RX em 115200 8-N-1 desde o firmware até o último estágio XNU; comparar com HDMI. No 3B+, usar GPIO14/15 e a mini-UART AUX (`serial0` no alias DTS; MMIO `0x3f215040`), sem conflitar com o PL011 (`serial1`) usado pelo Bluetooth.
-3. Registrar FDT /model, /compatible, /memory/reg, /reserved-memory, /chosen/stdout-path se presente, aliases serial0/serial1, /soc/usb, /soc/mmc, interrupt controllers e clocks.
-4. Instrumentar marcadores de entrada/saída depois do FDT flatten, antes/depois de PE_init_platform, CPU/SMP, timer/IRQ, IOKit DeviceTreeSupport e matching do root/platform expert. O marcador deve usar o console já inicializado; evitar MMIO ad hoc e não alterar os mapas validados.
-5. Reconciliar 1 GiB de RAM física com mapa EFI e memória entregue ao allocator; validar limites, alinhamento, page zero/spin table, framebuffer e VideoCore carveouts.
-6. Depois de resolver o ponto de parada, validar DWC2 root hub, hubs internos LAN7515 (VID:PID 0424:2514), Ethernet LAN78xx (0424:7800), HID, link, DHCP e tráfego. O Pi 3B+ não passa no gate Ethernet se apenas a função 0424:7800 for reconhecida mas os hubs/portas da topologia não forem enumerados.
-7. Não alterar loader, MMIO, FDT ou MCFG com base apenas na última linha HDMI. Ausência de MCFG não é por si uma falha nesta plataforma FDT.
+## 1. Tela e partida
 
-## Evidência de boot físico recebida — 2026-12-27
+| Problema | Solução | Referência | Estado |
+|---|---|---|---|
+| O firmware mostra um quadrado de arco-íris | `disable_splash=1` | [<kbd>config.txt, boot options</kbd>](https://github.com/raspberrypi/documentation/tree/master/documentation/asciidoc/computers/config_txt) | Compila: só a placa executa o `start.elf` |
+| O U-Boot mostra o próprio logotipo | Sete listras em tela cheia, depois o Hexley (`patches/u-boot-boot-screen.patch`) | U-Boot `drivers/video/video-uclass.c` | Emulador |
+| Vermelho e azul trocados | O framebuffer do VideoCore é pedido em BGR | [<kbd>interface de propriedades do mailbox</kbd>](https://github.com/raspberrypi/firmware/wiki/Mailbox-property-interface) | Emulador |
+| Faltava saber o que está rodando | Cabeçalho fixo com dados de `uname -a` e do boot. U-Boot e XNU usam o mesmo desenho; o log rola abaixo dele | XNU `osfmk/console/video_console.c`, U-Boot `vidconsole-uclass.c` | Emulador |
+| Texto colado nas bordas | Margem de 32 pixels nos dois consoles; `ws_col` e `ws_row` do terminal acompanham | XNU `bsd/dev/arm/km.c` | Emulador |
 
-Uma captura HDMI de uma inicialização ARM64 BCM2837 foi recebida. A última saída visível é:
+O cabeçalho exige 1024x600 e 32 bits por pixel. Abaixo disso o Hexley fica centralizado e o console usa a tela inteira. `pdheader=0` nos boot-args desliga o cabeçalho no XNU.
 
-```text
-DT: imported 124 fdt nodes
-DT: flattening into 1048576-byte buffer
-DT: built 52084 bytes
-MCFG: not found in ACPI
-```
+## 2. Detecção do modelo
 
-A captura também mostra: kernel Mach-O e segmentos carregados, boot-info guard liberado, EFI system/config tables copiadas, volume ext4 localizado no disco de boot, FDT importado, quatro modelos de CPU publicados, timer genérico identificado e região ARM I/O publicada.
+Não há imagem por placa nem escolha manual. A cadeia é esta:
 
-**Interpretação limitada pela evidência:** o kernel passou pelo loader, mapeamento inicial de imagem e importação/flattening do FDT. A mensagem MCFG informa ausência de uma tabela ACPI de configuração PCIe; por si só, não é diagnóstico de falha no Raspberry Pi, cujo hardware é descrito pelo FDT. A captura não contém panic, backtrace ou mensagem de timeout que identifique a causa da parada. O último texto exibido não prova que a execução travou exatamente dentro da rotina MCFG.
+1. O `start.elf` lê o código de revisão e carrega o DTB da placa ([<kbd>códigos de revisão</kbd>](https://github.com/raspberrypi/documentation/blob/master/documentation/asciidoc/computers/raspberry-pi/revision-codes.adoc)).
+2. O U-Boot repassa esse DTB ao loader por `${fdt_addr}`, sem usar o seu próprio.
+3. O `xnu-loader` importa os nós ligados (`status` ausente ou `okay`) para a árvore do XNU.
+4. O IOKit escolhe os drivers por `compatible` (barramento do SoC) e por VID/PID (USB).
 
-**Próxima investigação obrigatória antes de alterar o caminho de boot:**
-- Capturar a saída UART completa desde o início, com a mesma imagem e DTB, até depois da última linha HDMI.
-- Registrar modelo/revisão exatos da placa, versão de firmware, DTB selecionado e boot arguments efetivos.
-- Verificar se há novas linhas na UART após a última linha HDMI; isso separa travamento real de console framebuffer sem atualização.
-- Instrumentar pontos de entrada/saída após o flattening FDT e no início/fim da inicialização de plataforma, CPU, interrupções e bus matching, sem alterar os endereços/reservas já validados.
-- Só corrigir o subsistema indicado pelo log/backtrace; não suprimir a mensagem MCFG nem introduzir ACPI/PCI genérico como workaround para uma plataforma FDT.
-
-
-O repositório já contém um caminho experimental de boot e um conjunto grande de fontes de drivers. Isso não equivale a um sistema completo: a imagem produzida pelo script atual continua sendo uma **imagem bootstrap mínima**. O `PDArmPlatformExpert` permanece limitado ao bus BCM2837, QA7 LocalIntc, ARMCTRL, mailbox e SDHCI/SD. A revisão atual prepara um KEXT separado `BCM2837DWC2` para DWC2/UIM, LAN9514 e LAN7800, com CMake, Info.plist, dependências e inclusão explícita na composição Nix e na Kernel Collection. O build #784 aprovou a compilação da imagem bootstrap com essa composição; ainda faltam inspeção funcional do artefato, matching IOKit, enumeração, tráfego e testes físicos. A ponte ativa usa `BCM2837USBController : IOUSBController` síncrono, conforme o contrato da versão PureDarwin pinada; o header `BCM2837USBHostController : IOUSBControllerV2` é histórico e não deve ser descrito como a implementação ativa. Nenhum desses passos comprova funcionamento físico.
-
-A ordem correta é integrar os providers de hardware primeiro, depois seus consumidores, frameworks e serviços. Ativar todos os fontes de uma vez sem resolver CMake, personalities, dependências de bundle, ABI, DMA e teardown pode produzir um Kernel Collection que compila, mas falha ao iniciar ou deixa dispositivos sem provider.
-
-## Escopo de produto e matriz de revisões
-
-O pedido de suporte a “Raspberry Pi 2” precisa ser interpretado por revisão de placa, não como um único alvo de CPU. A documentação oficial da Raspberry Pi confirma três gerações de SoC no Model B: BCM2836/Cortex-A7 ARMv7 na revisão 1.1, BCM2837A1/Cortex-A53 ARM64 na revisão 1.2 e BCM2837B0/Cortex-A53 ARM64 na revisão 1.3. O Pi 3B também existe em lotes BCM2837 e BCM2837B0; o Pi 3B+ usa BCM2837B0.
-
-| Modelo/revisão | SoC/CPU | USB/Ethernet cabeada | Rádio onboard | Estado deste branch |
+| Diferença | Pi 2B v1.2 | Pi 3B | Pi 3B+ | Como é resolvida |
 |---|---|---|---|---|
-| Pi 2 Model B v1.1 | BCM2836 / Cortex-A7 / ARMv7 | DWC2 + LAN9514 | Não | Fora do kernel ARM64 atual; requer kernel/build ARMv7 dedicado |
-| Pi 2 Model B v1.2 | BCM2837A1 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | Não | Alvo ARM64 declarado; hardware não validado |
-| Pi 2 Model B v1.3 | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | Não | Usa o DTB bcm2710-rpi-2-b; clock/thermal e hardware ainda precisam de teste |
-| Pi 3 Model B (lotes iniciais) | BCM2837 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | CYW43438 / BCM43430A1 | Alvo ARM64; hardware não validado |
-| Pi 3 Model B (lotes posteriores) | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN9514 | CYW43438 / BCM43430A1 | Validar FDT, clock e matching por revisão |
-| Pi 3 Model B+ | BCM2837B0 / Cortex-A53 / ARM64 | DWC2 + LAN7515/LAN7800 | CYW43455 / BCM4345C0 | Alvo ARM64; hardware não validado |
+| Ethernet | LAN9514, `0424:ec00` | LAN9514, `0424:ec00` | LAN7515, `0424:7800` | Personality USB por VID/PID |
+| Segundo canal de áudio | GPIO45 | GPIO41 | GPIO41 | `compatible` da raiz do DTB |
+| Rádio | não tem | BCM43430 | BCM43455 | Nós `wifi` e `bluetooth` do DTB, depois o número do chip lido no SDIO e a versão da ROM lida pela UART |
 
-Para entregar “Pi 2” ARM64, o produto cobre v1.2 (BCM2837A1) e v1.3 (BCM2837B0). Ambas as revisões usam o DTB bcm2710-rpi-2-b, cuja compatibilidade de placa inclui raspberrypi,2-model-b-rev2. A v1.1 (BCM2836/ARMv7) continua exigindo uma trilha ARMv7 separada. Não se deve tentar inicializar BCM2836 com o kernel ARM64 atual. O caminho ARM64 permanece compartilhado entre BCM2837 e BCM2837B0; o FDT e os identificadores de placa/revisão escolhem as diferenças. Não inferir rádio, clock, GPIO ou LAN somente pelo nome do SoC.
+O Pi 2B v1.0 e v1.1 usam BCM2836, de 32 bits, e não podem executar este kernel.
 
-## Estado por camada
+## 3. USB, teclado e mouse
 
-O plano executável e a estratégia de validação iterativa estão em [implementation-execution-plan.md](implementation-execution-plan.md). A CI atual executa contratos estáticos e build da imagem bootstrap; não executa boot QEMU do artefato atual. Os harnesses QEMU existentes não devem ser conectados até confirmar compatibilidade de kernel, imagem, firmware, máquina e comandos.
+| Problema | Solução | Referência | Estado |
+|---|---|---|---|
+| **Login aparece e nada responde.** O chip de rede respondia NAK a cada leitura vazia (`BIR` ligado), e o driver desabilitava o canal à força a cada 4 ms. Esse desligamento repetido pode travar o DWC2 inteiro, com teclado e mouse juntos | A leitura de rede fica estacionada em um canal, sem ser cancelada, e o chip devolve um pacote vazio (`BIR` desligado) | [<kbd>U-Boot `af15946aa081`</kbd>](https://src.whiteboxsystems.nl/Whitebox/u-boot/commit/af15946aa081dbcd0bec7d507a2b2db4e6b6cda5) descreve o travamento; Linux `dwc2/hcd.c` deixa o bulk IN no canal | Emulador. **Causa provável, não confirmada na placa** |
+| Rajada configurada para o tamanho errado de pacote | `BURST_CAP` calculado pela velocidade do dispositivo | FreeBSD `if_muge.c`, Linux `lan78xx.c` e `smsc95xx.c` | Emulador |
+| O LAN9514 usava um caminho próprio, construído por dentro do DWC2 | Virou driver IOKit comum, igual ao LAN7800 | `IOUSBDevice` do PureDarwin | Emulador |
+| Duas pontes para o IOUSBFamily no repositório | `BCM2837USBHostController` e `SMSC9514USBTransport`, sem uso, removidos | Contrato síncrono de `IOUSBController` no upstream | Compila |
+| Pendrive nunca testado | `IOUSBMassStorageClass` já vem no IOUSBFamily; o teste lê um pendrive inteiro e confere a soma | PureDarwin `IOUSBFamily` | Emulador |
 
-Legenda:
-- **Base integrada:** fonte é incorporado ao build atual, mas ainda exige validação funcional/hardware.
-- **Fonte local, fora do produto:** há código no repositório, mas o script de produção não o integra.
-- **Dependência ausente/aberta:** falta fechar API, bundle, serviço, firmware ou backend.
-- **Não validado:** não há evidência de teste físico nesta branch.
+Aparelhos ligados ou retirados depois da partida: seção 9.5.
 
-### 1. Firmware, boot EFI, memória e identidade da placa
+## 4. Kernel e IOKit
 
-**Base integrada:** firmware Raspberry Pi, U-Boot ARM64, xnu-loader EFI e FDT real são pinados. O script verifica revisões, patches, a reserva da página zero/spin table e a janela de RAM EFI. A auditoria encontrou que a imagem anterior não empacotava os DTBs que `start.elf` seleciona por modelo. O script agora inclui e valida os três DTBs oficiais (Pi 2B, Pi 3B e Pi 3B+) e faz leitura de volta da partição FAT; o novo build CI ainda precisa confirmar essa alteração.
+| Problema | Solução | Referência | Estado |
+|---|---|---|---|
+| **Todos os drivers eram compilados sem otimização.** O CMake dos kexts não define tipo de build e não passava nenhum `-O`; o kernel ao lado usa `-O2` | `-O2 -fno-strict-aliasing -fno-builtin -mno-implicit-float` nos kexts da imagem do Pi | XNU `cmake/MakeInc.def.in`, `CFLAGS_RELEASEARM64` | Emulador |
+| O cartão SD ficava em 25 MHz | O driver pede o modo High Speed (CMD6) e passa a 50 MHz. Se uma leitura ou escrita falhar, volta a 25 MHz e tenta de novo | Linux `mmc_sd_switch_hs()` e `bcm2835-sdhost.c` | Emulador, que não simula a velocidade do cartão |
+| Uma partida do emulador parou em `Ticket spinlock timeout`: o kernel desiste após 0,125 s de espera por um lock, e o computador do teste pode pausar uma CPU virtual por mais tempo que isso | `slto_us=4000000` e `ml-timeout-lock-panic-scale=4` nos boot-args: 2 s para cada tipo de lock. Um travamento real ainda gera panic | XNU `ml_init_lock_timeout()`, que já faz o mesmo na placa virtual do upstream (`vti`) | Emulador: 3 de 3 partidas com rede. A pausa da CPU é a causa provável, não comprovada |
+| Cabeçalho precisava de dados dos drivers | `vc_boot_header_set()`, exportada só para kexts privados. Cartão, USB e rede informam a própria linha | `Private.arm64.exports` | Emulador |
+| Tela de panic desenhada por cima do cabeçalho | O panic assume a tela inteira, com margens | `vc_panic_takeover()` | Compila |
 
-**Falta:**
-- Repetir boot em Pi 2 v1.2, Pi 3B e Pi 3B+ usando seus próprios FDTs e registrar logs UART completos.
-- Comparar `/memory`, `reserved-memory`, aliases, clocks, release addresses SMP, UART, SD, USB, mailbox e V3D com cada DTB oficial.
-- Confirmar que a página 0, framebuffer, buffers VideoCore, CMA/reservas e janelas DMA não entram no allocator geral do XNU.
-- Confirmar endereços bus-to-physical, máscaras DMA e limites de 30-bit do VideoCore; não assumir que endereço ARM e endereço de barramento sejam intercambiáveis.
-- Fechar RTC/tempo inicial, reboot, power-off, watchdog e tratamento térmico/frequência.
-- Gerar manifest de build com hashes de firmware, U-Boot, loader, XNU, patches, KC e rootfs.
+Os defeitos 1 a 20, de boot, SMP, cartão e reinício, estão em [<kbd>evidência de boot em QEMU</kbd>](qemu-boot-evidence.md).
 
-### 2. XNU, CPU, SMP, timer, interrupções e MMIO
+## 5. Tela preta antes do login
 
-**Base integrada:** patch XNU ARM64 BCM2837, CPUIC, QA7 LocalIntc, ARMCTRL cascata e remoção do registro global dos controllers no `stop()`.
+No primeiro boot físico a tela ficou preta, só com o ponteiro. No segundo apareceu o login.
 
-**Falta:**
-- Auditar a cadeia inteira `FDT → IODeviceTreeSupport → nub → IOService matching → IOInterruptController → vector → handler`.
-- Testar registro, enable, dispatch, disable, synchronize, unregister, rollback de `start()` parcial e restart de cada controller.
-- Validar IRQ/FIQ local, ARMCTRL cascata, mailboxes/IPIs, afinidade, timer genérico, MPIDR e os quatro núcleos.
-- Confirmar barreiras, cache clean/invalidate e ordem de publicação da spin table em cada CPU.
-- Revisar todos os `reg`/ranges, tamanho e alinhamento MMIO, access width, endianess e atributos de memória.
-- Confirmar que nenhum provider global fica registrado após falha de inicialização.
-- Testes de stress SMP, IPI, timer, interrupções concorrentes e teardown em hardware.
+O ponteiro prova que o compositor já estava ativo e que faltava a janela de login. No emulador esse intervalo existe sempre e é longo. A amostragem do processador nesse período mostrou três custos:
 
-### 3. SD, SDIO, armazenamento e raiz
+1. O driver do cartão em espera ativa, com cada leitura de registrador passando por código sem otimização. Tratado na seção 4, com `-O2` e 50 MHz.
+2. O `dyld` carregando e ligando centenas de bibliotecas a cada programa. Tratado na seção 9.4.
+3. O papel de parede de 2560x1600 decodificado e desfocado antes do primeiro desenho (`LWFrosted`, em `loginwindow`). Seção 9.4.
 
-**Base integrada:** caminho Arasan SDHCI/SD, IOStorageFamily, ext4 e driver de filesystem estão no caminho de imagem bootstrap.
+O travamento de USB da seção 3 também atrasaria essa etapa. Não há registro do boot que falhou, portanto não dá para afirmar qual dos dois ocorreu na placa.
 
-**Fonte local, fora do produto:** `BCM2837SDHost` e `BCM2837SDIODevice` também dão suporte ao caminho SDIO usado pelo rádio; o host/driver exato selecionado precisa ser reconciliado para não criar dois providers concorrentes para o mesmo controlador.
+## 6. Áudio, vídeo e rádio
 
-**Falta:**
-- Confirmar que somente um provider SD host é publicado para cada nó FDT.
-- Validar identificação SD, negociação de clock, divisores, tensão, largura do barramento, reset, CMD/DAT, timeout, CRC e recuperação.
-- Validar `IOBlockStorageDevice → IOStorageFamily → partição → ext4 → mount root`, leitura/escrita, flush, journal e reboot.
-- Validar SDIO CMD52/CMD53, blocos, IRQ e power/reset para CYW43430/CYW43455.
-- Testar cartões e operações longas nos três modelos.
+| Item | Situação | Solução ou motivo | Referência | Estado |
+|---|---|---|---|---|
+| Saída P2 | Os drivers PWM e DMA estavam fora da imagem, e o DTB do firmware traz o PWM desligado | Novo kext `BCM2837Audio`, sobre o IOAudioFamily; a cópia do DTB na imagem liga o nó `pwm@7e20c000` | DTS do Raspberry Pi (`pwm0_gpio40`, `pwm1_gpio41`, `pwm1_gpio45`); FreeBSD `bcm2835_audio.c` e `bcm2835_pwm.c` | Emulador, com registradores simulados: **som não foi ouvido** |
+| Servidor de som | Havia um segundo `coreaudiod` em `coreaudio/`, fora da imagem | Diretório removido; vale o do PureDarwin | `src/Userspace/Daemons/coreaudiod` | Emulador |
+| Primeiro som | O driver do P2 chamava `_disable_preemption`, que o kernel ARM64 não exporta. O gerador do Kernel Collection troca o símbolo ausente por `panic()`: o sistema cairia na primeira nota | Símbolos exportados em `Private.arm64.exports`, como já é no x86. O build agora falha com qualquer símbolo não resolvido que não esteja em uma lista curta | XNU `Libkern.x86_64.exports` | Compila |
+| Som pelo HDMI | Faltavam o canal com o firmware e o cliente de áudio | Seção 9.3 | Linux `bcm2835-audio` | Compila: o emulador não tem VideoCore |
+| Aceleração gráfica (V3D) | Não entregue | Seções 9.7 e 9.19 | Linux `drm/vc4` | Imagem seguinte |
+| Wi-Fi (3B e 3B+) | Driver fora do build e sem ligação com os menus | Seção 9.1 | Linux `brcmfmac` | Compila: o emulador não tem rádio |
+| Bluetooth (3B e 3B+) | Driver fora do build e com pilha própria | Seção 9.2 | Linux `btbcm` e `hci_bcm` | Compila: o emulador não tem rádio |
 
-### Nota de compatibilidade IOUSBFamily
+## 7. AppKit e área de trabalho
 
-O build PureDarwin fixado em bc192982c6630fb340769a385f0df447b0c4cb60 contém uma reconstrução síncrona de IOUSBController. A classe base não aciona UIMInitialize/UIMFinalize e não implementa a cadeia de inicialização/root hub de um controlador Apple V2. O adaptador novo utiliza a superfície real: UIMOpenPipe/UIMClosePipe/UIMAbortPipe/UIMClearPipeStall/UIMDeviceRequest/UIMReadWrite. O método base CreateAndConfigureDevice() é a publicação de devices adotada. A implementação atual cobre control, bulk e interrupt via o transfer engine DWC2; não reivindica isochronous nem semântica UIM assíncrona. A fila assíncrona e o uso de canais parked-IN continuam como trabalho de integração separado. A opção antiga usb-apple-hub é ignorada enquanto AppleUSBHub não for incluído no produto, mantendo DWC2 como único enumerador.
+A área de trabalho é a do PureDarwin: compositor `neuswc`, AppKit, Dock, Finder, Terminal e Ajustes. Este repositório não substitui nenhuma parte dela, como manda o contrato do projeto. O perfil do Pi usa composição pela CPU, o mesmo caminho do pacote Tegra X1 do upstream.
 
-### 4. USB host e dispositivos HID
+## 8. Resultados desta versão
 
-**Integração compilada no CI; hardware ainda não validado:** o patch de build cria `BCM2837DWC2.kext` separado e integra `BCM2837USBController : IOUSBController`, contra a API síncrona realmente implementada pelo PureDarwin pinado. A execução PR #735 (commit `79d1c860797cfaa378de1061a4f40b6b39b17941`) concluiu com sucesso o build da imagem bootstrap e publicou o artefato `puredarwin-2026-rpi-bcm2837-image` (1.208.174.135 bytes). Os fontes antigos `BCM2837USBHostController : IOUSBControllerV2` são preservados no repositório, mas não são copiados nem compilados pelo bundle. A personality FDT/USB e as dependências IOUSBFamily/IONetworkingFamily/PDArmPlatformExpert permanecem no KEXT dedicado; o `PDArmPlatformExpert` não recebe dependências de USB/rede. Esse resultado comprova o build da composição, não o boot, matching, transferências nem funcionamento físico do USB.
+Tudo nesta seção veio do emulador (`raspi3b` do QEMU) com o DTB de cada placa. Nada aqui foi visto no hardware.
 
-**Falta:**
-- Confirmar compilação do KEXT dedicado, matching FDT do nó `usb`, inicialização DWC2 e carregamento da ponte síncrona `BCM2837USBController : IOUSBController` no artefato.
-- Confirmar no build e em hardware que o enumerador privado DWC2 é a única autoridade de enumeração/atribuição de endereços e que o UIM apenas publica os dispositivos elegíveis ao IOUSBFamily. LAN9514 permanece no transporte legado e deve continuar excluído da publicação UIM; LAN7800 deve fazer matching como `IOUSBDevice` sem segunda enumeração.
-- Fechar reset do core/PHY, FIFO, root port, velocidade, hub interno, TT/split transactions, endpoints, toggles, NAK/NYET/STALL, ZLP, timeouts e recuperação.
-- Fechar canais DMA/transfer engine, async IN, concorrência RX/TX, cancelamento, timeout, hot-plug, unplug e teardown.
-- Publicar devices/interfaces por nubs normais para que personalities oficiais de USB HID e composite possam fazer matching.
-- Confirmar no artefato que IOUSBFamily, IOUSBCompositeDriver, IOUSBHIDDriver, AppleUSBMergeNub, IONetworkingFamily, IOHIDFamily e `BCM2837DWC2.kext` estão instalados e na Kernel Collection, com versões/dependências coerentes.
-- Testar hubs, teclado, mouse, armazenamento USB e dispositivos composite. QEMU generic usb-net não substitui teste LAN9514/LAN7800.
+| Teste | 3B+ | 3B | 2B v1.2 |
+|---|---|---|---|
+| Partida, login no console, gravação que sobrevive ao reinício | passa | passa | passa |
+| Pendrive lido por inteiro, retirado, recolocado e lido de novo | passa | passa | passa |
+| Relatório automático na partição FAT, com o modelo certo e o log da partida anterior | passa | passa | passa |
+| Rede: DHCP e ping | passa (LAN7800) | passa no teste do desktop (LAN9514) | passa (LAN9514) |
+| Desktop: login gráfico, mouse, teclado com a rede ativa, servidor de som | passa (LAN7800) | passa (LAN9514) | não rodado |
+| Teclado e mouse retirados e recolocados com o desktop aberto | passa | passa | não rodado |
+| Wi-Fi, Bluetooth e som HDMI | só a carga do driver, sem hardware | só a carga do driver, sem hardware | rádio não existe; HDMI só a carga |
 
-### 5. Ethernet cabeada
+A CI repete todos os testes da tabela na imagem publicada. O comparativo entre versões está no [<kbd>histórico de builds</kbd>](catalog.md#histórico-de-builds).
 
-**Integração preparada, CI pendente:** LAN9514 é mantido no caminho de transporte legado do DWC2 para Pi 2 v1.2/v1.3 e Pi 3B; LAN7800 é adicionado ao KEXT separado com matching USB `0424:7800` para Pi 3B+. Ainda não há prova de link, tráfego ou recuperação em hardware.
+Som: o driver da saída P2 iniciou com registradores simulados e o `coreaudiod` ficou ativo. Nenhum som foi ouvido.
 
-**Falta:**
-- LAN9514 (Pi 2 v1.2/Pi 3B): integrar o transporte e driver, MAC por mailbox/OTP conforme o board, reset, PHY, MDIO, autonegociação, duplex, RX/TX, filtros, estatísticas e recuperação.
-- LAN7515 (Pi 3B+): é o combo hub USB 2.0 + controlador Ethernet da família LAN78xx; a função Ethernet é exposta como USB VID:PID 0424:7800, e o driver LAN78xx/LAN7800 é a base de protocolo apropriada. Integrar matching para esse VID:PID, transporte, OTP/EEPROM/MAC, PHY gigabit, flow control e estados de link. O barramento da placa continua USB 2.0 High-Speed, não SuperSpeed.
-- Corrigir arquitetura de matching para que o driver correto seja selecionado pelo VID/PID/interface: LAN9514 usa 0424:9514 e LAN7515 apresenta Ethernet 0424:7800, sem tentar iniciar um driver no dispositivo errado.
-- Confirmar no KEXT dedicado o CMake target, Info.plist/personality, bundle ID, dependências, matching por VID/PID e instalação dos drivers LAN9514/LAN7800; a criação dos metadados pelo patch ainda aguarda compilação e verificação no artefato.
-- Integrar IONetworkingFamily, IONetworkStack, interface BSD, ifconfig, configd, DHCP, DNS e sshd.
-- Testar tráfego bidirecional, MTU, checksum, multicast, carga prolongada, perda de link, recovery e boot sem cabo.
+## 9. Partes que faltavam e como foram feitas
 
-### 6. Wi-Fi
+O emulador não tem rádio nem VideoCore. Em 9.1, 9.2 e 9.3 ele só prova que o driver carrega, que a ausência do hardware não atrapalha a partida e que o restante do sistema continua funcionando. O funcionamento depende da placa.
 
-**Fonte local, fora do produto:** `BCM43430Wifi` e user client existem; o build atual não os integra.
+### 9.1 Wi-Fi: 3B+ e 3B
 
-**Falta:**
-- Integrar o host SDIO correto e matching somente quando o FDT expuser o rádio.
-- Validar identificação por chip/revisão, firmware, NVRAM, CLM/regulatory data, country code, MAC e sequência de power/reset.
-- Validar SDPCM, flow control/credits, eventos, scan, associação WPA2, DHCP, roaming/reconnect e tráfego sustentado.
-- Definir ABI kernel/userland estável e integração com o serviço de rede PureDarwin/Darwin 25. O fato de o driver expor `IOEthernetController` não comprova uma experiência Wi-Fi completa (segurança, configuração, associação e gestão de rádio).
-- Pi 2 v1.2 deve ignorar ausência de rádio sem atrasar ou bloquear boot.
+No 3B este driver já entrou em uma rede WPA2 na placa, com o XNU anterior (commit `bca2b94`). No 3B+ nunca foi executado.
 
-### 7. Bluetooth
+| Faltava | Solução | Referência |
+|---|---|---|
+| Compilar e carregar | Kext `BCM43430Wifi`, com `BCM2837SDIODevice` como provider, no Kernel Collection | `add_kext_bundle` do PureDarwin |
+| Aparecer nos menus e reconectar | O driver é um `IO80211Controller` e responde aos pedidos Apple80211 (busca, conexão, estado, sinal). O user client próprio saiu | `IO80211Family` e `wifiutil/pdwifi.c` do PureDarwin |
+| Firmware, NVRAM e CLM | `brcmfmac43455-sdio` (3B+) e `brcmfmac43430-sdio` (3B) em `/Library/Firmware/brcm`, fixados por commit e SHA-256. O kernel lê depois de montar a raiz e escolhe pelo número do chip | Linux `brcmfmac/firmware.c`; RPi-Distro `firmware-nonfree` |
+| Alimentação e relógio | `WL_ON` desligado e religado pelo mailbox; 32 kHz no GPIO43 | DTS do Raspberry Pi: `wifi_pwrseq`, `bt_pins` |
+| Não tocar no Pi 2B | O controlador Arasan só entra em modo SDIO se o DTB tiver o nó `wifi`. `wifi=0` desliga | DTB do firmware |
 
-**Fonte local, fora do produto:** `BCM43430Bluetooth` e user client existem; o caminho de build atual não os integra.
+### 9.2 Bluetooth: 3B+ e 3B
 
-**Falta:**
-- Integrar PL011/UART, BT_ON por mailbox/expander, RTS/CTS da Pi 3B+, H4, power-cycle e baud-rate negotiation.
-- Selecionar patch/firmware por identificação real BCM43430A1 versus BCM4345C0.
-- Integrar o host stack completo Darwin 25: HCI, L2CAP, SDP, RFCOMM, HID e BLE/GATT, com lifecycle e ABI coerentes.
-- Integrar os serviços de userland para descoberta, pareamento, reconexão e dispositivos HID.
-- Confirmar ausência de rádio no Pi 2 v1.2 sem bloqueio do boot.
+No 3B o controlador recebeu o patch e fez busca na placa, com o XNU anterior. No 3B+ nunca foi executado.
 
-### 8. DMA, GPIO, PWM e áudio
+| Faltava | Solução | Referência |
+|---|---|---|
+| Compilar e carregar | Kext `BCM43430Bluetooth` sobre o nó da PL011. Só inicia se o DTB tiver o nó `bluetooth`. `bt=0` desliga | Linux `hci_bcm.c` |
+| Patch do controlador | `BCM4345C0.hcd` com RTS/CTS (3B+) ou `BCM43430A1.hcd` sem controle de fluxo (3B), pela versão lida da ROM (`0x6119` ou `0x2209`) | Linux `btbcm.c`; RPi-Distro `bluez-firmware` |
+| Pareamento pelos menus | O driver é uma subclasse de `PDUSBBluetooth` e oferece a interface HCI que o `pdbluetoothd` já usa. A pilha NetBSD paralela saiu do kernel | `PDBluetoothHCI.h` do PureDarwin |
 
-**Fonte local, fora do produto:** `BCM2837DMA`, `BCM2837PWM`, `BCM2837PWMAudio` e headers GPIO existem; não são copiados pelo script atual.
+Limite: a pilha do PureDarwin é só Bluetooth LE. Aparelhos apenas clássicos não vão parear.
 
-**Falta:**
-- Integrar DMA como provider com ownership de canais, interrupções, cache coherency, alinhamento, endereços de barramento e cancelamento seguro.
-- Integrar GPIO com atualização serializada de GPFSEL, mux, pull-up/down, edge/level IRQ e conflito de pinos.
-- Integrar clock manager PWM com password, source/divider, busy/kill e timeout.
-- Integrar IOAudioFamily e o driver PWM como dispositivo/engine com formatos, sample rates, buffers, mute/volume, underrun e stop.
-- Resolver PWM0/PWM1/GPIO por placa via FDT/board compatible; não hardcode em função do SoC.
-- Testar áudio físico, ambos os canais, frequência, ruído, DMA e teardown nos três modelos.
+### 9.3 Som pelo HDMI
 
-### 9. Framebuffer, VideoCore, VCHIQ, V3D e vídeo
+Igual nos três modelos. O firmware controla o HDMI, então o som passa por ele.
 
-**Fonte local, fora do produto:** `BCM2837V3D`, user client, validação e `BCM2837VCHIQ` existem; não são integrados à imagem.
+| Faltava | Solução | Referência |
+|---|---|---|
+| Canal com o firmware | `BCM2837VCHIQ` no kext de áudio. A conexão usa uma thread própria: um firmware que não responde não segura a partida | Linux `vchiq_arm.c` |
+| Cliente de áudio | `BCM2837HDMIAudio`, saída do IOAudioFamily sobre o serviço `AUDS`, com destino HDMI, ao lado da saída P2 | Linux `bcm2835-audio/bcm2835-vchiq.c` |
 
-**Falta:**
-- Validar framebuffer GOP recebido no boot_args: endereço, tamanho, stride, formato, resolução, cacheability, reserva e mapeamento user/kernel.
-- Integrar VCHIQ/mailbox, slots, doorbells, pagelists, memória compartilhada, cache, interrupções e user client.
-- Integrar V3D com power manager, ASB, MMIO, IRQ, buffer objects, command validation, DMA, sincronização, timeouts e isolamento por processo.
-- Provar que nenhuma alocação DMA ou user client pode escapar das regiões autorizadas.
-- Implementar caminho de vídeo/decodificação só se os serviços de firmware e ABI estiverem fechados; VCHIQ compilado não comprova decodificação.
-- Não declarar OpenGL acelerado sem um backend Darwin real ligado ao V3D. Mesa/DRM Linux não é substituto automático do caminho gráfico PureDarwin.
+### 9.4 Tela preta antes do login
 
-### 10. Darwin userland e serviços
+O desktop é desenhado pela CPU, e cada programa ligava centenas de bibliotecas a cada partida.
 
-**Base:** PureDarwin upstream fornece a maior parte do userland e frameworks para a release pinada; a imagem Pi atual é mínima e não foi validada como instalação completa.
+| Faltava | Solução | Referência |
+|---|---|---|
+| Cache de bibliotecas do `dyld` no ARM64 | O construtor do PureDarwin gera `/System/Library/dyld/dyld_shared_cache_arm64`, com AppKit. As bibliotecas do cache são ligadas com `-add_split_seg_info` | `dyld-1335`, `cache_builder` |
+| O kernel só aceita um cache protegido pelo SIP | O arquivo recebe `SF_RESTRICTED` na imagem ext4 (`trusted.bsdflags`) | XNU `vm_unix.c`, `VNOP_GETATTR` |
+| O kernel recusava o cache inteiro por um mapeamento de tamanho zero: `mapping #4/6 is not code-signed` | O construtor deixa fora a região vazia. O build falha se o mapa do cache trouxer outra | XNU `ubc_cs_is_range_codesigned`; `SubCache::writeCacheHeaderMappings` |
+| Papel de parede de 2560x1600 decodificado e desfocado antes do primeiro desenho | Imagens em 1920x1200 | `LWFrosted` do `loginwindow` |
 
-**Falta:**
-- Validar dyld, libSystem, objc4, Foundation, launchd PID 1, XPC, logging, console, permissões, mount, configd e system configuration na imagem final.
-- Confirmar que kernel, KC, extensions, userland e frameworks vêm do mesmo conjunto Darwin 25.
-- Integrar serviços de rede, storage, time, áudio e Bluetooth sem iniciar serviços que dependam de hardware ausente.
-- Verificar memória sob pressão em 1 GB, caches, pageouts, jetsam/memorystatus e processos de longa duração.
-- Incluir ferramentas administrativas, shell, certificados, timezone, DNS e recuperação de falhas.
+| Tempo no emulador | Sem cache | Com cache |
+|---|---|---|
+| Do shell até a janela de login | 213 a 217 s | 123 s |
+| Da senha até o desktop | 50 a 56 s | 19 s |
 
-### 11. AppKit e interface gráfica
+Uma medição com a imagem atual, só um teste por vez; o valor varia com a carga do computador. O emulador traduz cada instrução, por isso esses tempos não preveem os da placa. A tela preta ficou mais curta, mas não desapareceu.
 
-**Base upstream disponível, mas fora da imagem Pi:** o commit PureDarwin pinado contém derivação ARM64 genérica `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld`. `appkitMsmArm64Build` é a variante específica da pilha MSM e não deve ser usada no BCM2837. Esta auditoria corrige a hipótese anterior de que só havia uma derivação AppKit ARM64 MSM: a derivação genérica já existe no package scope upstream.
+### 9.5 USB ligado ou retirado depois da partida
 
-**Backend de display identificado:** o recipe genérico `neuswc` usa `-Dvideo=fb -Dfb=darwin -Dinput=darwin` quando `libdrm=null`; o README do fonte confirma que Darwin usa `IOFramebuffer` e `IOHIDManager`. Portanto, o caminho planejado é WindowServer (cliente Wayland) → compositor `neuswc` (backend Darwin framebuffer) → `IOGOPFramebuffer`, com entrada via IOHID. Não é necessário inventar outro backend GOP antes de testar esse caminho existente.
+Vale para as portas dos hubs internos do LAN9514 (Pi 2B e 3B) e do LAN7515 (3B+), e para hubs externos.
 
-**Estado do framework:** o handbook registra que CoreGraphics/Onyx2D usa CPU por padrão, com caminho GLES opcional, e que AppKit encaminha janelas ao WindowServer. Também lista `appkit-ff`, `cg-ff` e `frameworks-ff`; Firefox stock é registrado como executando sem modificações no upstream, mas isso não prova o desktop na Pi nem todos os símbolos/comportamentos de AppKit.
+| Faltava | Solução | Referência |
+|---|---|---|
+| As portas eram lidas uma única vez | Uma thread lê o estado das portas quatro vezes por segundo, retira o que saiu e enumera o que entrou. O endereço só volta a ser usado quando não resta nada do aparelho antigo | USB 2.0, seção 11.24; FreeBSD `usb_hub.c` |
+| O driver de pendrive não largava a interface, e o aparelho retirado nunca terminava | `IOUSBMassStorageClass::didTerminate()` fecha a interface e recusa novos comandos | `PDUSBHIDDevice` do PureDarwin, que já faz isso |
 
-**Falta:**
-- Expor os derivations genéricos `pdArm64.appkit`, `pdArm64.quartzcore`, `pdArm64.coregraphics`, `pdArm64.coretext`, `pdArm64.windowserver`, `pdArm64.neuswc` e `pdArm64.neuwld` ao conjunto de imagem BCM2837; não reutilizar `appkitMsmArm64Build`.
-- Incluir a closure runtime real: CoreFoundation, Foundation, objc4/libSystem, Onyx2D, CoreGraphics, CoreText, QuartzCore, ApplicationServices, CoreServices/Carbon, WindowServer, Wayland, compositor, fonts e recursos.
-- Integrar e configurar `neuswc` no modo Darwin framebuffer/input; confirmar que `IOGOPFramebuffer` publica um `IOFramebuffer` funcional com os formatos/stride aceitos e que IOHID entrega teclado/mouse.
-- Integrar sessão, login, startup, focus, resize, clipboard, fonts e event loop; assegurar que o WindowServer alcança o compositor pelo socket Wayland.
-- Rodar `appkit-ff`, `cg-ff` e `frameworks-ff` na imagem e corrigir incompatibilidades reais de ABI/símbolos.
-- Só habilitar aceleração V3D/OpenGL depois de um backend Darwin real e testes físicos; o renderizador CPU do Onyx2D pode ser o primeiro caminho funcional.
+### 9.6 Registro automático dos testes
 
-### 12. Release, segurança e aceitação
+| Faltava | Solução | Referência |
+|---|---|---|
+| Todo diagnóstico dependia de foto da tela e de comandos digitados | `pi-report` avalia cada parte da placa e grava o resultado e os logs na partição FAT, sem comando nenhum. Formato em [<kbd>catálogo</kbd>](catalog.md) | `msdosfs` e `launchd` do PureDarwin |
+| O log de uma partida que travou era sobrescrito em 2 s pela partida seguinte | O serviço que salva o log guarda antes a cópia anterior | `pd-dmesg-save` do PureDarwin |
+| O relatório dizia que um programa caiu, mas não o motivo: `pdcrashes` precisa do Python, que a imagem não tem | `SISTEMA.TXT` traz inteiros os cinco registros `.ips` mais novos. Quando falha, o teste os mostra no log da CI | `crashreporterd` do PureDarwin |
 
-**Falta:**
-- Build limpo e reproduzível com manifest e checksums.
-- Verificar KEXTs carregados, matching IOKit, dependências, bundle IDs, signatures/entitlements e ausência de bundles de outros SoCs na imagem.
-- Testar boot, root mount, shell, rede, USB, HID, áudio, framebuffer e AppKit em cada modelo.
-- Testar stress, reinicialização, desligamento, falhas de periféricos opcionais, remoção e recuperação.
-- Publicar matriz de compatibilidade com resultados reais e artefatos de CI.
-- Não fazer merge em `master` antes dos gates e sem autorização explícita.
+### 9.7 Aceleração gráfica: fora por falta de quem a use
 
-## Manuais e fontes primárias que governam a implementação
+`iokit/BCM2837V3D` existe, mas o desktop do PureDarwin para ARM64 não tem uma interface gráfica capaz de usá-lo nesta placa. As opções conhecidas passam por Mesa e DRM, que `docs/gpu-opengl-plan.md` proíbe como substitutos. O desktop continua desenhado pela CPU.
 
-Os PDFs abaixo foram abertos e as seções pertinentes identificadas; a matriz de auditoria registra o que cada documento realmente cobre. Isso não significa que todo o texto de cada manual de silício proprietário esteja publicamente disponível.
+Atualização de 2027-01-02: esta conclusão mudou. Veja a linha `3D` da seção 9.19.
 
-1. **Identificação de revisões/SoCs:** Raspberry Pi [Processors](https://www.raspberrypi.com/documentation/computers/processors.html), [SBCs](https://www.raspberrypi.com/documentation/computers/sbcs.html) e [Product Change Note 20 — Pi 2 Model B BCM2836/BCM2837A1](https://pip-assets.raspberrypi.com/categories/889-pcn/documents/RP-004577-PC-1-Raspberry%20Pi%202%20Model%20B%2C%20Use%20of%20BCM2836%20and%20BCM2837A1%20SoC%20variants.pdf).
-2. **Periféricos comuns:** [BCM2835 ARM Peripherals (PDF)](https://www.raspberrypi.org/app/uploads/2012/02/BCM2835-ARM-Peripherals.pdf) descreve timers, interrupt controller, GPIO, USB, PCM/I2S, DMA, I2C, SPI, PWM e UART. A própria Raspberry Pi alerta que há erros conhecidos e errata; cada registro usado deve ser conferido contra errata e código de referência.
-3. **Local CPU/IRQ/SMP do BCM2836/BCM2837:** [BCM2836 QA7 ARM-local peripherals, Rev 3.4 (PDF, 20 páginas)](https://pip-assets.raspberrypi.com/categories/506-raspberry-pi-2-model-b/documents/RP-008250-DS-1-bcm2836-peripherals.pdf) cobre timer 64-bit, roteamento de IRQ/FIQ, mailboxes e registradores QA7. Não substitui o manual de periféricos comuns. Complementar com [Cortex-A53 MPCore TRM](https://developer.arm.com/documentation/ddi0500/latest/) e ARM Architecture Reference Manual.
-4. **USB/Ethernet LAN9514:** [Microchip DS00002306A (PDF, 54 páginas)](https://ww1.microchip.com/downloads/en/DeviceDoc/00002306A.pdf): hub USB 2.0 de quatro portas, TT por porta, power/over-current, MAC/PHY 10/100, endpoints Control/Interrupt/Bulk IN/OUT e EEPROM.
-5. **USB/Ethernet LAN7800:** [Microchip DS00001992H (PDF, 284 páginas)](https://ww1.microchip.com/downloads/en/DeviceDoc/LAN7800-Data-Sheet-DS00001992H.pdf): USB device controller, FIFOs RX/TX, MAC, GPHY, EEPROM/OTP, reset, clocks e power management. A Pi 3B+ conecta esse dispositivo por USB 2.0; não se deve inferir throughput SuperSpeed do chip.
-6. **Wi-Fi/Bluetooth:** [Infineon CYW43455 datasheet (PDF)](https://www.infineon.com/assets/row/public/documents/non-assigned/49/infineon-cyw43455-datasheet-en.pdf); complementar com firmware/NVRAM/CLM e documentação específica do CYW43438. O datasheet do chip não substitui os dados de placa/regulatory.
-7. **Display e produto:** [Raspberry Pi 3B+ Product Brief](https://pip-assets.raspberrypi.com/categories/532-raspberry-pi-3-model-b/documents/RP-008338-DS-2-raspberry-pi-3-b-plus-product-brief.pdf) e [Compute Module 3+ datasheet](https://www.raspberrypi.org/documentation/hardware/computemodule/datasheets/rpi_DATA_CM3plus_1p0.pdf) para conexões SD/SDIO, USB e interfaces da família BCM283x.
-8. **PureDarwin:** [Handbook](https://puredarwin.org/handbook/_Handbook.html), [Frameworks](https://puredarwin.org/handbook/frameworks.html), [Cocoa/AppKit](https://puredarwin.org/handbook/frameworks/cocoa.html), [Display](https://puredarwin.org/handbook/frameworks/display.html) e [Status](https://puredarwin.org/handbook/status.html), além das fontes/headers pinados no commit PureDarwin registrado em `docs/repos-to-clone.md`.
-9. **U-Boot/XNU/IOKit:** [U-Boot bootefi](https://docs.u-boot.org/en/latest/usage/cmd/bootefi.html); fontes do XNU 12377 e IOKit no commit pinado. Os headers e implementações reais de `IOService`, `IOPlatformExpert`, `IOInterruptController`, `IOUSBController` e `IOAudioFamily` prevalecem sobre APIs de outras releases. Em USB, o contrato válido para este build é a reconstrução síncrona local de `IOUSBController`; o header histórico `IOUSBControllerV2` não deve ser tratado como UIM compatível sem implementação real correspondente.
-10. **Lacunas documentais explícitas:** o manual interno Synopsys DWC2 e documentação completa de VideoCore/VCHIQ não estão disponíveis na documentação pública examinada. Para esses blocos, a implementação deve ser correlacionada com o código upstream de referência, device tree/firmware oficial, errata e testes de hardware; Linux não é especificação de API IOKit. Não declarar o contrato fechado enquanto essa correlação estiver incompleta.
+### 9.8 Esperas
 
-## Regra de conclusão
+Regra: toda espera termina assim que a condição é reconhecida. O limite só existe para o caso de falha e tem folga. Aumentar um limite não atrasa a partida normal.
 
-Um recurso só muda para concluído quando: (1) código integrado ao build, (2) bundle/personality/dependências presentes, (3) teste automatizado adequado aprovado, e (4) teste físico no hardware correspondente aprovado. O resultado da CI bootstrap atual não cumpre os quatro critérios para o sistema completo.
+| Etiqueta | Espera | Termina quando | Limite anterior | Limite atual |
+|---|---|---|---|---|
+| `BOOT` | Contagem do U-Boot | não há contagem | 1 s fixo | 0 |
+| `BOOT` | Listras na tela | pausa fixa, para que sejam vistas | 1,5 s | 0,5 s |
+| `SD` | Resposta de um comando | o controlador responde ou acusa erro | 1 s | 1 s |
+| `SD` | Próxima palavra de dados | a palavra chega | 0,5 s | 5 s |
+| `SD` | Fim da gravação no cartão | o cartão volta a `tran` | 1 s | 10 s |
+| `SD` | Cartão pronto na partida (ACMD41) | o cartão avisa | 1 s | 5 s |
+| `ARMIO` | Resposta do firmware (mailbox) | a resposta chega | 0,1 s | 1 s |
+| `USB` | Hub da placa conectado | a porta acusa conexão | 1 s | 5 s |
+| `USB` | Porta do hub depois do reset | o hub avisa o fim | 0,2 s | 1 s |
+| `USB` | Chip de rede no hub da placa | o chip é enumerado | 5 s | 10 s |
+| `USB` | Pendrive pronto | o pendrive aceita comandos | não havia | 30 s |
+| `USB` | Comando do pendrive | a resposta chega | 5 s | 30 s |
+| `WIFI` | Resposta do rádio a um comando | a resposta chega | 2 s | 10 s |
+| `BT` | Resposta do rádio a um comando | a resposta chega | 2 s | 10 s |
+| `SOM-HDMI` | Resposta do firmware de áudio | a resposta chega | 2 s | 10 s |
+| `WIFI`, `BT` | Raiz montada, para ler o firmware do rádio | a raiz aparece | não havia | 180 s |
+| `DESKTOP` | Compositor pronto | o soquete aparece, consultado a cada 0,1 s | 60 s | 3 min |
+| `TESTE` | Cada etapa do teste no emulador | o resultado aparece | pausas fixas de 5 a 30 s | 15 min |
 
+Ficam fixos só os tempos que o padrão ou o fabricante do chip exige e que não têm sinal de fim: 100 ms de estabilização e o reset da especificação USB 2.0 (7.1.7.3 e 7.1.7.5), 20 ms depois de ligar o controlador do cartão, 150 ms do `WL_ON` e 50 a 250 ms do carregamento do firmware Bluetooth (Linux `btbcm.c`).
 
-## Diagnóstico físico Pi 3B+ — MCFG, memória e handoff EFI (27-12-2026)
+### 9.9 Pendrive recolocado
 
-### Evidência da captura
+Um pendrive recém-ligado recusa o primeiro comando para avisar que acabou de ser energizado (`UNIT ATTENTION`), e um disco pode responder "ainda não estou pronto". O driver desistia no primeiro `READ CAPACITY` e publicava um disco de tamanho zero. Agora ele pergunta com `TEST UNIT READY`, lê o motivo com `REQUEST SENSE` e segue assim que o disco aceita. Um leitor sem cartão é reconhecido e não espera. Referências: SPC-4, FreeBSD `scsi_da.c`.
 
-A captura física termina após `MCFG: not found in ACPI`. A mensagem foi localizada no código upstream pinado de `PureDarwin/xnu-loader/src/boot.c`, dentro de `boot_build_args()`. A busca por MCFG preenche apenas os campos PCI legacy (`pciConfigSpaceBaseAddress`, `pciConfigSpaceStartBusNumber`, `pciConfigSpaceEndBusNumber`) quando a tabela existe. A ausência de MCFG não é fatal nesse caminho e o código prossegue para a construção dos argumentos ARM64, reserva do mapa de memória, `ExitBootServices` e salto para XNU. Raspberry Pi 3B+ não deve receber uma tabela MCFG fictícia: seus periféricos integrados são descritos pelo FDT e não dependem de PCI ECAM.
+Limite: um cartão colocado depois em um leitor USB que já estava ligado não é percebido. É preciso religar o leitor.
 
-A mensagem final na fotografia não identifica a instrução que parou. Não atribuir o travamento a MCFG, PDACPIPlatform ou ao kernel sem um marcador posterior. O próximo artefato de diagnóstico inclui marcadores seriais nos limites de `boot_fill_video`, sondagem GOP ARM64, construção dos boot args ARM64, reserva do mapa EFI, retorno de `ExitBootServices` e imediatamente antes do salto (com endereços de boot_args, entry e stack). A última mensagem visível permitirá separar falha no loader, GOP/EFI, saída dos serviços EFI ou handoff para XNU.
+### 9.10 Tela parada quando o compositor cai
 
-### Correlação entre memória EFI, DRAM extent e GPU
+| Problema | Solução | Referência |
+|---|---|---|
+| Se o `neuswc` caía, o `loginwindow` não percebia e continuava aberto. O `argon-session` esperava por ele e depois terminava com sucesso, e o `launchd` só reinicia quem falha. Ficava a última imagem, com o ponteiro, sem teclado nem mouse | O `argon-session` espera pelo compositor. Quando ele termina, encerra o `loginwindow` e repassa o código de saída. O `launchd` abre os dois de novo | `org.puredarwin.argon.plist` (`KeepAlive`, `SuccessfulExit`); `loginwindow/main.m`, que encerra a sessão anterior ao abrir |
 
-A fotografia contém **dois valores distintos**, que não podem ser tratados como o mesmo tamanho de RAM:
+O sintoma é igual ao das duas partidas do Pi 3B+ com a versão `8ddecfa`. Não há registro daquelas partidas, por isso a ligação é provável, não confirmada.
 
-- `xnu window: 0x1000 - 0x38000000`: o fim da maior janela contígua encontrada pelo `FindXnuWindow()` no mapa UEFI. O limite superior é 896 MiB.
-- `DT: DRAM extent base=0x0 size=0x30000000`: a propriedade `dram-size` calculada por `app_detect_physical_memory_extent()`; equivale a 768 MiB.
+### 9.11 Por que o compositor caía
 
-O segundo valor **não** é `0x38000000`. Também não há evidência na captura do `config.txt` ou do valor `gpu_mem`; portanto, não atribuir a diferença a uma reserva de 128 MiB do VideoCore. O DTB oficial do Pi 3B+ declara 1 GiB em `/memory/reg`. É necessário comparar, na mesma inicialização, esse nó, `reserved-memory`, o mapa EFI completo, o carveout VideoCore/framebuffer e os intervalos usados por `FindXnuWindow()` e `app_detect_physical_memory_extent()`. Os dois algoritmos selecionam conjuntos de descritores diferentes e não são intercambiáveis.
+| Problema | Solução | Referência |
+|---|---|---|
+| O `neuswc` caía com `SIGBUS` (falha de alinhamento) em `_platform_memmove`, chamado por `framebuffer_present`. O `pmap` só mapeia com escrita combinada o que está dentro de `dram-base` e `dram-size`; o resto vira memória de dispositivo. O loader calculava essa extensão pelo mapa EFI, que não inclui a parte do VideoCore, e a tela fica ali | O loader informa a SDRAM até o início dos periféricos (`0x3F000000`), igual nos três modelos. A memória que o XNU pode usar não muda: ela vem de `memSize` | `osfmk/arm/pmap/pmap.c` (`wimg_to_pte`, `VM_WIMG_WCOMB`); `osfmk/arm/arm_init.c` (`dram-size`); Arm ARM, acesso desalinhado a memória Device; log da build 853 |
 
-Não alterar `physBase`, `memSize`, `dram-base/size`, reservas do firmware ou `gpu_mem` até explicar a diferença com o FDT, o mapa EFI e os parâmetros reais da imagem.
-**Instrumentação adicionada ao próximo build:** o loader BCM2837 enumera cada descritor EFI no momento em que app_detect_memory() é consultado, identificando a passagem (pass=0 para o total físico e pass=1 para o extent), índice, tipo, endereço inicial, número de páginas e atributos. build_arm64_boot_args() também imprime o total aceito, physBase, memSize calculado e a janela [g_xnu_window_lo, g_xnu_window_hi). A extração do total para uma variável local preserva a mesma expressão usada anteriormente; a instrumentação não altera os critérios de aceitação nem os tamanhos calculados. O objetivo é identificar descritores que mudem de tipo/atributos entre as leituras; não é um workaround de memória.
+A Cortex-A53 da placa segue a mesma regra. É uma causa plausível da tela preta com ponteiro no 3B+ com a versão `8ddecfa`, ainda não confirmada na placa.
 
-### Correlação ACPI versus FDT
+### 9.12 Partida que parava no cabeçalho
 
-A plataforma BCM2837 deve selecionar seu PlatformExpert ARM/FDT e seus controladores QA7/ARMCTRL/GIC conforme a revisão do SoC. O log `MCFG: not found in ACPI` é gerado no loader antes do handoff e não demonstra que o `PDACPIPlatformExpert` tenha sido carregado. A exclusão do bundle ACPI x86 da imagem só deve ocorrer se a closure/Kernel Collection confirmar sua inclusão indevida; não mascarar a mensagem do loader nem adicionar dependência ACPI ao Raspberry.
+No Pi 3B+, a imagem `288e3b6` parou com o cabeçalho na tela e só o cursor abaixo dele (fotos de 29-12-2026). Os três modelos usam o mesmo caminho do kernel, portanto a falha vale para todos.
 
-### Correlação do perfil EFI selecionado pelo Nix
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `KERNEL` | **Causa da parada.** O kernel limpava a faixa do cabeçalho com `memset`. A tela estava mapeada como memória de dispositivo, e nela a instrução `DC ZVA`, usada pelo `memset` com zeros a partir de 128 bytes, é uma falha de alinhamento | O console mapeia a tela com `VM_WIMG_WCOMB`, que é memória normal sem cache, como o `IOGOPFramebuffer` já fazia. O `memset` do cabeçalho saiu | `osfmk/console/video_console.c`; `osfmk/arm64/bzero.s`; Arm ARM, `DC ZVA` |
+| `KERNEL` | A falha acontecia com a trava do console fechada. O texto do pânico esperava pela mesma trava, e nada aparecia | Durante um pânico, a escrita na tela tenta a trava e segue sem ela. Se o console ainda não assumiu a tela, o pânico o liga | `vc_draw_char`, `vc_panic_takeover` |
+| `TESTE` | O QEMU comum não gera essa falha, e o próprio código dele avisa disso. Por isso a imagem passou na CI | `tools/qemu-strict`: o mesmo QEMU com duas conferências da Cortex-A53, `DC ZVA` em memória de dispositivo e acesso exclusivo fora de memória com cache. Qualquer ocorrência reprova o teste | `target/arm/tcg/helper-a64.c`; `tools/qemu-strict/memory-types.patch` |
+| `BOOT` | O cabeçalho aparecia com "..." até o kernel detectar cada parte | O U-Boot preenche as dez linhas pelo DTB do firmware e pelo cartão. O kernel só troca a linha quando tem um dado melhor | `drivers/video/vidconsole-uclass.c`; tabela abaixo |
+| `LOADER` | A imagem da tela podia ficar no cache do processador na passagem para o kernel | O carregador grava a faixa da tela na memória antes do salto | `src/main.c`, `arm64_clean_to_poc` |
+| `LOADER` | O mapa EFI era impresso a cada leitura e empurrava as linhas úteis para fora da tela | Só a primeira leitura é impressa | `src/app.c` |
+| `BOOT`, `LOG` | Uma parada causada por rádio ou som se repetia a cada tentativa | **Partida reduzida.** O carregador cria `PARTIDA.TRY` na partição FAT, e o relatório apaga o arquivo quando a janela de login aparece. Se ele ainda existe na partida seguinte, Wi-Fi, Bluetooth e som ficam desligados só naquela vez (o cartão continua no SDHOST), e o cabeçalho mostra `reduced start` | `boot_retry_apply` em `src/main.c`; `nix/image/pi-report.sh` |
 
-A derivação da imagem `imageArm64Bcm2837Build` usava `xnuLoaderArm64`, cujo binding upstream é `xnu-loader.packages.${system}.arm64-virt` (perfil `qemuvirt`). O flake pinado do xnu-loader também oferece o target `arm64`, que define `platform = "bcm2837"` e compila com `XNU_LOADER_PLATFORM_BCM2837`. Portanto, o artefato EFI não estava correlacionado com a plataforma BCM2837 para a qual kernel, FDT e KEXTs eram preparados.
+#### Log da partida em páginas
 
-O patch Nix foi corrigido para declarar `xnuLoaderArm64Bcm2837` a partir do output `arm64` e usá-lo somente na imagem Pi. O output `arm64-virt` permanece disponível para QEMU e outras imagens virtuais. A linha da captura que relata uma janela `arm-io` genérica e `gic0` é compatível com a seleção do perfil genérico/virtual, mas somente a recompilação e um novo boot físico confirmarão a correção. O CI agora verifica tanto a definição quanto o uso desse binding.
+| Etiqueta | Comportamento | Onde |
+|---|---|---|
+| `BOOT` | Abaixo do cabeçalho o log usa duas metades, como um livro aberto: 1 / 2, depois 3 / 4, 5 / 6 e assim por diante, sempre da esquerda para a direita | `gc_page_turn` em `osfmk/console/video_console.c` |
+| `BOOT` | O número fica no canto direito de cada metade: cheio na página que está sendo escrita, com contorno na outra. As cores seguem as listras | `gc_page_number` |
+| `BOOT` | Quando começa um novo par, o texto antigo das duas metades fica apagado e é coberto linha a linha. Uma linha colorida separa o novo do antigo | `gc_page_spread`, `gc_page_row` |
+| `BOOT` | Uma linha comprida continua abaixo, com recuo e sem cortar palavras | `gc_page_wrap` |
+| `BOOT` | As páginas terminam quando um programa move o cursor, como a linha de comando. O terminal passa a usar a largura toda | `gc_page_end` |
 
+Não há rolagem durante a partida: as últimas linhas antes de uma parada continuam na tela, com a página anterior ao lado. `tools/tests/boot_pages_test.sh` compila esse mesmo código do kernel e confere 12 páginas em cinco tamanhos de tela.
 
-### Critério para o próximo teste físico
+A causa foi reproduzida: a própria imagem `288e3b6`, no emulador rigoroso, para no mesmo ponto da foto com `DC ZVA on Device memory` e `Unaligned kernel data abort`.
 
-Gravar a imagem produzida a partir do commit com marcadores e capturar a UART a 115200 8-N-1 desde o início. Registrar a última linha `BCM2837 stage:` e os três valores `BCM2837 handoff`. Se houver `ExitBootServices complete` e os três valores de handoff, mas não houver log de XNU, investigar endereço de entry, stack, EL, MMU/cache e contrato de boot ARM64. Se o marcador de GOP não aparecer, investigar GOP/protocolos de vídeo. Se o último marcador for anterior a `ExitBootServices`, investigar a invalidação do EFI memory map e o retry com a map key atualizada.
+O que o U-Boot reconhece em cada modelo, antes do kernel:
 
-Nenhuma conclusão de boot completo é permitida sem o teste físico após essa instrumentação. Nenhum arquivo funcional foi removido como parte deste diagnóstico.
+| Linha | Pi 2B v1.2 | Pi 3B | Pi 3B+ | De onde vem |
+|---|---|---|---|---|
+| `CPU` | BCM2837, 4 núcleos | BCM2837, 4 núcleos | BCM2837B0, 4 núcleos | modelo no DTB |
+| `USB` e `Network` | LAN9514 | LAN9514 e BCM43438 | LAN7800 e CYW43455 | nós `usb424,ec00`, `usb424,7800` e `brcm,bcm4329-fmac` |
+| `Memory`, `Display`, `SD card` | medido | medido | medido | U-Boot: memória, tela HDMI e cartão |
+
+### 9.13 USB: a vez de cada um no canal 0
+
+Vale para os três modelos, que usam o mesmo controlador DWC2.
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `USB` | Teclado e mouse retirados juntos: as leituras pendentes passavam a trava do canal 0 uma para a outra, e a thread de plug and play nunca recebia a vez | `DWC2FairLock` atende por ordem de chegada, no canal e na tabela de pontas | `BCM2837DWC2.h`; [<kbd>defeito 30</kbd>](qemu-boot-evidence.md) |
+| `USB` | O driver continuava lendo um aparelho já retirado até a retirada terminar | `deviceLeaving`: a leitura termina na hora com `kIOReturnNoDevice` | `BCM2837USBController::transferSync` |
+| `USB`, `REDE` | O aviso de fim de uma transferência podia ser contado de novo na seguinte, e leituras do chip de rede falhavam ao acaso | `collectHcInt` e `clearHcInt`: ler, confirmar e registrar em um só passo, e começar cada transferência sem avisos antigos | `BCM2837DWC2.cpp`; [<kbd>defeito 32</kbd>](qemu-boot-evidence.md) |
+| `TESTE` | O QEMU atendia um canal já desligado e ficava em silêncio quando o aparelho não existia | `dwc2-channel-halt.patch` no emulador dos testes: cancela o pendente e responde com erro, como a placa | `hw/usb/hcd-dwc2.c`; [<kbd>defeito 31</kbd>](qemu-boot-evidence.md) |
+
+Nada disso foi medido na placa ainda.
+
+### 9.14 Teclado: um toque é uma letra
+
+Vale para os três modelos. A área de trabalho é desenhada pela CPU, e um quadro demorado atrasa os avisos do teclado.
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `DESKTOP` | Com o compositor ocupado, o aviso de tecla solta chegava depois do prazo de repetição (500 ms), e um toque virava várias letras. Na senha, que não mostra o texto, só se vê que ela não confere | A repetição só começa depois de o compositor responder duas vezes que não há tecla solta à espera (`keyRepeatDue`). Uma tecla realmente apertada continua repetindo | `src/Frameworks/WindowServer/rpc_wayland.c`, em `patches/puredarwin-bcm2837-nix-image.patch`; protocolo Wayland, `wl_keyboard.repeat_info` e `wl_display.sync`; [<kbd>defeito 33</kbd>](qemu-boot-evidence.md) |
+
+### 9.15 Privacidade: o diagnóstico é da placa, não da pessoa
+
+Vale para qualquer Raspberry Pi 2B v1.2, 3B e 3B+.
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `LOG` | O relatório do cartão guardava nome da rede, endereços, números de série e nomes de aparelhos | Todo arquivo passa por `hide` antes de ir para o cartão. A lista de processos traz só o nome do programa. O resumo diz se há endereço IP, não qual | `nix/image/pi-report.sh`, no patch da imagem; `tools/tests/pi_report_test.sh` |
+| `WIFI`, `BT`, `REDE`, `ARMIO` | Os drivers escreviam o nome da rede, o endereço MAC e o número de série da placa na tela e no log | Os drivers dizem apenas que o dado foi lido e de onde | `BCM43430Wifi`, `BCM43430Bluetooth`, `LAN7800Ethernet`, `SMSC9514Ethernet`, `BCM2837Mailbox` |
+
+Dois testes automáticos conferem isso em toda build: `pi_report_test.sh`, com dados inventados, e a partida no emulador, que lê o relatório gravado no cartão e reprova qualquer endereço ou nome dos aparelhos ligados.
+
+### 9.16 Leveza: por que a área de trabalho ficava lenta depois do login
+
+Teste físico da `464be10` no 3B+: teclado normal na tela de login, teclas repetidas depois dela, lentidão que crescia com janelas e menus abertos, e senha colada muito devagar. São cinco causas, em todos os modelos. Nenhuma função foi retirada para resolvê-las.
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `RELOGIO` | O firmware só usa a velocidade cheia no primeiro minuto (`initial_turbo`), até um driver pedir outra. Ninguém pedia, e a CPU ficava em 600 MHz em vez de 900 (2B v1.2), 1200 (3B) ou 1400 MHz (3B+) | `BCM2837Clock` pede a velocidade máxima que a própria placa informa, lê temperatura e tensão, e repete o pedido se o firmware baixar o relógio por calor ou tensão | `iokit/BCM2837Clock`; `bcm2835_cpufreq.c` do FreeBSD |
+| `BIBLIOTECAS` | As receitas do PureDarwin não davam nível de otimização ao compilador (`-O0`) para libSystem, CoreFoundation, CoreGraphics, CoreText, QuartzCore, ICU, WindowServer, launchd e os comandos: cada variável passava pela memória | As mesmas fontes, compiladas com `-O2` somente para a imagem das três placas. A libSystem usa também `-fno-builtin`, para o compilador não trocar o laço de `memset` por uma chamada a `memset` | `optimizedForPiArm64`, em `nix/arm64.nix` |
+| `USB` | Teclado e mouse são lentos e ficam atrás de um hub rápido. O hub guarda cada leitura por menos de 1 ms (USB 2.0, 11.20). Com a CPU ocupada, a busca chegava tarde e o aviso de tecla solta se perdia: a tecla parecia continuar apertada | A leitura em duas metades (*split*) é toda feita na interrupção, em três canais próprios, sem esperar por nenhuma thread | `BCM2837DWC2`; `dwc_otg.c` do FreeBSD |
+| `DESKTOP` | O desfoque atrás de janelas e menus era refeito em cada quadro, na resolução da tela | Desfoque em células de 4 x 4 pontos, guardado até algo mudar embaixo | `patches/puredarwin-desktop-light.patch` |
+| `DESKTOP` | Cada tecla num campo de senha redesenhava a janela inteira, e a repetição guardada na fila crescia mais rápido do que era atendida. Colar passava por cada letra | O programa atende tudo o que chegou antes de desenhar, guarda no máximo uma repetição, redesenha só o campo, e Command-V cola de uma vez | idem |
+
+O emulador rigoroso agora imita as duas metades e conta cada leitura que o driver não buscou a tempo (`split:`). O teste reprova qualquer uma.
+
+### 9.17 Funções do kernel ligadas ao sistema
+
+Os programas da imagem já pediam estas funções, e o kernel não respondia. O kernel continua sendo o do Darwin 2026; do FreeBSD vêm as regras de cada chip, adaptadas ao IOKit. A lista completa, por modelo, está em [<kbd>funções do kernel</kbd>](kernel-functions.md).
+
+| Etiqueta | Problema | Solução | Referência |
+|---|---|---|---|
+| `DISCOS` | `hdiutil`, Disks e o instalador de pacotes não abriam imagem de disco. Volumes de Mac e CDs não montavam | `PDDiskImages2`, `PDLifs`, `hfs`, `apfs` e `cd9660` entram no kernel. A imagem é lida do arquivo conforme o uso, sem copiar tudo para a memória. Disks verifica, apaga, particiona e cria imagens, com senha de administrador | `patches/puredarwin-kernel-functions.patch` |
+| `USB` | Placa de som, fone com microfone e câmera USB não tinham transferência isócrona no controlador | `BCM2837USBIsoc.cpp`, a partir do `dwc_otg.c` do FreeBSD: um canal para tocar e outro para gravar, com um terceiro sempre livre para teclado e mouse. `PDUSBAudio` e `PDUSBVideo` do PureDarwin usam esse caminho | USB 2.0, 5.12 e 11.21 |
+| `REDE` | Adaptador de rede USB sem driver | `PDUSBNCM` do PureDarwin | |
+| `ACASO` | O gerador de números aleatórios do BCM2837 ficava parado. A semente do kernel vinha de um contador quase igual em toda partida, o que enfraquece chaves e senhas | O U-Boot 2026.10 só conhecia o gerador do Pi 4. Agora tem o driver do BCM2835, e o loader já pede a semente a ele por `EFI_RNG_PROTOCOL` | `patches/u-boot-bcm2835-rng.patch`; `bcm2835_rng.c` do FreeBSD |
+| `HORA` | Sem relógio com bateria, a placa partia em 1970: certificados recusados e arquivos novos com data antiga até a rede responder | `pi-clock` guarda a última hora conhecida no cartão, a cada dez minutos, e parte dela, como o `inittodr(9)` do FreeBSD. A hora certa vem do `ntpd` | `nix/image/pi-clock.sh` |
+| `TELA` | A tela nunca apagava | `kern.pd_soc.display_blank` desliga a saída HDMI pelo firmware. O compositor usa isso depois do tempo escolhido em Settings e pelo menu do sistema. A tecla que acorda a tela não chega a nenhum programa | `BCM2837Clock`, `seat-darwin.c` |
+
+Ainda sem prova física. No emulador não existem relógio variável, HDMI nem câmera.
+
+### 9.19 Releitura de 2027-01-02: manuais que não abriam antes e o sistema antigo
+
+Pedidos, anotações, links e o histórico do sistema antigo (XNU 7195), que rodou em uma placa real, foram relidos e comparados com o código atual.
+
+| Etiqueta | O que a releitura mostrou | Solução | Referência |
+|---|---|---|---|
+| `USB` | A Broadcom mudou os bits [4:1] do registrador `GAHBCFG`. O driver escrevia o valor comum de outros chips, que aqui quer dizer rajada de 1 palavra, a mais lenta, e fim de transferência avisado sem esperar os dados chegarem à memória. Uma tecla podia ser lida antes de chegar. O emulador não imita isso | Rajada de 4 e bit 4 ligado (`0x10`), como faz o Linux | BCM2835 ARM Peripherals, 15.2; `dwc2_set_bcm_params` |
+| `USB` | A fila de recepção tinha 532 palavras | 774, como no Linux, das 4096 que o chip tem | BCM2835 ARM Peripherals, 15.1 |
+| `SOM` | No sistema antigo o som falhava até a thread que toca entrar na classe de tempo real. A solução não tinha vindo para este sistema | `coreaudiod` usa `THREAD_TIME_CONSTRAINT_POLICY`. Ele, a sessão gráfica e o Bluetooth são `Interactive` no launchd | commit `c823d6f` |
+| `SOM` | Com nada tocando, o servidor de som acordava 100 vezes por segundo para cada saída | Sem programa conectado, a thread dorme até um se conectar | `coreaudiod.c` |
+| `REDE` | O manual do LAN7800 confirma: `BIR` em 0 responde com pacote vazio e em 1 com NAK; o limite de rajada precisa ser maior que o maior quadro | O driver já segue as duas regras | LAN7800, DS00001992H, 5.3.3 e 15.1.22 |
+| `BIBLIOTECAS` | Com `-O2`, a CommonCrypto devolvia uma tabela vazia: a função que a prepara está declarada `__pure__`, e o compilador apagava a preparação. A criação da senha voltava ao início e a rede reiniciava sem parar. A Security leva uma cópia própria da mesma biblioteca | A declaração sai nas duas cópias | `digestTableFix`, em `nix/arm64.nix` |
+| `TESTE` | Um programa podia cair e ser reiniciado sem reprovar o teste | `no_crashes` reprova se houver qualquer relatório de queda | `tools/qemu_boot_test.py` |
+| `3D` | O sistema antigo desenhou OpenGL 2.1 e OpenGL ES 2.0 pelo V3D em um Pi 3 real. A seção 9.7 tratava isso como fora do projeto | O 3D está decidido para a imagem seguinte, a partir desse trabalho | commits `a01c638` e `8ed16f8` |
+
+Já estavam no código atual: relógio e DMA do som no conector (`37b2e1e`), recuperação da rede do LAN9514 (`ab27da0`, `e6e254f`, `ed1e29b`, `00c8d4d`) e descanso do primeiro núcleo (`2310534`).
+
+Nenhuma dessas correções tem prova física ainda.
+
+## Fontes que não puderam ser abertas
+
+O databook do DWC2 é da Synopsys e não é público. Em 2027-01-02, estas páginas recusaram a leitura automática: `raspberrypi.com/documentation` e as páginas de produto do Pi 2B e do Pi 3B+ (erro 403; os mesmos textos foram lidos no repositório `raspberrypi/documentation`), o guia de segurança da Apple (erro 429) e o commit do U-Boot em `src.whiteboxsystems.nl` (erro 502).
+
+## Próximos passos
+
+1. Confirmar no Pi 3B+, depois no Pi 3B e no Pi 2B v1.2: a tabela da seção 8 é só de emulador.

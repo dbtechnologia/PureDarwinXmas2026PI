@@ -1,3 +1,19 @@
+<!-- cabecalho -->
+<p align="center">
+  <a href="../README.md"><picture><source media="(max-width: 600px)" srcset="../assets/docs/banner-small.png"><img src="../assets/docs/banner.png" width="100%" alt="Hexley e as sete listras do PureDarwin 2026 para Raspberry Pi 2, 3 e 3B+"></picture></a>
+</p>
+<p align="center">
+  <a href="../README.md"><kbd>Início</kbd></a>
+  <a href="catalog.md"><kbd>Catálogo</kbd></a>
+  <a href="implementation-audit.md"><kbd>Auditoria</kbd></a>
+  <a href="device-support.md"><kbd>Placas</kbd></a>
+  <a href="kernel-functions.md"><kbd>Kernel</kbd></a>
+  <a href="qemu-boot-evidence.md"><kbd>Testes</kbd></a>
+  <a href="../architecture.md"><kbd>Arquitetura</kbd></a>
+  <a href="backlog.md"><kbd>Pendências</kbd></a>
+</p>
+<!-- /cabecalho -->
+
 # Reuso BSD/FreeBSD no PureDarwin 2026 Raspberry Pi
 
 ## Decisão arquitetural obrigatória
@@ -5,14 +21,14 @@
 Não reimplementar serviços que já existem no XNU/PureDarwin. XNU já combina Mach, BSD e IOKit. O BSD fornece VFS/filesystems, sockets, TCP/IP, routing, ifnet e APIs POSIX; IOKit continua sendo o contrato de publicação e gerenciamento dos dispositivos. Para drivers FreeBSD que PureDarwin suporta, usar **fbsdkpi** em vez de portar cada driver para C++/IOKit. Para controladores SoC sem wrapper fbsdkpi compatível, preservar um provider IOKit pequeno e portar/reutilizar o engine BSD abaixo da fronteira apropriada.
 
 Referências primárias consultadas:
-- PureDarwin Source Tree: https://puredarwin.org/handbook/source-tree.html
-- PureDarwin fbsdkpi: https://puredarwin.org/handbook/drivers/fbsdkpi.html
-- PureDarwin Networking: https://puredarwin.org/handbook/drivers/network.html
-- PureDarwin Storage and Filesystems: https://puredarwin.org/handbook/drivers/storage.html
-- PureDarwin USB/Input/Bluetooth/Audio: https://puredarwin.org/handbook/drivers/usb.html
-- PureDarwin ARM64 BCM2837 target: https://puredarwin.org/handbook/targets/arm64-bcm2837.html
-- FreeBSD ARM64 GENERIC: https://cgit.freebsd.org/src/tree/sys/arm64/conf/GENERIC?id=7d888a5b2be1c303d978a9ecbe51ab7b42449feb
-- FreeBSD Broadcom commit adding dwcotg and smsc for RPi3: https://cgit.freebsd.org/src/commit/?id=589951c76a3ff5d3b1105af03d66e676c83dbffc
+- [<kbd>PureDarwin Source Tree</kbd>](https://puredarwin.org/handbook/source-tree.html)
+- [<kbd>PureDarwin fbsdkpi</kbd>](https://puredarwin.org/handbook/drivers/fbsdkpi.html)
+- [<kbd>PureDarwin Networking</kbd>](https://puredarwin.org/handbook/drivers/network.html)
+- [<kbd>PureDarwin Storage</kbd>](https://puredarwin.org/handbook/drivers/storage.html)
+- [<kbd>PureDarwin USB e áudio</kbd>](https://puredarwin.org/handbook/drivers/usb.html)
+- [<kbd>PureDarwin ARM64 BCM2837 target</kbd>](https://puredarwin.org/handbook/targets/arm64-bcm2837.html)
+- [<kbd>FreeBSD ARM64 GENERIC</kbd>](https://cgit.freebsd.org/src/tree/sys/arm64/conf/GENERIC?id=7d888a5b2be1c303d978a9ecbe51ab7b42449feb)
+- [<kbd>FreeBSD: dwcotg e smsc no RPi3</kbd>](https://cgit.freebsd.org/src/commit/?id=589951c76a3ff5d3b1105af03d66e676c83dbffc)
 
 ## Matriz de solução: reutilizar, adaptar ou manter IOKit nativo
 
@@ -28,6 +44,8 @@ Referências primárias consultadas:
 | Wi-Fi | fbsdkpi fornece FreeBSD net80211, LinuxKPI e PDFBSDWlan; PureDarwin usa drivers FreeBSD/Linux através dessas camadas | Avaliar FreeBSD/Linux brcmfmac para CYW43438/CYW43455, com transporte SDIO, firmware/NVRAM/CLM e compatibilidade LinuxKPI. Se o transporte SDIO/LinuxKPI não cobrir o chip, completar o adaptador de bus; não criar stack 802.11/WPA nova. |
 | Bluetooth | HCI e protocolos/userland BSD existentes (NetBSD/FreeBSD tools e stacks usados pelo PureDarwin) | Usar PL011/H4 + firmware do chip; integrar HCI/L2CAP/SDP/RFCOMM/HID/BLE com stack e daemons existentes. Só o UART/BT_ON/RTS-CTS e firmware são específicos da placa. |
 | GPIO/I2C/SPI/PWM/DMA/IRQ | FreeBSD tem gpiobus, iicbus, spibus, pwm, DMA e drivers bcm2835; XNU tem IOKit/IOInterruptController | Reusar semântica e rotinas de periférico, mas criar/adaptar provider IOKit BCM2837 para MMIO, FDT, interrupções, cache/DMA e power. Não transportar estruturas busdev/iicbus diretamente para XNU. |
+| Velocidade do processador, temperatura e alimentação | FreeBSD `bcm2835_cpufreq.c`: pedidos ao firmware e números dos relógios | Adaptado em `iokit/BCM2837Clock`: um serviço IOKit do kernel Darwin sobre a mailbox que já existia. Veja [<kbd>funções do kernel</kbd>](kernel-functions.md). |
+| Números aleatórios | FreeBSD `bcm2835_rng.c`: registradores e tempo de aquecimento | Adaptado no U-Boot (`patches/u-boot-bcm2835-rng.patch`); o loader entrega a semente ao kernel Darwin pelo protocolo EFI de números aleatórios, sem driver novo no XNU. |
 | VCHIQ/VideoCore | Implementação Linux/Raspberry Pi VCHIQ e DRM vc4; FreeBSD/DRM tem infraestrutura de compatibilidade parcial | Reusar protocolo VCHIQ e validação VC4 existentes. Manter glue IOKit de mailbox/DMA/IRQ/user-client; portar DRM vc4 por LinuxKPI/fbsdkpi apenas se as APIs ARM platform-device e dependências estiverem satisfeitas. |
 | Framebuffer e desktop | IOGraphicsFamily, IOGOPFramebuffer, PDIOSurface, CoreGraphics/QuartzCore, neuswc/neuwld | Usar GOP como console/scanout inicial; integrar backend framebuffer/input e WindowServer. V3D acelerado é etapa separada; não bloquear AppKit básico em framebuffer por falta de V3D. |
 | AppKit e userland | Darwin 25/PureDarwin frameworks, objc4, Foundation, CoreGraphics, CoreText, QuartzCore, launchd | Consumir frameworks existentes. Corrigir closure, ABI, fontes, input/display e memória; não reimplementar AppKit. |

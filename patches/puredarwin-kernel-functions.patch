@@ -1,0 +1,2301 @@
+Kernel: connect what the system already asks for
+
+Programs in the image call for these and the kernel had no answer: disk images (hdiutil, diskimagesd), Mac volumes
+(hfs, apfs), CD images (cd9660) and USB network adapters. All of them are PureDarwin's own. A disk image is now read
+from its file as needed, not copied into wired memory. Disks checks, erases, partitions and makes disk images, through a
+root helper that asks for an administrator's password. See docs/kernel-functions.md.
+
+diff --git a/nix/arm64.nix b/nix/arm64.nix
+index a16dc2d4a..a5e8a5f20 100644
+--- a/nix/arm64.nix
++++ b/nix/arm64.nix
+@@ -610,7 +610,8 @@ EOF
+     { appName = "Text Editor"; appDir = "TextEditor"; iconSvg = "texteditor.svg"; description = "PureDarwin Text Editor: plain text documents"; }
+     { appName = "Image Viewer"; appDir = "ImageViewer"; iconSvg = "imageviewer.svg"; description = "PureDarwin Image Viewer: pictures and their folder"; }
+     { appName = "Activity"; appDir = "Activity"; installDir = "Applications/Utilities"; iconSvg = "activity.svg"; description = "PureDarwin Activity: processes, cores and memory"; }
+-    { appName = "Disks"; appDir = "Disks"; installDir = "Applications/Utilities"; iconSvg = "disks.svg"; description = "PureDarwin Disks: drives, partitions and volumes"; }
++    { appName = "Disks"; appDir = "Disks"; installDir = "Applications/Utilities"; iconSvg = "disks.svg"; description = "PureDarwin Disks: drives, partitions and volumes";
++      diskArbitration = diskArbitrationArm64Build; security = securityArm64Build; }
+     { appName = "Logs"; appDir = "Logs"; installDir = "Applications/Utilities"; iconSvg = "logs.svg"; description = "PureDarwin Logs: the kernel buffer and /var/log, followed live"; }
+     { appName = "Screenshot"; appDir = "Screenshot"; installDir = "Applications/Utilities"; iconSvg = "screenshot.svg"; description = "PureDarwin Screenshot: capture the screen or a selection"; }
+   ];
+@@ -2218,6 +2219,60 @@ EOF
+         configurePhase = lib.replaceStrings [ "    c_link_args" ] [ "c_link_args" ] old.configurePhase;
+       }))
+     ] ++ [ (mesaArm64NoxBuild.override { nativeLd = notLavapipe; }) ];
++  # Most recipes, and build.nix, give the compiler no -O, which is -O0: every variable goes through the stack. These are
++  # the same packages compiled for speed, for the Raspberry Pi's image alone. Everything still links against the ordinary
++  # ones, which export the same, so nothing else is rebuilt. A flag the recipe itself gives comes later and wins
++  optimizingToolchainArm64 = flags: pkgs.runCommand "puredarwin-arm64-toolchain-optimizing" { } ''
++    mkdir -p $out/bin
++    for f in ${arm64CrossToolchain}/bin/*; do ln -s "$f" $out/bin/; done
++    for c in clang clang++; do
++      rm $out/bin/arm64-apple-darwin20.4-$c
++      printf '%s\n' '#!${pkgs.runtimeShell}' \
++        "exec ${arm64CrossToolchain}/bin/arm64-apple-darwin20.4-$c ${flags} \"\$@\"" > $out/bin/arm64-apple-darwin20.4-$c
++      chmod 555 $out/bin/arm64-apple-darwin20.4-$c
++    done
++  '';
++  optimizedArm64With = toolchain: p: p.override (o:
++    lib.optionalAttrs (o ? darwinCrossToolchain && !(o ? puredarwinArch)) { darwinCrossToolchain = toolchain; }
++    // lib.optionalAttrs (o ? arm64CrossToolchain) { arm64CrossToolchain = toolchain; });
++  optimizedArm64 = optimizedArm64With (optimizingToolchainArm64 "-O2 -fno-strict-aliasing");
++  # The function that fills CommonCrypto's table of digests on its first call is declared pure. An optimizing compiler
++  # then leaves the call out, and every SHA-256 reads a null pointer: pdauthd and configd crashed at each start
++  digestTableFix = ''
++    substituteInPlace src/Libraries/CommonCrypto/lib/ccGlobals.h --replace-fail \
++      '__attribute__((__pure__))' ""
++  '';
++  # no -fbuiltin in libSystem: the compiler would turn the loop inside memset or strlen into a call of itself
++  libSystemOptimizedArm64Build =
++    (optimizedArm64With (optimizingToolchainArm64 "-O2 -fno-strict-aliasing -fno-builtin") libSystemArm64Build).overrideAttrs (old: {
++      # libc++abi inside libdyld keeps its references to the unwinder. Here and not in the source, which every
++      # other package is built from
++      postPatch = (old.postPatch or "") + ''
++        substituteInPlace src/Libraries/dyld4/libdyld.cmake --replace-fail \
++          'libcompiler_rt libcorecrypto)' 'libcompiler_rt libcorecrypto libunwind)'
++      '' + digestTableFix;
++    });
++  # by the ordinary package: what the image carries in its place
++  optimizedArm64Packages =
++    let
++      same = map (p: { name = p.outPath; value = optimizedArm64 p; }) [
++        icuCoreArm64Build coreFoundationArm64Build launchctlArm64Build userlandArm64Build
++        pdArm64.coregraphics pdArm64.coretext pdArm64.quartzcore pdArm64.corevideo
++        pdArm64.windowserver pdArm64.coredata
++      ];
++      others = [
++        { name = libSystemArm64Build.outPath; value = libSystemOptimizedArm64Build; }
++        { name = launchdArm64Build.outPath;
++          value = (optimizedArm64 launchdArm64Build).override { libSystem = libSystemOptimizedArm64Build; }; }
++        # Security links a CommonCrypto of its own
++        { name = securityArm64Build.outPath;
++          value = (optimizedArm64 securityArm64Build).overrideAttrs (old: { postPatch = (old.postPatch or "") + digestTableFix; }); }
++        { name = iokitArm64Build.outPath;
++          value = (optimizedArm64 iokitArm64Build).override { iokitCFStatic = optimizedArm64 iokitCFStaticArm64Build; }; }
++      ];
++    in
++    builtins.listToAttrs (map (e: e // { name = builtins.unsafeDiscardStringContext e.name; }) (same ++ others));
++  optimizedForPiArm64 = p: optimizedArm64Packages.${builtins.unsafeDiscardStringContext p.outPath} or p;
+   # pdbluetoothd and btutil, which the x86 base systems carry
+   bluetoothArm64Build = pdArm64.bluetooth.override {
+     puredarwinArch = "arm64";
+@@ -2267,6 +2322,33 @@ EOF
+       magick "$picture" -resize 1920x1200 -quality 92 -strip "$out/$pictures/$(basename "$picture")"
+     done
+   '';
++  # the last time known, for boards without a battery clock
++  raspberryPiClock = pkgs.runCommand "raspberry-pi-clock" { meta.license = lib.licenses.mpl20; } ''
++    install -Dm555 ${./image/pi-clock.sh} $out/usr/libexec/pi-clock
++    mkdir -p $out/System/Library/LaunchDaemons
++    cat > $out/System/Library/LaunchDaemons/org.puredarwin.pi-clock.plist <<'EOF'
++    <?xml version="1.0" encoding="UTF-8"?>
++    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++    <plist version="1.0">
++    <dict>
++    	<key>Label</key>
++    	<string>org.puredarwin.pi-clock</string>
++    	<key>ProgramArguments</key>
++    	<array>
++    		<string>/usr/libexec/pi-clock</string>
++    	</array>
++    	<key>RunAtLoad</key>
++    	<true/>
++    	<key>StartInterval</key>
++    	<integer>600</integer>
++    	<key>StandardOutPath</key>
++    	<string>/var/log/pi-clock.log</string>
++    	<key>StandardErrorPath</key>
++    	<string>/var/log/pi-clock.log</string>
++    </dict>
++    </plist>
++    EOF
++  '';
+   # pi-report, the boot's results on the card's FAT partition
+   raspberryPiReport = pkgs.runCommand "raspberry-pi-report" { meta.license = lib.licenses.mpl20; } ''
+     install -Dm555 ${./image/pi-report.sh} $out/usr/libexec/pi-report
+@@ -2292,14 +2374,16 @@ EOF
+     </plist>
+     EOF
+   '';
+-  argonDesktopBcm2837Arm64Packages = lib.filter (p: !(lib.elem p (with pdArm64; [
++  argonDesktopBcm2837Arm64Packages = map optimizedForPiArm64 (imageExtraPackagesArm64Configd ++ lib.filter (p: !(lib.elem p (with pdArm64; [
+     wine fluidSoundfont vulkanLoaderNox metalPdNox metalObjcPdNox mpsNox glfw spirvCross
+   ]))) argonDesktopArm64Packages ++ utilityAppArm64Builds ++ argonDesktopRootExtrasArm64
+     # what the frameworks load beyond that: OpenGL.framework re-exports Mesa, and Mesa its LLVM and libdrm
+     ++ (with imageExtraPackageSetArm64Nox; [
+       mesa llvm-drivers libdrm libgbm expat pcre2 libffi glib fribidi harfbuzz
+     ]) ++ [ sudoArm64Build neuswcCpuEnv bluetoothArm64Build raspberryPiRadioFirmware raspberryPiDesktopPictures
+-      raspberryPiReport ioregArm64Build ];
++      raspberryPiReport raspberryPiClock ioregArm64Build
++      # Disks' tools: mke2fs, e2fsck, newfs_msdos and fsck_msdos
++      pdArm64.e2fsprogs pdArm64.msdosCmds pdArm64.pcmplay ]);
+   userlandArm32Bcm2835Build = userlandBuild.override {
+     pname = "puredarwin-userland-arm32-bcm2835";
+     puredarwinArch = "armv6";
+@@ -2373,6 +2457,9 @@ EOF
+       "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
+       "IO80211Family.kext" "BCM43430Wifi.kext" "PDUSBBluetooth.kext" "BCM43430Bluetooth.kext"
+       "PDI2CFamily.kext"
++      # what programs already ask the kernel for: disk images, Mac and CD volumes, USB network adapters
++      "PDDiskImages2.kext" "PDLifs.kext" "HFSEncodings.kext" "hfs.kext" "apfs.kext" "ApfsFileSystemDriver.kext"
++      "cd9660.kext" "PDUSBNCM.kext" "PDUSBVideo.kext"
+     ];
+     enableUserspace = false;
+     installUserland = false;
+@@ -2390,6 +2477,9 @@ EOF
+       "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
+       "IO80211Family.kext" "BCM43430Wifi.kext" "PDUSBBluetooth.kext" "BCM43430Bluetooth.kext"
+       "PDI2CFamily.kext"
++      # what programs already ask the kernel for: disk images, Mac and CD volumes, USB network adapters
++      "PDDiskImages2.kext" "PDLifs.kext" "HFSEncodings.kext" "hfs.kext" "apfs.kext" "ApfsFileSystemDriver.kext"
++      "cd9660.kext" "PDUSBNCM.kext" "PDUSBVideo.kext"
+     ];
+     enableIOGraphicsFamily = true;
+     puredarwinArch = "arm64";
+@@ -2404,42 +2494,42 @@ EOF
+   # composition cannot accidentally pull the x86 kernel into the ARM
+   # image.
+   # the minimal base system around one kernel, each board shipping the kernel its kc carries
+-  mkSplitBaseSystemArm64Minimal = { name, kernel, kexts ? kextsArm64Build }: pkgs.runCommand name {
++  mkSplitBaseSystemArm64Minimal = { name, kernel, kexts ? kextsArm64Build, tuned ? (p: p) }: pkgs.runCommand name {
+     # each part under its own licence
+-    passthru.licenceComponents = [ libSystemArm64Build icuCoreArm64Build libcxxabiDylibArm64Build libcxxDylibArm64Build
++    passthru.licenceComponents = map tuned [ libSystemArm64Build icuCoreArm64Build libcxxabiDylibArm64Build libcxxDylibArm64Build
+       libobjcArm64Build coreFoundationArm64Build foundationArm64Build iokitArm64Build launchdArm64Build launchctlArm64Build
+       userlandArm64Build kernel kexts ];
+   } ''
+     mkdir -p "$out"
+-    cp -a ${libSystemArm64Build}/. "$out/"
++    cp -a ${tuned libSystemArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+     # launchd is dynamically linked against the native framework and
+     # runtime libraries. Keep these in the minimal image so dyld can
+     # resolve launchd before any service jobs are submitted.
+-    cp -a ${icuCoreArm64Build}/. "$out/"
++    cp -a ${tuned icuCoreArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+-    cp -a ${libcxxabiDylibArm64Build}/. "$out/"
++    cp -a ${tuned libcxxabiDylibArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+-    cp -a ${libcxxDylibArm64Build}/. "$out/"
++    cp -a ${tuned libcxxDylibArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+-    cp -a ${libobjcArm64Build}/. "$out/"
++    cp -a ${tuned libobjcArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+-    cp -a ${coreFoundationArm64Build}/. "$out/"
++    cp -a ${tuned coreFoundationArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+-    cp -a ${foundationArm64Build}/. "$out/"
++    cp -a ${tuned foundationArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+-    cp -a ${iokitArm64Build}/. "$out/"
++    cp -a ${tuned iokitArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+-    cp -a ${launchdArm64Build}/. "$out/"
++    cp -a ${tuned launchdArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+-    cp -a ${launchctlArm64Build}/. "$out/"
++    cp -a ${tuned launchctlArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+     if [ -e "$out/pd-sbin/launchd" ]; then
+       mkdir -p "$out/sbin"
+       cp "$out/pd-sbin/launchd" "$out/sbin/launchd"
+       rm -rf "$out/pd-sbin"
+     fi
+-    cp -a ${userlandArm64Build}/. "$out/"
++    cp -a ${tuned userlandArm64Build}/. "$out/"
+     chmod -R u+w "$out"
+     cp -a ${kernel}/. "$out/"
+     chmod -R u+w "$out"
+@@ -2491,6 +2581,7 @@ EOF
+   splitBaseSystemArm64Bcm2837Minimal = mkSplitBaseSystemArm64Minimal {
+     name = "puredarwin-basesystem-arm64-bcm2837-minimal-0.1";
+     kernel = kernelArm64Bcm2837Build;
++    tuned = optimizedForPiArm64;
+   };
+ 
+   # the x13s boots the kernel in its sc8280xp kc, so the root carries that one, not virt-debug
+diff --git a/nix/image-contents.nix b/nix/image-contents.nix
+index a3fc49b26..5626ded7e 100644
+--- a/nix/image-contents.nix
++++ b/nix/image-contents.nix
+@@ -1284,7 +1284,7 @@ let
+         # zsh, toybox and libiconv, plus configd and ipconfig: without those two
+         # pd-net-hotplug finds a wired interface but cannot run DHCP on it.
+         # The Argon desktop follows; launchd starts it, and it logs the first user in.
+-        extraPackages = lib.unique (imageExtraPackagesArm64Configd ++ argonDesktopBcm2837Arm64Packages);
++        extraPackages = lib.unique argonDesktopBcm2837Arm64Packages;
+         kc = kcArm64Bcm2837ReleaseBuild;
+         xnuLoader = xnuLoaderArm64Bcm2837;
+         apfsprogs = pkgs.apfsprogs;
+diff --git a/nix/image/pi-clock.sh b/nix/image/pi-clock.sh
+new file mode 100644
+index 000000000..b106aa3f8
+--- /dev/null
++++ b/nix/image/pi-clock.sh
+@@ -0,0 +1,20 @@
++#!/bin/sh
++# SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
++# Copyright (c) 2026 The PureDarwin Project
++# pi-clock - the time of day on a board without a battery clock. Such a board starts in 1970, which breaks
++# certificates and puts new files before old ones. Like FreeBSD's inittodr(9), take the last time known from the
++# disk until ntpd gets the right one from the network: this file's modification time, which launchd renews every ten
++# minutes. It never goes back.
++PATH=/usr/bin:/bin:/usr/sbin:/sbin
++saved=/var/db/pi-clock
++floor=1798502400    # 2026-12-29, no image is older
++
++now=$(date +%s)
++up=$((now - $(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\).*/\1/')))
++last=$(stat -f %m $saved 2>/dev/null || echo 0)
++[ "$last" -gt $floor ] || last=$floor
++# later than that, a clock that is behind was put there by hand or by ntpd
++if [ "$now" -lt "$last" ] && { [ "$up" -lt 300 ] || [ "$now" -lt $floor ]; }; then
++	date -f %s "$last" && echo "pi-clock: started at $now, set to $last"
++fi
++: > $saved
+diff --git a/nix/image/pi-report.sh b/nix/image/pi-report.sh
+index 88bc94692..5b979cbda 100644
+--- a/nix/image/pi-report.sh
++++ b/nix/image/pi-report.sh
+@@ -44,6 +44,8 @@ item() { printf '%-22s %-14s %s\n' "$1" "$2" "$3"; }
+ # one device class of IOKit, how many of it are attached
+ count() { grep -c "<class $1," "$work/IOREG.TXT"; }
+ 
++reading() { sysctl -n "kern.pd_soc.$1" 2>/dev/null | grep -E '^[0-9]+$' || echo 0; }
++
+ summary() {
+ 	model=$(grep -o 'raspberrypi,[a-z0-9-]*' "$work/IOREG.TXT" | head -1)
+ 	case $model in
+@@ -127,6 +129,18 @@ summary() {
+ 		else item "${p#*:}" FALHOU "não está rodando"; fi
+ 	done
+ 
++	# the processor at full speed, and what the firmware says of heat and of the power supply
++	now=$(reading arm_clock) max=$(reading arm_clock_max) heat=$(reading temperature) flags=$(reading throttled)
++	if [ "$max" = 0 ]; then item "Velocidade" FALHOU "sem leitura do firmware"
++	elif [ $((now * 100 / max)) -ge 95 ]; then item "Velocidade" OK "$((now / 1000000)) MHz"
++	else item "Velocidade" FALHOU "$((now / 1000000)) MHz, a placa chega a $((max / 1000000)) MHz"; fi
++	[ "$heat" = 0 ] || item "Temperatura" OK "$((heat / 1000)) graus"
++	if [ $((flags & 0x10001)) != 0 ]; then item "Alimentação" FALHOU "a tensão caiu: troque a fonte ou o cabo"
++	elif [ $((flags & 0xe000e)) != 0 ]; then item "Alimentação" FALHOU "a placa reduziu a velocidade por calor"
++	else item "Alimentação" OK; fi
++	if [ "$(date +%s)" -ge 1798502400 ]; then item "Data e hora" OK
++	else item "Data e hora" FALHOU "anterior a esta versão do sistema"; fi
++
+ 	n=$(ls /Library/Logs/DiagnosticReports 2>/dev/null | wc -l | tr -d ' ')
+ 	if [ "$n" = 0 ]; then item "Programas que caíram" OK "nenhum"
+ 	else item "Programas que caíram" FALHOU "$n, ver SISTEMA.TXT"; fi
+diff --git a/nix/pkgs/apps/utility-app.nix b/nix/pkgs/apps/utility-app.nix
+index 2f4cabae6..464b11746 100644
+--- a/nix/pkgs/apps/utility-app.nix
++++ b/nix/pkgs/apps/utility-app.nix
+@@ -7,9 +7,15 @@
+ # one of the built-in utility apps: its folder under src/Userspace/Argon, built with UtilityKit
+ , appName, appDir, executable ? appDir, installDir ? "Applications", iconSvg
+ , description
++# DiskArbitration, for an app that mounts volumes, and Security, for one whose folder has a helper that works as root
++# (helper/: the relay the app starts and the service launchd runs, as Settings has them)
++, diskArbitration ? null, security ? null, python3
+ , argonSrc ? ../../../src/Userspace/Argon
+ , targetTriple ? "x86_64-apple-darwin20.4" }:
+ 
++let
++  extraFrameworks = lib.filter (f: f != null) [ diskArbitration security ];
++in
+ stdenv.mkDerivation {
+   pname = "puredarwin-" + lib.toLower executable;
+   version = "0.1";
+@@ -18,6 +24,7 @@ stdenv.mkDerivation {
+     root = argonSrc;
+     fileset = lib.fileset.unions [ (argonSrc + "/${appDir}") (argonSrc + "/UtilityKit") ];
+   };
++  nativeBuildInputs = lib.optional (security != null) python3;
+   dontConfigure = true;
+   dontFixup = true;
+   dontStrip = true;
+@@ -29,7 +36,7 @@ stdenv.mkDerivation {
+     common="-isysroot $SDK -mmacosx-version-min=26.5 -D_DARWIN_C_SOURCE -fno-stack-protector -O2"
+ 
+     mkdir -p objs png
+-    for f in ${appDir}/*.m UtilityKit/*.m; do
++    for f in ${appDir}/*.m UtilityKit/*.m ${lib.optionalString (security != null) "${appDir}/helper/pddisk.c"}; do
+       $cc $common -x objective-c -fno-objc-arc -fblocks -Wall -Wno-deprecated-declarations \
+         -I${appDir} -IUtilityKit \
+         -I${libSystem}/usr/include -I${libobjc}/usr/include -I${corefoundation}/include \
+@@ -37,7 +44,8 @@ stdenv.mkDerivation {
+         -I${quartzcore}/usr/include -I${applicationservices}/usr/include \
+         -I${coregraphics}/usr/include -I${coreservices}/usr/include \
+         -I${windowserver}/usr/include -I${mesa}/usr/include \
+-        -F${appkit}/System/Library/Frameworks -F${openglFramework}/System/Library/Frameworks \
++        -F${appkit}/System/Library/Frameworks -F${openglFramework}/System/Library/Frameworks ${
++          lib.concatMapStringsSep " " (f: "-F${f}/System/Library/Frameworks") extraFrameworks} \
+         -c "$f" -o "objs/$(basename "$f" .m).o"
+     done
+ 
+@@ -51,8 +59,23 @@ stdenv.mkDerivation {
+       -Wl,-platform_version,macos,26.5,26.5 \
+       objs/*.o \
+       -lAppKit -lQuartzCore -lCoreText -lCoreGraphics -lOnyx2D -lWindowServer \
++      ${lib.concatMapStringsSep " " (f: "-F${f}/System/Library/Frameworks") extraFrameworks} \
++      ${lib.optionalString (diskArbitration != null) "-framework DiskArbitration"} \
++      ${lib.optionalString (security != null) "-framework Security"} \
+       -lFoundation -framework IOKit -lCoreFoundation -lobjc -lSystem \
+       -o objs/${executable}
++  '' + lib.optionalString (security != null) ''
++
++    helperflags="$common -Wall -Wno-deprecated-declarations -I${appDir}/helper -I${libSystem}/usr/include
++      -fuse-ld=${nativeLd}/bin/ld -nostdlib -L${libSystem}/usr/lib -F${security}/System/Library/Frameworks
++      -Wl,-dylib_file,/usr/lib/system/libdyld.dylib:${libSystem}/usr/lib/system/libdyld.dylib
++      -Wl,-platform_version,macos,26.5,26.5"
++    $cc $helperflags ${appDir}/helper/disk-service.c -framework Security -lSystem -o disk-service
++    $cc $helperflags ${appDir}/helper/pddisks.c -lSystem -o pddisks
++    # launchd reads only binary Info.plists for root services
++    python3 -c 'import plistlib,sys; plistlib.dump(plistlib.load(open(sys.argv[1],"rb")), open(sys.argv[2],"wb"), fmt=plistlib.FMT_BINARY)' \
++      ${appDir}/helper/service-Info.plist service-Info.bplist
++  '' + ''
+ 
+     # every svg in Resources at 32px for sidebars and sheets, the app icon at 256px for the bundle
+     for svg in ${appDir}/Resources/*.svg; do
+@@ -73,6 +96,14 @@ stdenv.mkDerivation {
+     install -Dm644 -t "$app/Resources" png/*.png
+     install -Dm644 AppIcon.png "$app/Resources/AppIcon.png"
+     install -Dm644 ${appDir}/Resources/TRENTA-LICENSE "$app/Resources/TRENTA-LICENSE"
++  '' + lib.optionalString (security != null) ''
++    # under /Applications (launchd starts root services only from there), hidden by its dot, only root may own it
++    helper="$out/Applications/.PDDisks.app/Contents"
++    install -Dm755 pddisks "$helper/MacOS/pddisks"
++    install -Dm644 ${appDir}/helper/relay-Info.plist "$helper/Info.plist"
++    install -Dm755 disk-service "$helper/XPCServices/org.puredarwin.disks.system.xpc/Contents/MacOS/org.puredarwin.disks.system"
++    install -Dm644 service-Info.bplist "$helper/XPCServices/org.puredarwin.disks.system.xpc/Contents/Info.plist"
++  '' + ''
+     runHook postInstall
+   '';
+ 
+diff --git a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
+index e5f9967bb..43d5bf0a2 100644
+--- a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
++++ b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
+@@ -57,6 +57,13 @@ stdenv.mkDerivation {
+       -kext "$KEXTS/ext4.kext" \
+       -kext "$KEXTS/Ext4FileSystemDriver.kext" \
+       -kext "$KEXTS/msdosfs.kext" \
++      -kext "$KEXTS/HFSEncodings.kext" \
++      -kext "$KEXTS/hfs.kext" \
++      -kext "$KEXTS/apfs.kext" \
++      -kext "$KEXTS/ApfsFileSystemDriver.kext" \
++      -kext "$KEXTS/cd9660.kext" \
++      -kext "$KEXTS/PDDiskImages2.kext" \
++      -kext "$KEXTS/PDLifs.kext" \
+       -kext "$KEXTS/IONetworkingFamily.kext" \
+       -kext "$KEXTS/IOUSBFamily.kext" \
+       -kext "$KEXTS/IOHIDFamily.kext" \
+@@ -64,6 +71,8 @@ stdenv.mkDerivation {
+       -kext "$KEXTS/IOUSBHIDDriver.kext" \
+       -kext "$KEXTS/AppleUSBMergeNub.kext" \
+       -kext "$KEXTS/BCM2837DWC2.kext" \
++      -kext "$KEXTS/PDUSBNCM.kext" \
++      -kext "$KEXTS/PDUSBVideo.kext" \
+       -kext "$KEXTS/IO80211Family.kext" \
+       -kext "$KEXTS/BCM43430Wifi.kext" \
+       -kext "$KEXTS/PDUSBBluetooth.kext" \
+diff --git a/src/Kernel/Extensions/Filesystems/PDDiskImages2/PDDiskImages2.cpp b/src/Kernel/Extensions/Filesystems/PDDiskImages2/PDDiskImages2.cpp
+index bc6d9153a..be1064456 100644
+--- a/src/Kernel/Extensions/Filesystems/PDDiskImages2/PDDiskImages2.cpp
++++ b/src/Kernel/Extensions/Filesystems/PDDiskImages2/PDDiskImages2.cpp
+@@ -92,37 +92,16 @@ AppleDiskImageDevice::initWithParams(UInt64 blocks, UInt32 blockSize, bool ram,
+ IOReturn
+ AppleDiskImageDevice::connectMemory(task_t task, mach_vm_address_t base, mach_vm_size_t length, bool readOnly)
+ {
+-	IOMemoryDescriptor *md;
+-	IOMemoryMap *map;
+-
+-	if (length < fBlocks * fBlockSize) {
++	if (task == TASK_NULL || base == 0 || length < fBlocks * fBlockSize) {
+ 		return kIOReturnBadArgument;
+ 	}
+ 	IOLockLock(fLock);
+-	if (fMemory != NULL) {
++	if (fTask != TASK_NULL) {
+ 		IOLockUnlock(fLock);
+ 		return kIOReturnStillOpen;
+ 	}
+-	IOLockUnlock(fLock);
+-
+-	md = IOMemoryDescriptor::withAddressRange(base, fBlocks * fBlockSize, kIODirectionOutIn, task);
+-	if (md == NULL) {
+-		return kIOReturnNoMemory;
+-	}
+-	if (md->prepare() != kIOReturnSuccess) {
+-		md->release();
+-		return kIOReturnVMError;
+-	}
+-	map = md->createMappingInTask(kernel_task, 0, kIOMapAnywhere);
+-	if (map == NULL) {
+-		md->complete();
+-		md->release();
+-		return kIOReturnVMError;
+-	}
+-
+-	IOLockLock(fLock);
+-	fMemory = md;
+-	fMap = map;
++	fTask = task;
++	fBase = base;
+ 	fReadOnly = readOnly;
+ 	IOLockUnlock(fLock);
+ 
+@@ -131,24 +110,14 @@ AppleDiskImageDevice::connectMemory(task_t task, mach_vm_address_t base, mach_vm
+ 	return kIOReturnSuccess;
+ }
+ 
++// The user client calls this before its task goes away. A transfer holds the lock, so none is under way after it.
+ void
+ AppleDiskImageDevice::disconnectMemory(void)
+ {
+-	IOMemoryDescriptor *md;
+-	IOMemoryMap *map;
+-
+ 	IOLockLock(fLock);
+-	md = fMemory;
+-	map = fMap;
+-	fMemory = NULL;
+-	fMap = NULL;
++	fTask = TASK_NULL;
++	fBase = 0;
+ 	IOLockUnlock(fLock);
+-
+-	OSSafeReleaseNULL(map);
+-	if (md != NULL) {
+-		md->complete();
+-		md->release();
+-	}
+ }
+ 
+ void
+@@ -168,31 +137,44 @@ AppleDiskImageDevice::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 block,
+ {
+ 	IOReturn ret = kIOReturnSuccess;
+ 	UInt64 bytes = nblks * fBlockSize;
++	bool write = (buffer->getDirection() & kIODirectionOut) != 0;
++	IOMemoryDescriptor *part = NULL;
++	IOMemoryMap *map = NULL;
+ 	IOByteCount done;
+-	uint8_t *disk;
+ 
+ 	(void)attributes;
+ 	IOLockLock(fLock);
+-	if (fMap == NULL) {
++	if (fTask == TASK_NULL) {
+ 		ret = kIOReturnNotAttached;
+ 	} else if (block > fBlocks || nblks > fBlocks - block) {
+ 		ret = kIOReturnBadArgument;
+-	} else if ((buffer->getDirection() & kIODirectionOut) && fReadOnly) {
++	} else if (write && fReadOnly) {
+ 		ret = kIOReturnNotWritable;
+-	} else if (buffer->prepare() != kIOReturnSuccess) {
+-		ret = kIOReturnVMError;
+-	} else {
+-		disk = (uint8_t *)fMap->getVirtualAddress() + block * fBlockSize;
+-		// a write's buffer is the source, a read's the destination
+-		if (buffer->getDirection() & kIODirectionOut) {
+-			done = buffer->readBytes(0, disk, bytes);
++	} else if (bytes != 0) {
++		part = IOMemoryDescriptor::withAddressRange(fBase + block * fBlockSize, bytes,
++		    write ? kIODirectionIn : kIODirectionOut, fTask);
++		if (part == NULL) {
++			ret = kIOReturnNoMemory;
++		} else if (part->prepare() != kIOReturnSuccess) {
++			ret = kIOReturnVMError;
+ 		} else {
+-			done = buffer->writeBytes(0, disk, bytes);
+-		}
+-		buffer->complete();
+-		if (done != bytes) {
+-			ret = kIOReturnIOError;
++			map = part->createMappingInTask(kernel_task, 0, kIOMapAnywhere | (write ? 0 : kIOMapReadOnly));
++			if (map == NULL || buffer->prepare() != kIOReturnSuccess) {
++				ret = kIOReturnVMError;
++			} else {
++				void *disk = (void *)map->getVirtualAddress();
++
++				// a write's buffer is the source, a read's the destination
++				done = write ? buffer->readBytes(0, disk, bytes) : buffer->writeBytes(0, disk, bytes);
++				buffer->complete();
++				if (done != bytes) {
++					ret = kIOReturnIOError;
++				}
++			}
++			OSSafeReleaseNULL(map);
++			part->complete();
+ 		}
++		OSSafeReleaseNULL(part);
+ 	}
+ 	IOLockUnlock(fLock);
+ 
+diff --git a/src/Kernel/Extensions/Filesystems/PDDiskImages2/PDDiskImages2.h b/src/Kernel/Extensions/Filesystems/PDDiskImages2/PDDiskImages2.h
+index c568ca556..b031b0499 100644
+--- a/src/Kernel/Extensions/Filesystems/PDDiskImages2/PDDiskImages2.h
++++ b/src/Kernel/Extensions/Filesystems/PDDiskImages2/PDDiskImages2.h
+@@ -54,8 +54,10 @@ private:
+ 	UInt64 fBlocks;
+ 	UInt32 fBlockSize;
+ 	bool fReadOnly;
+-	IOMemoryDescriptor *fMemory;
+-	IOMemoryMap *fMap;
++	// the memory of the process that serves the image. Pages are wired for one transfer at a time: an image may
++	// be a mapped file larger than the memory of the machine
++	task_t fTask;
++	mach_vm_address_t fBase;
+ 	IOLock *fLock;
+ };
+ 
+diff --git a/src/Userspace/Argon/AppInstall/diskimagesd.c b/src/Userspace/Argon/AppInstall/diskimagesd.c
+index 5f4926f5f..e7aeabe43 100644
+--- a/src/Userspace/Argon/AppInstall/diskimagesd.c
++++ b/src/Userspace/Argon/AppInstall/diskimagesd.c
+@@ -248,7 +248,6 @@ out:
+         IOObjectRelease(img->dev);
+     if (img->io)
+         IOServiceClose(img->io);
+-    IOObjectRelease(img->dev);
+     munmap(img->data, img->len);
+     free(img);
+ }
+@@ -297,6 +296,8 @@ static void release(struct image *img)
+     }
+     IOServiceClose(img->io);
+     IOObjectRelease(img->dev);
++    // a writable raw image is the file itself
++    msync(img->data, img->len, MS_SYNC);
+     munmap(img->data, img->len);
+     free(img);
+ }
+diff --git a/src/Userspace/Argon/AppInstall/udif.c b/src/Userspace/Argon/AppInstall/udif.c
+index 5ef1d0768..5a51fdcb2 100644
+--- a/src/Userspace/Argon/AppInstall/udif.c
++++ b/src/Userspace/Argon/AppInstall/udif.c
+@@ -160,13 +160,16 @@ int udifReadFd(int fd, uint8_t **outData, uint64_t *outLen)
+ 
+     const uint8_t *koly = file + st.st_size - 512;
+     if (be32(koly) != 0x6b6f6c79) {
+-        // no trailer, a raw image read as is
+-        imageLen = st.st_size;
+-        image = mmap(NULL, imageLen, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+-        if (image != MAP_FAILED) {
+-            memcpy(image, file, imageLen);
++        // no trailer, a raw image: the file is the disk. Pages come in as they are read, and with a file opened for
++        // writing they go back to it, so a disk image may be larger than the memory of a small board
++        int shared = (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDWR;
++
++        imageLen = st.st_size & ~511ull;
++        image = mmap(NULL, imageLen, PROT_READ | PROT_WRITE, shared ? MAP_SHARED : MAP_PRIVATE, fd, 0);
++        if (image != MAP_FAILED)
+             ret = 0;
+-        }
++        else
++            image = NULL;
+         goto done;
+     }
+ 
+diff --git a/src/Userspace/Argon/Disks/de.lproj/Localizable.strings b/src/Userspace/Argon/Disks/de.lproj/Localizable.strings
+index fc69120bc..f03211da0 100644
+--- a/src/Userspace/Argon/Disks/de.lproj/Localizable.strings
++++ b/src/Userspace/Argon/Disks/de.lproj/Localizable.strings
+@@ -193,3 +193,128 @@
+ /* No comment provided by engineer. */
+ "“%@” couldn’t be unmounted." = "„%@“ konnte nicht deaktiviert werden.";
+ 
++/* No comment provided by engineer. */
++"A program is using the volume. Close its files, then try again." = "Ein Programm verwendet das Volume. Schließe dessen Dateien und versuche es erneut.";
++
++/* No comment provided by engineer. */
++"Cancel" = "Abbrechen";
++
++/* No comment provided by engineer. */
++"Check and Repair" = "Prüfen und reparieren";
++
++/* No comment provided by engineer. */
++"Check “%@”?" = "„%@“ prüfen?";
++
++/* No comment provided by engineer. */
++"Checking “%@”…" = "„%@“ wird geprüft…";
++
++/* No comment provided by engineer. */
++"Close Window" = "Fenster schließen";
++
++/* No comment provided by engineer. */
++"Copy" = "Kopieren";
++
++/* No comment provided by engineer. */
++"Copy Device Identifier" = "Gerätekennung kopieren";
++
++/* No comment provided by engineer. */
++"Create" = "Erstellen";
++
++/* No comment provided by engineer. */
++"Cut" = "Ausschneiden";
++
++/* No comment provided by engineer. */
++"Edit" = "Bearbeiten";
++
++/* No comment provided by engineer. */
++"Erase “%@”?" = "„%@“ löschen?";
++
++/* No comment provided by engineer. */
++"Erasing “%@”…" = "„%@“ wird gelöscht…";
++
++/* No comment provided by engineer. */
++"Everything on this disk is lost for good. It gets volumes of equal size. How many, from 1 to 16:" = "Alles auf diesem Medium geht endgültig verloren. Es erhält gleich große Volumes. Wie viele, von 1 bis 16:";
++
++/* No comment provided by engineer. */
++"Everything on this disk, on all its volumes, is lost for good. Name of the empty volume:" = "Alles auf diesem Medium, auf allen Volumes, geht endgültig verloren. Name des leeren Volumes:";
++
++/* No comment provided by engineer. */
++"Everything on this volume is lost for good. Name of the empty volume:" = "Alles auf diesem Volume geht endgültig verloren. Name des leeren Volumes:";
++
++/* No comment provided by engineer. */
++"Everything went well." = "Alles ist gut verlaufen.";
++
++/* No comment provided by engineer. */
++"FAT32, for every computer" = "FAT32, für jeden Computer";
++
++/* No comment provided by engineer. */
++"Give a number from 1 to 16." = "Gib eine Zahl von 1 bis 16 ein.";
++
++/* No comment provided by engineer. */
++"Give a size of at least 8 MB." = "Gib eine Größe von mindestens 8 MB ein.";
++
++/* No comment provided by engineer. */
++"Its file grows as files are added to it. Largest size, in MB:" = "Die Datei wächst mit ihrem Inhalt. Maximale Größe in MB:";
++
++/* No comment provided by engineer. */
++"Making the disk image…" = "Image wird erstellt…";
++
++/* No comment provided by engineer. */
++"New disk image “%@”" = "Neues Image „%@“";
++
++/* No comment provided by engineer. */
++"Opening the disk image…" = "Image wird geöffnet…";
++
++/* No comment provided by engineer. */
++"Partition “%@”?" = "„%@“ partitionieren?";
++
++/* No comment provided by engineer. */
++"Partitioning “%@”…" = "„%@“ wird partitioniert…";
++
++/* No comment provided by engineer. */
++"Paste" = "Einsetzen";
++
++/* No comment provided by engineer. */
++"PureDarwin runs from this disk, it can’t be changed while it does." = "PureDarwin läuft von diesem Medium, es kann dabei nicht geändert werden.";
++
++/* No comment provided by engineer. */
++"Select All" = "Alles auswählen";
++
++/* No comment provided by engineer. */
++"Show in Files" = "In Dateien zeigen";
++
++/* No comment provided by engineer. */
++"The administrator’s password wasn’t accepted." = "Das Administratorkennwort wurde nicht akzeptiert.";
++
++/* No comment provided by engineer. */
++"The disk image is open." = "Das Image ist geöffnet.";
++
++/* No comment provided by engineer. */
++"The disk image was made and is open." = "Das Image wurde erstellt und ist geöffnet.";
++
++/* No comment provided by engineer. */
++"The disk may be write protected or damaged. The details are in /var/log/pddisks.log." = "Das Medium ist möglicherweise schreibgeschützt oder beschädigt. Einzelheiten stehen in /var/log/pddisks.log.";
++
++/* No comment provided by engineer. */
++"The operation couldn’t be completed." = "Der Vorgang konnte nicht abgeschlossen werden.";
++
++/* No comment provided by engineer. */
++"The volume is unmounted, checked, and errors that are found are repaired. This can take several minutes on a large card." = "Das Volume wird deaktiviert und geprüft, gefundene Fehler werden repariert. Bei einer großen Karte kann das mehrere Minuten dauern.";
++
++/* No comment provided by engineer. */
++"There isn’t enough space for that." = "Dafür ist nicht genug Platz.";
++
++/* No comment provided by engineer. */
++"Use up to 16 letters, digits and spaces for the name, without accents." = "Verwende für den Namen bis zu 16 Buchstaben, Ziffern und Leerzeichen ohne Akzente.";
++
++/* No comment provided by engineer. */
++"ext4, for PureDarwin and Linux" = "ext4, für PureDarwin und Linux";
++
++/* No comment provided by engineer. */
++"“%@” was checked." = "„%@“ wurde geprüft.";
++
++/* No comment provided by engineer. */
++"“%@” was erased." = "„%@“ wurde gelöscht.";
++
++/* No comment provided by engineer. */
++"“%@” was partitioned." = "„%@“ wurde partitioniert.";
+diff --git a/src/Userspace/Argon/Disks/en.lproj/Localizable.strings b/src/Userspace/Argon/Disks/en.lproj/Localizable.strings
+index 1b49f82fe..1b25fe27a 100644
+--- a/src/Userspace/Argon/Disks/en.lproj/Localizable.strings
++++ b/src/Userspace/Argon/Disks/en.lproj/Localizable.strings
+@@ -193,3 +193,128 @@
+ /* No comment provided by engineer. */
+ "“%@” couldn’t be unmounted." = "“%@” couldn’t be unmounted.";
+ 
++/* No comment provided by engineer. */
++"A program is using the volume. Close its files, then try again." = "A program is using the volume. Close its files, then try again.";
++
++/* No comment provided by engineer. */
++"Cancel" = "Cancel";
++
++/* No comment provided by engineer. */
++"Check and Repair" = "Check and Repair";
++
++/* No comment provided by engineer. */
++"Check “%@”?" = "Check “%@”?";
++
++/* No comment provided by engineer. */
++"Checking “%@”…" = "Checking “%@”…";
++
++/* No comment provided by engineer. */
++"Close Window" = "Close Window";
++
++/* No comment provided by engineer. */
++"Copy" = "Copy";
++
++/* No comment provided by engineer. */
++"Copy Device Identifier" = "Copy Device Identifier";
++
++/* No comment provided by engineer. */
++"Create" = "Create";
++
++/* No comment provided by engineer. */
++"Cut" = "Cut";
++
++/* No comment provided by engineer. */
++"Edit" = "Edit";
++
++/* No comment provided by engineer. */
++"Erase “%@”?" = "Erase “%@”?";
++
++/* No comment provided by engineer. */
++"Erasing “%@”…" = "Erasing “%@”…";
++
++/* No comment provided by engineer. */
++"Everything on this disk is lost for good. It gets volumes of equal size. How many, from 1 to 16:" = "Everything on this disk is lost for good. It gets volumes of equal size. How many, from 1 to 16:";
++
++/* No comment provided by engineer. */
++"Everything on this disk, on all its volumes, is lost for good. Name of the empty volume:" = "Everything on this disk, on all its volumes, is lost for good. Name of the empty volume:";
++
++/* No comment provided by engineer. */
++"Everything on this volume is lost for good. Name of the empty volume:" = "Everything on this volume is lost for good. Name of the empty volume:";
++
++/* No comment provided by engineer. */
++"Everything went well." = "Everything went well.";
++
++/* No comment provided by engineer. */
++"FAT32, for every computer" = "FAT32, for every computer";
++
++/* No comment provided by engineer. */
++"Give a number from 1 to 16." = "Give a number from 1 to 16.";
++
++/* No comment provided by engineer. */
++"Give a size of at least 8 MB." = "Give a size of at least 8 MB.";
++
++/* No comment provided by engineer. */
++"Its file grows as files are added to it. Largest size, in MB:" = "Its file grows as files are added to it. Largest size, in MB:";
++
++/* No comment provided by engineer. */
++"Making the disk image…" = "Making the disk image…";
++
++/* No comment provided by engineer. */
++"New disk image “%@”" = "New disk image “%@”";
++
++/* No comment provided by engineer. */
++"Opening the disk image…" = "Opening the disk image…";
++
++/* No comment provided by engineer. */
++"Partition “%@”?" = "Partition “%@”?";
++
++/* No comment provided by engineer. */
++"Partitioning “%@”…" = "Partitioning “%@”…";
++
++/* No comment provided by engineer. */
++"Paste" = "Paste";
++
++/* No comment provided by engineer. */
++"PureDarwin runs from this disk, it can’t be changed while it does." = "PureDarwin runs from this disk, it can’t be changed while it does.";
++
++/* No comment provided by engineer. */
++"Select All" = "Select All";
++
++/* No comment provided by engineer. */
++"Show in Files" = "Show in Files";
++
++/* No comment provided by engineer. */
++"The administrator’s password wasn’t accepted." = "The administrator’s password wasn’t accepted.";
++
++/* No comment provided by engineer. */
++"The disk image is open." = "The disk image is open.";
++
++/* No comment provided by engineer. */
++"The disk image was made and is open." = "The disk image was made and is open.";
++
++/* No comment provided by engineer. */
++"The disk may be write protected or damaged. The details are in /var/log/pddisks.log." = "The disk may be write protected or damaged. The details are in /var/log/pddisks.log.";
++
++/* No comment provided by engineer. */
++"The operation couldn’t be completed." = "The operation couldn’t be completed.";
++
++/* No comment provided by engineer. */
++"The volume is unmounted, checked, and errors that are found are repaired. This can take several minutes on a large card." = "The volume is unmounted, checked, and errors that are found are repaired. This can take several minutes on a large card.";
++
++/* No comment provided by engineer. */
++"There isn’t enough space for that." = "There isn’t enough space for that.";
++
++/* No comment provided by engineer. */
++"Use up to 16 letters, digits and spaces for the name, without accents." = "Use up to 16 letters, digits and spaces for the name, without accents.";
++
++/* No comment provided by engineer. */
++"ext4, for PureDarwin and Linux" = "ext4, for PureDarwin and Linux";
++
++/* No comment provided by engineer. */
++"“%@” was checked." = "“%@” was checked.";
++
++/* No comment provided by engineer. */
++"“%@” was erased." = "“%@” was erased.";
++
++/* No comment provided by engineer. */
++"“%@” was partitioned." = "“%@” was partitioned.";
+diff --git a/src/Userspace/Argon/Disks/helper/disk-service.c b/src/Userspace/Argon/Disks/helper/disk-service.c
+new file mode 100644
+index 000000000..1f0a0273c
+--- /dev/null
++++ b/src/Userspace/Argon/Disks/helper/disk-service.c
+@@ -0,0 +1,410 @@
++// disk-service.c - the root helper that checks, erases and partitions disks for Disks
++// Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
++//
++// launchd starts this as root for one client (Info.plist asks for _RoleAccount root), as settings-service.c. It trusts
++// one thing: an authorization an administrator granted with a password for PDDISK_RIGHT, which pdauthd alone decides.
++// With it the service runs the disk tools of the system with a fixed argument list: no shell, no path and no option
++// from the client. The client chooses the disk by its BSD name, the file system from two, a name and a number.
++//
++// The disk that holds the running system is refused, whatever the authorization says.
++
++#include <Security/Authorization.h>
++#include <dispatch/dispatch.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/disk.h>
++#include <sys/mount.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <unistd.h>
++#include <xpc/xpc.h>
++
++#include "pddisk.h"
++
++#define LOG "/var/log/pddisks.log"
++#define MAX_PARTS 16
++
++struct job {
++	xpc_connection_t peer;
++	xpc_object_t reply;
++	audit_token_t token;
++	unsigned char form[sizeof(AuthorizationExternalForm)];
++	size_t formlen;
++	char op[16], disk[32], fs[16], name[32];
++	unsigned count;
++};
++
++// ---- the tools ----
++
++static int
++tool(const char *const argv[])
++{
++	static char *const env[] = { "PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL };
++	posix_spawn_file_actions_t fa;
++	pid_t pid;
++	int status = 0, err;
++
++	posix_spawn_file_actions_init(&fa);
++	posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
++	posix_spawn_file_actions_addopen(&fa, 1, LOG, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0600);
++	posix_spawn_file_actions_adddup2(&fa, 1, 2);
++	err = posix_spawn(&pid, argv[0], &fa, NULL, (char *const *)argv, env);
++	posix_spawn_file_actions_destroy(&fa);
++	if (err != 0)
++		return -1;
++	while (waitpid(pid, &status, 0) < 0)
++		if (errno != EINTR)
++			return -1;
++	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
++}
++
++// ---- which disk ----
++
++// "disk" and a number, then "s" and a number for a volume: returns the length of the whole disk's name, 0 if malformed
++static size_t
++whole_len(const char *disk, int *slice)
++{
++	size_t n = 4, digits;
++
++	*slice = 0;
++	if (strncmp(disk, "disk", 4) != 0 || (digits = strspn(disk + n, "0123456789")) == 0 || digits > 4)
++		return 0;
++	n += digits;
++	if (disk[n] == 0)
++		return n;
++	if (disk[n] != 's' || (digits = strspn(disk + n + 1, "0123456789")) == 0 || digits > 3 || disk[n + 1 + digits] != 0)
++		return 0;
++	*slice = atoi(disk + n + 1);
++	return *slice > 0 ? n : 0;
++}
++
++// the device numbers of "disk1" and of each volume on it, against the one / is mounted from
++static int
++holds_system(const char *disk, size_t whole)
++{
++	struct stat root, st;
++	char dev[64];
++
++	if (stat("/", &root) != 0)
++		return 1;
++	for (int s = 0; s <= 128; s++) {
++		if (s == 0)
++			snprintf(dev, sizeof(dev), "/dev/%.*s", (int)whole, disk);
++		else
++			snprintf(dev, sizeof(dev), "/dev/%.*ss%d", (int)whole, disk, s);
++		if (stat(dev, &st) == 0 && S_ISBLK(st.st_mode) && st.st_rdev == root.st_dev)
++			return 1;
++	}
++	return 0;
++}
++
++// unmounts the volume, or every volume of the whole disk. never by force: open files would lose data
++static int
++release(const char *disk, size_t whole, int slice)
++{
++	struct statfs *fs = NULL;
++	int n = getmntinfo(&fs, MNT_NOWAIT);
++	char prefix[64];
++	size_t len;
++
++	snprintf(prefix, sizeof(prefix), "/dev/%s", slice != 0 ? disk : "");
++	if (slice == 0)
++		snprintf(prefix, sizeof(prefix), "/dev/%.*s", (int)whole, disk);
++	len = strlen(prefix);
++	for (int i = 0; i < n; i++) {
++		const char *from = fs[i].f_mntfromname;
++
++		if (strncmp(from, prefix, len) != 0 || (from[len] != 0 && (slice != 0 || from[len] != 's')))
++			continue;
++		if (unmount(fs[i].f_mntonname, 0) != 0)
++			return errno;
++		// only the folder the mount made, and only if it is empty
++		if (strncmp(fs[i].f_mntonname, "/Volumes/", 9) == 0)
++			rmdir(fs[i].f_mntonname);
++	}
++	return 0;
++}
++
++static int
++wait_for(const char *dev)
++{
++	for (int i = 0; i < 100; i++) {
++		if (access(dev, F_OK) == 0)
++			return 0;
++		usleep(100000);
++	}
++	return ENXIO;
++}
++
++// ---- what it does ----
++
++static const char *
++gpt_type(const char *fs)
++{
++	return strcmp(fs, "ext4") == 0 ? "0FC63DAF-8483-4772-8E79-3D69D8477DE4" : "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7";
++}
++
++static int
++make_fs(const char *disk, const char *fs, const char *name, uid_t uid, gid_t gid)
++{
++	char dev[64], owner[64], label[12];
++
++	snprintf(dev, sizeof(dev), "/dev/r%s", disk);
++	if (strcmp(fs, "ext4") == 0) {
++		snprintf(owner, sizeof(owner), "root_owner=%u:%u", uid, gid);
++		const char *const argv[] = { "/usr/sbin/mke2fs", "-F", "-q", "-t", "ext4", "-L", name, "-E", owner, dev, NULL };
++		return tool(argv) == 0 ? 0 : EIO;
++	}
++	// a FAT label: 11 characters, capitals, none of the forbidden ones
++	size_t n = 0;
++	for (const char *c = name; *c != 0 && n < sizeof(label) - 1; c++) {
++		char u = *c >= 'a' && *c <= 'z' ? (char)(*c - 32) : *c;
++		label[n++] = (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') || u == ' ' || u == '-' || u == '_' ? u : '_';
++	}
++	label[n] = 0;
++	const char *const argv[] = { "/sbin/newfs_msdos", "-v", label, dev, NULL };
++	return tool(argv) == 0 ? 0 : EIO;
++}
++
++static int
++do_check(const struct job *j)
++{
++	char dev[64];
++	int r;
++
++	snprintf(dev, sizeof(dev), "/dev/r%s", j->disk);
++	if (strcmp(j->fs, "ext4") == 0) {
++		const char *const argv[] = { "/usr/sbin/e2fsck", "-f", "-y", dev, NULL };
++		r = tool(argv);
++		return r == 0 || r == 1 || r == 2 ? 0 : EIO;	// 1 and 2: errors were corrected
++	}
++	const char *const argv[] = { "/sbin/fsck_msdos", "-y", dev, NULL };
++	r = tool(argv);
++	return r == 0 ? 0 : EIO;
++}
++
++// a new GUID table with equal volumes, each on a 1 MB boundary
++static int
++do_partition(const char *whole, const char *fs, const char *name, unsigned count, uid_t uid, gid_t gid)
++{
++	char dev[64], raw[64], part[64], label[48], size[32];
++	uint32_t block = 512;
++	uint64_t blocks = 0, mb;
++	int fd, err;
++
++	snprintf(dev, sizeof(dev), "/dev/%s", whole);
++	snprintf(raw, sizeof(raw), "/dev/r%s", whole);
++	if ((fd = open(raw, O_RDONLY)) < 0)
++		return errno;
++	if (ioctl(fd, DKIOCGETBLOCKSIZE, &block) != 0 || ioctl(fd, DKIOCGETBLOCKCOUNT, &blocks) != 0)
++		blocks = 0;
++	close(fd);
++	mb = blocks * block >> 20;
++	// 1 MB before the first volume and 1 MB for the second table at the end
++	if (mb < 4 + 34ULL * count)
++		return ENOSPC;
++	mb = (mb - 2) / count;
++
++	const char *const create[] = { "/usr/sbin/gpt", raw, "create", "-f", NULL };
++	if (tool(create) != 0)
++		return EIO;
++	for (unsigned i = 1; i <= count; i++) {
++		snprintf(label, sizeof(label), i == 1 ? "%s" : "%s %u", name, i);
++		snprintf(size, sizeof(size), "%llum", (unsigned long long)mb);
++		const char *const add[] = { "/usr/sbin/gpt", raw, "add", "-a", "1m", "-s", size, "-t", gpt_type(fs), "-l", label, NULL };
++		if (tool(add) != 0)
++			return EIO;
++	}
++	// the kernel reads the new table when the last writer closes the disk
++	for (unsigned i = 1; i <= count; i++) {
++		snprintf(part, sizeof(part), "/dev/%ss%u", whole, i);
++		if ((err = wait_for(part)) != 0)
++			return err;
++		snprintf(label, sizeof(label), i == 1 ? "%s" : "%s %u", name, i);
++		if ((err = make_fs(part + 5, fs, label, uid, gid)) != 0)
++			return err;
++	}
++	return 0;
++}
++
++static int
++do_erase(const struct job *j, const char *whole, int slice, uid_t uid, gid_t gid)
++{
++	char raw[64], index[8];
++
++	if (slice == 0)
++		return do_partition(whole, j->fs, j->name, 1, uid, gid);
++	// a GUID table names what each volume holds. With another kind of table there is nothing to change here
++	snprintf(raw, sizeof(raw), "/dev/r%s", whole);
++	snprintf(index, sizeof(index), "%d", slice);
++	const char *const type[] = { "/usr/sbin/gpt", raw, "type", "-i", index, "-T", gpt_type(j->fs), NULL };
++	(void)tool(type);
++	return make_fs(j->disk, j->fs, j->name, uid, gid);
++}
++
++static int
++name_ok(const char *s)
++{
++	size_t n = strlen(s);
++
++	if (n == 0 || n > 16 || s[0] == '-' || s[0] == ' ' || s[0] == '.')
++		return 0;
++	for (; *s != 0; s++)
++		if ((unsigned char)*s < 0x20 || (unsigned char)*s > 0x7e || *s == '/' || *s == ':' || *s == '%')
++			return 0;
++	return 1;
++}
++
++// everything that can be refused is refused here, before anyone is asked for a password
++static int
++valid(const struct job *j, size_t *whole, int *slice)
++{
++	int check = strcmp(j->op, "check") == 0, erase = strcmp(j->op, "erase") == 0, part = strcmp(j->op, "partition") == 0;
++
++	if (!check && !erase && !part)
++		return EINVAL;
++	if ((*whole = whole_len(j->disk, slice)) == 0)
++		return EINVAL;
++	if (strcmp(j->fs, "ext4") != 0 && strcmp(j->fs, "msdos") != 0)
++		return EINVAL;
++	if ((check && *slice == 0) || (part && (*slice != 0 || j->count < 1 || j->count > MAX_PARTS)))
++		return EINVAL;
++	if (!check && !name_ok(j->name))
++		return EINVAL;
++	return holds_system(j->disk, *whole) ? EPERM : 0;
++}
++
++// ---- the service ----
++
++static OSStatus
++authorized(const unsigned char *bytes, size_t len)
++{
++	AuthorizationExternalForm form;
++	AuthorizationRef ref = NULL;
++	AuthorizationItem item = { PDDISK_RIGHT, 0, NULL, 0 };
++	AuthorizationRights rights = { 1, &item };
++
++	if (bytes == NULL || len != sizeof(form))
++		return errAuthorizationInvalidRef;
++	memcpy(&form, bytes, sizeof(form));
++	OSStatus status = AuthorizationCreateFromExternalForm(&form, &ref);
++	memset(&form, 0, sizeof(form));
++	if (status != errAuthorizationSuccess)
++		return status;
++	status = AuthorizationCopyRights(ref, &rights, NULL, kAuthorizationFlagDefaults, NULL);
++	AuthorizationFree(ref, kAuthorizationFlagDefaults);
++	return status;
++}
++
++// one line for each request, in a file only root reads. Names of volumes are the user's and stay out of it
++static void
++record(const struct job *j, OSStatus auth, int err)
++{
++	char line[128];
++	int fd = open(LOG, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0600);
++	int n = snprintf(line, sizeof(line), "%s %s %s auth %d errno %d\n", j->op, j->disk, j->fs, (int)auth, err);
++
++	if (fd < 0)
++		return;
++	if (n > 0 && (size_t)n < sizeof(line))
++		(void)!write(fd, line, (size_t)n);
++	close(fd);
++}
++
++static void
++handle(struct job *j)
++{
++	uid_t uid = (uid_t)j->token.val[1];
++	gid_t gid = (gid_t)j->token.val[2];
++	pid_t pid = (pid_t)j->token.val[5];
++	OSStatus auth = 0;
++	size_t whole = 0;
++	int slice = 0, err = valid(j, &whole, &slice);
++	char name[32];
++
++	if (err == 0) {
++		auth = pid > 0 ? authorized(j->form, j->formlen) : errAuthorizationInvalidRef;
++		err = auth != errAuthorizationSuccess ? EPERM : release(j->disk, whole, slice);
++	}
++	if (err == 0) {
++		snprintf(name, sizeof(name), "%.*s", (int)whole, j->disk);
++		if (strcmp(j->op, "check") == 0)
++			err = do_check(j);
++		else if (strcmp(j->op, "erase") == 0)
++			err = do_erase(j, name, slice, uid, gid);
++		else
++			err = do_partition(name, j->fs, j->name, j->count, uid, gid);
++	}
++	record(j, auth, err);
++	xpc_dictionary_set_int64(j->reply, "errno", err);
++	xpc_dictionary_set_int64(j->reply, "auth", auth);
++	xpc_connection_send_message(j->peer, j->reply);
++	xpc_release(j->reply);
++	xpc_release(j->peer);
++	memset(j, 0, sizeof(*j));
++	free(j);
++}
++
++static dispatch_queue_t g_queue;
++
++void xpc_dictionary_get_audit_token(xpc_object_t, audit_token_t *);
++
++// a word copied whole, or the job is refused: a cut one must not pass as a shorter one
++static int
++field(xpc_object_t msg, const char *key, char *out, size_t len)
++{
++	const char *s = xpc_dictionary_get_string(msg, key);
++
++	return s != NULL && strlcpy(out, s, len) < len;
++}
++
++static void
++peer_event(xpc_connection_t peer)
++{
++	xpc_connection_set_event_handler(peer, ^(xpc_object_t msg) {
++		if (xpc_get_type(msg) != XPC_TYPE_DICTIONARY)
++			return;
++		struct job *j = calloc(1, sizeof(*j));
++		char count[16];
++		size_t len = 0;
++		const void *bytes;
++
++		if (j == NULL)
++			return;
++		if ((j->reply = xpc_dictionary_create_reply(msg)) == NULL) {
++			free(j);
++			return;
++		}
++		// who is asking: the kernel's audit token of this message, not anything the message says
++		xpc_dictionary_get_audit_token(msg, &j->token);
++		if ((bytes = xpc_dictionary_get_data(msg, "auth", &len)) != NULL && len == sizeof(j->form)) {
++			memcpy(j->form, bytes, len);
++			j->formlen = len;
++		}
++		if (!field(msg, "op", j->op, sizeof(j->op)) || !field(msg, "disk", j->disk, sizeof(j->disk)) ||
++		    !field(msg, "fs", j->fs, sizeof(j->fs)) || !field(msg, "name", j->name, sizeof(j->name)) ||
++		    !field(msg, "count", count, sizeof(count)))
++			memset(j->op, 0, sizeof(j->op));
++		else
++			j->count = (unsigned)strtoul(count, NULL, 10);
++		j->peer = peer;
++		xpc_retain(peer);
++		dispatch_async(g_queue, ^{
++			handle(j);
++		});
++	});
++	xpc_connection_resume(peer);
++}
++
++int
++main(void)
++{
++	umask(022);
++	g_queue = dispatch_queue_create("org.puredarwin.disks.system.work", DISPATCH_QUEUE_SERIAL);
++	xpc_main((xpc_connection_handler_t)peer_event);
++	return 0;
++}
+diff --git a/src/Userspace/Argon/Disks/helper/pddisk.c b/src/Userspace/Argon/Disks/helper/pddisk.c
+new file mode 100644
+index 000000000..2b6925de4
+--- /dev/null
++++ b/src/Userspace/Argon/Disks/helper/pddisk.c
+@@ -0,0 +1,108 @@
++// pddisk.c - the client side of the disk helper: authorization, then the relay in the helper app
++// Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
++//
++// The relay gets the 32 byte external form of the authorization on stdin, then "op\0disk\0fs\0name\0count\0", and
++// answers "R <errno> <authorization status>".
++
++#include "pddisk.h"
++
++#include <Security/Authorization.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++extern char **environ;
++
++static int
++answer(int fd)
++{
++	char line[128];
++	size_t got = 0;
++	int err = 0, auth = 0;
++
++	while (got < sizeof(line) - 1) {
++		ssize_t r = read(fd, line + got, 1);
++
++		if (r < 0 && errno == EINTR)
++			continue;
++		if (r <= 0)
++			return ENXIO;
++		if (line[got] == '\n')
++			break;
++		got++;
++	}
++	line[got] = 0;
++	if (sscanf(line, "R %d %d", &err, &auth) != 2)
++		return ENXIO;
++	return auth != 0 ? EAUTH : err;
++}
++
++int
++pddisk_run(const char *op, const char *disk, const char *fs, const char *name, unsigned count)
++{
++	AuthorizationRef ref = NULL;
++	AuthorizationItem item = { PDDISK_RIGHT, 0, NULL, 0 };
++	AuthorizationRights rights = { 1, &item };
++	AuthorizationExternalForm form;
++	char buf[512];
++	int inp[2] = { -1, -1 }, outp[2] = { -1, -1 }, status, err = 0;
++	posix_spawn_file_actions_t fa;
++	pid_t pid = 0;
++	OSStatus st;
++	int n = snprintf(buf, sizeof(buf), "%s%c%s%c%s%c%s%c%u", op, 0, disk, 0, fs, 0, name, 0, count) + 1;
++
++	if (n <= 0 || (size_t)n > sizeof(buf))
++		return ENAMETOOLONG;
++	st = AuthorizationCreate(NULL, NULL, kAuthorizationFlagDefaults, &ref);
++	if (st == errAuthorizationSuccess)
++		st = AuthorizationCopyRights(ref, &rights, NULL,
++		    kAuthorizationFlagExtendRights | kAuthorizationFlagPreAuthorize | kAuthorizationFlagInteractionAllowed, NULL);
++	if (st != errAuthorizationSuccess) {
++		if (ref)
++			AuthorizationFree(ref, kAuthorizationFlagDefaults);
++		return st == errAuthorizationCanceled ? ECANCELED : EAUTH;
++	}
++	if (AuthorizationMakeExternalForm(ref, &form) != errAuthorizationSuccess)
++		err = EAUTH;
++	else if (access(PDDISK_TOOL, X_OK) != 0)
++		err = ENXIO;
++	else if (pipe(inp) != 0 || pipe(outp) != 0)
++		err = errno;
++	if (err == 0) {
++		char *argv[] = { (char *)PDDISK_TOOL, NULL };
++
++		fcntl(inp[1], F_SETFD, FD_CLOEXEC);
++		fcntl(outp[0], F_SETFD, FD_CLOEXEC);
++		posix_spawn_file_actions_init(&fa);
++		posix_spawn_file_actions_adddup2(&fa, inp[0], 0);
++		posix_spawn_file_actions_adddup2(&fa, outp[1], 1);
++		err = posix_spawn(&pid, PDDISK_TOOL, &fa, NULL, argv, environ);
++		posix_spawn_file_actions_destroy(&fa);
++		close(inp[0]);
++		close(outp[1]);
++		inp[0] = outp[1] = -1;
++	}
++	if (err == 0) {
++		signal(SIGPIPE, SIG_IGN);
++		if (write(inp[1], &form, sizeof(form)) != (ssize_t)sizeof(form) || write(inp[1], buf, (size_t)n) != n)
++			err = EPIPE;
++		else
++			err = answer(outp[0]);
++	}
++	memset(&form, 0, sizeof(form));
++	for (int i = 0; i < 2; i++) {
++		if (inp[i] >= 0)
++			close(inp[i]);
++		if (outp[i] >= 0)
++			close(outp[i]);
++	}
++	while (pid > 0 && waitpid(pid, &status, 0) < 0 && errno == EINTR)
++		;
++	AuthorizationFree(ref, kAuthorizationFlagDefaults);
++	return err;
++}
+diff --git a/src/Userspace/Argon/Disks/helper/pddisk.h b/src/Userspace/Argon/Disks/helper/pddisk.h
+new file mode 100644
+index 000000000..8469f6fe9
+--- /dev/null
++++ b/src/Userspace/Argon/Disks/helper/pddisk.h
+@@ -0,0 +1,26 @@
++// pddisk.h - ask an administrator, then have the root disk helper check, erase or partition a disk
++// Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
++//
++// The same path as pdsys.h of Settings: Disks asks for PDDISK_RIGHT through Authorization (the dialog is pdauthd's, no
++// password in this process) and starts the relay in the helper app, which reaches the service launchd runs as root.
++// The service checks the authorization, and does only what disk-service.c lists.
++
++#ifndef PDDISK_H
++#define PDDISK_H
++
++#include <sys/types.h>
++
++#define PDDISK_RIGHT "org.puredarwin.disks.system"
++#define PDDISK_SERVICE "org.puredarwin.disks.system"
++#define PDDISK_TOOL "/Applications/.PDDisks.app/Contents/MacOS/pddisks"
++
++// op       "check"      repairs the file system of the volume `disk`; fs is what it holds
++//          "erase"      a volume or a whole disk gets one empty file system `fs` called `name`
++//          "partition"  the whole disk gets `count` equal volumes, name, name 2, ...
++// disk     "disk1" or "disk1s2"
++// fs       "msdos" or "ext4"
++// Returns 0 or an errno: ECANCELED and EAUTH from the dialog, EBUSY while something uses the volume, EPERM for the
++// disk the system runs from, EINVAL for what is not in the list above, EIO when the tool failed.
++int pddisk_run(const char *op, const char *disk, const char *fs, const char *name, unsigned count);
++
++#endif
+diff --git a/src/Userspace/Argon/Disks/helper/pddisks.c b/src/Userspace/Argon/Disks/helper/pddisks.c
+new file mode 100644
+index 000000000..0a989b52f
+--- /dev/null
++++ b/src/Userspace/Argon/Disks/helper/pddisks.c
+@@ -0,0 +1,77 @@
++// pddisks.c - the relay between Disks and the root disk service, started by pddisk.c
++// Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
++//
++// It trusts nobody and is trusted by nobody: the service checks the authorization and every word of the request.
++
++#include <dispatch/dispatch.h>
++#include <errno.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#include <xpc/xpc.h>
++
++#include "pddisk.h"
++
++#define FORM_LEN 32
++#define WORDS 5
++
++// checking or writing a large, slow card takes long; the window stays usable meanwhile
++#define LIMIT_SECONDS (60LL * 60)
++
++static int
++readfull(void *buf, size_t n)
++{
++	size_t got = 0;
++
++	while (got < n) {
++		ssize_t r = read(0, (char *)buf + got, n - got);
++
++		if (r < 0 && errno == EINTR)
++			continue;
++		if (r <= 0)
++			return -1;
++		got += (size_t)r;
++	}
++	return 0;
++}
++
++int
++main(void)
++{
++	static const char *const keys[WORDS] = { "op", "disk", "fs", "name", "count" };
++	unsigned char form[FORM_LEN];
++	char word[128];
++
++	if (readfull(form, sizeof(form)) != 0)
++		return 1;
++	xpc_object_t msg = xpc_dictionary_create(NULL, NULL, 0);
++	xpc_dictionary_set_data(msg, "auth", form, sizeof(form));
++	memset(form, 0, sizeof(form));
++	for (int w = 0; w < WORDS; w++) {
++		size_t i = 0;
++
++		while (i < sizeof(word) && readfull(word + i, 1) == 0 && word[i] != 0)
++			i++;
++		if (i == sizeof(word) || word[i] != 0)
++			return 1;
++		xpc_dictionary_set_string(msg, keys[w], word);
++	}
++
++	xpc_connection_t conn = xpc_connection_create(PDDISK_SERVICE, NULL);
++	__block int err = ENXIO, auth = 0;
++	dispatch_semaphore_t done = dispatch_semaphore_create(0);
++
++	xpc_connection_set_event_handler(conn, ^(xpc_object_t e) { (void)e; });
++	xpc_connection_resume(conn);
++	xpc_connection_send_message_with_reply(conn, msg, NULL, ^(xpc_object_t r) {
++		if (xpc_get_type(r) == XPC_TYPE_DICTIONARY) {
++			err = (int)xpc_dictionary_get_int64(r, "errno");
++			auth = (int)xpc_dictionary_get_int64(r, "auth");
++		}
++		dispatch_semaphore_signal(done);
++	});
++	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, LIMIT_SECONDS * NSEC_PER_SEC)) != 0)
++		err = ETIMEDOUT;
++	printf("R %d %d\n", err, auth);
++	return 0;
++}
+diff --git a/src/Userspace/Argon/Disks/helper/relay-Info.plist b/src/Userspace/Argon/Disks/helper/relay-Info.plist
+new file mode 100644
+index 000000000..d849b1e4c
+--- /dev/null
++++ b/src/Userspace/Argon/Disks/helper/relay-Info.plist
+@@ -0,0 +1,16 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++<plist version="1.0">
++<dict>
++	<key>CFBundleExecutable</key>
++	<string>pddisks</string>
++	<key>CFBundleIdentifier</key>
++	<string>org.puredarwin.disks.relay</string>
++	<key>CFBundleName</key>
++	<string>PDDisks</string>
++	<key>CFBundlePackageType</key>
++	<string>APPL</string>
++	<key>LSBackgroundOnly</key>
++	<true/>
++</dict>
++</plist>
+diff --git a/src/Userspace/Argon/Disks/helper/service-Info.plist b/src/Userspace/Argon/Disks/helper/service-Info.plist
+new file mode 100644
+index 000000000..2ec8910b4
+--- /dev/null
++++ b/src/Userspace/Argon/Disks/helper/service-Info.plist
+@@ -0,0 +1,21 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++<plist version="1.0">
++<dict>
++	<key>CFBundleExecutable</key>
++	<string>org.puredarwin.disks.system</string>
++	<key>CFBundleIdentifier</key>
++	<string>org.puredarwin.disks.system</string>
++	<key>CFBundleName</key>
++	<string>PDDisks Service</string>
++	<key>CFBundlePackageType</key>
++	<string>XPC!</string>
++	<key>XPCService</key>
++	<dict>
++		<key>ServiceType</key>
++		<string>Application</string>
++		<key>_RoleAccount</key>
++		<string>root</string>
++	</dict>
++</dict>
++</plist>
+diff --git a/src/Userspace/Argon/Disks/main.m b/src/Userspace/Argon/Disks/main.m
+index 8ad273d41..2eb159938 100644
+--- a/src/Userspace/Argon/Disks/main.m
++++ b/src/Userspace/Argon/Disks/main.m
+@@ -1,11 +1,18 @@
+ // main.m - Disks: the drives, their partitions and volumes, how full each is, mount and unmount
+ // Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
+ 
+-// Erase, Partition, Check and New Disk Image stay disabled until the command-line tool exists
++// Check, Erase and Partition ask for an administrator's password and are done by a root helper (helper/disk-service.c).
++// Mounting is asked of diskarbitrationd, disk images of hdiutil, both as this user. What takes time runs outside the main
++// thread, the window stays usable and says what is being done.
+ 
+ #import <AppKit/AppKit.h>
+ #import "PDUtility.h"
++#include <DiskArbitration/DiskArbitration.h>
+ #include <IOKit/IOKitLib.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include "helper/pddisk.h"
+ #include <sys/mount.h>
+ #include <sys/stat.h>
+ #include <spawn.h>
+@@ -148,7 +155,7 @@ static NSString *busOf(io_registry_entry_t e, BOOL *image)
+         return @"SATA";
+     if ([classes rangeOfString:@"VirtIO"].location != NSNotFound || [classes rangeOfString:@"Virtio"].location != NSNotFound)
+         return @"VirtIO";
+-    if ([classes rangeOfString:@"MMC"].location != NSNotFound || [classes rangeOfString:@"SDHC"].location != NSNotFound)
++    if ([classes rangeOfString:@"MMC"].location != NSNotFound || [classes rangeOfString:@"SDH"].location != NSNotFound)
+         return @"SD card";
+     return phys ?: NSLocalizedString(@"Internal", @"");
+ }
+@@ -175,12 +182,21 @@ static int run(NSArray *args)
+     NSMutableArray *_rows;
+     NSMutableArray *_partRows;
+     CGFloat _scroll;
++    // what is being done, nil when nothing is
++    NSString *_busy;
++    DASessionRef _session;
+ }
+ - (void)reload;
+ - (IBAction)toggleMount:(id)sender;
+ - (IBAction)mountVolume:(id)sender;
+ - (IBAction)unmountVolume:(id)sender;
+ - (IBAction)showInfo:(id)sender;
++- (IBAction)showInFiles:(id)sender;
++- (IBAction)checkVolume:(id)sender;
++- (IBAction)partitionDisk:(id)sender;
++- (IBAction)eraseSelected:(id)sender;
++- (IBAction)newImage:(id)sender;
++- (IBAction)openImage:(id)sender;
+ @end
+ 
+ @implementation DisksView
+@@ -193,13 +209,12 @@ static int run(NSArray *args)
+     _rows = [[NSMutableArray alloc] init];
+     _partRows = [[NSMutableArray alloc] init];
+     _mount = [PDToolButton buttonWithGlyph:@"eject" label:NSLocalizedString(@"Unmount", @"") target:self action:@selector(toggleMount:)];
+-    _buttons = [@[ [PDToolButton buttonWithGlyph:@"check" label:NSLocalizedString(@"Check", @"") target:nil action:NULL],
+-                   [PDToolButton buttonWithGlyph:@"partition" label:NSLocalizedString(@"Partition", @"") target:nil action:NULL],
+-                   [PDToolButton buttonWithGlyph:@"erase" label:NSLocalizedString(@"Erase", @"") target:nil action:NULL],
++    _buttons = [@[ [PDToolButton buttonWithGlyph:@"check" label:NSLocalizedString(@"Check", @"") target:self action:@selector(checkVolume:)],
++                   [PDToolButton buttonWithGlyph:@"partition" label:NSLocalizedString(@"Partition", @"") target:self action:@selector(partitionDisk:)],
++                   [PDToolButton buttonWithGlyph:@"erase" label:NSLocalizedString(@"Erase", @"") target:self action:@selector(eraseSelected:)],
+                    _mount, [PDToolButton buttonWithGlyph:@"info" label:nil target:self action:@selector(showInfo:)] ] retain];
+-    // the destructive actions are placeholders until the command-line tool behind them exists
+-    for (int i = 0; i < 3; i++)
+-        ((PDToolButton *)_buttons[i])->enabled = NO;
++    if ((_session = DASessionCreate(kCFAllocatorDefault)) != NULL)
++        DASessionScheduleWithRunLoop(_session, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
+     [self setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+     [self reload];
+     return self;
+@@ -211,6 +226,11 @@ static int run(NSArray *args)
+     [_rows release];
+     [_partRows release];
+     [_buttons release];
++    [_busy release];
++    if (_session != NULL) {
++        DASessionUnscheduleFromRunLoop(_session, CFRunLoopGetMain(), kCFRunLoopDefaultMode);
++        CFRelease(_session);
++    }
+     [super dealloc];
+ }
+ 
+@@ -578,13 +598,16 @@ static int run(NSArray *args)
+ 
+     [[NSBezierPath bezierPathWithRoundedRect:b xRadius:8 yRadius:8] addClip];
+     PDDrawToolbar(self, NSMakeRect(0, 0, NSWidth(b), PD_TOOLBAR_H));
+-    PDDrawTitle(NSLocalizedString(@"Disks", @""), v != nil ? [NSString stringWithFormat:@"%@, %@", v->name, v->bsd] : d != nil ? [NSString stringWithFormat:@"%@, %@", d->name, d->bsd] : nil,
++    PDDrawTitle(NSLocalizedString(@"Disks", @""), _busy != nil ? _busy : v != nil ? [NSString stringWithFormat:@"%@, %@", v->name, v->bsd] : d != nil ? [NSString stringWithFormat:@"%@, %@", d->name, d->bsd] : nil,
+                 NSMakePoint(PD_LIGHTS_W, PD_TOOLBAR_H / 2), NSWidth(b) - PD_LIGHTS_W - 470, NO);
+     [_mount->glyph release];
+     [_mount->label release];
+     _mount->glyph = [(v != nil && v->mount == nil ? @"mount" : @"eject") copy];
+     _mount->label = [(v != nil ? (v->mount == nil ? NSLocalizedString(@"Mount", @"") : NSLocalizedString(@"Unmount", @"")) : NSLocalizedString(@"Eject", @"")) copy];
+-    _mount->enabled = v != nil ? !v->boot : (d != nil && !d->internal);
++    _mount->enabled = _busy == nil && (v != nil ? !v->boot : (d != nil && !d->internal));
++    ((PDToolButton *)_buttons[0])->enabled = [self can:@selector(checkVolume:)];
++    ((PDToolButton *)_buttons[1])->enabled = [self can:@selector(partitionDisk:)];
++    ((PDToolButton *)_buttons[2])->enabled = [self can:@selector(eraseSelected:)];
+     PDLayoutButtons(_buttons, NSWidth(b) - 10, PD_TOOLBAR_H, NO);
+ 
+     [self drawSidebarIn:NSMakeRect(0, PD_TOOLBAR_H + 1, SIDE_W, NSHeight(b) - PD_TOOLBAR_H - 1)];
+@@ -610,49 +633,389 @@ static int run(NSArray *args)
+         if (NSPointInRect(p, [r[0] rectValue])) {
+             _selected = r[1];
+             [self setNeedsDisplay:YES];
++            if ([event clickCount] == 2)
++                [self showInFiles:nil];
+             return;
+         }
+     }
+ }
+ 
++// a right click selects the row, then offers what can be done with it
++- (NSMenu *)menuForEvent:(NSEvent *)event
++{
++    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
++    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
++
++    for (NSArray *r in p.x < SIDE_W ? _rows : _partRows) {
++        if (NSPointInRect(p, [r[0] rectValue])) {
++            _selected = r[1];
++            [self setNeedsDisplay:YES];
++        }
++    }
++    if (_selected == nil || p.y < PD_TOOLBAR_H)
++        return nil;
++    PDAddItem(menu, NSLocalizedString(@"Show in Files", @""), @selector(showInFiles:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Mount", @""), @selector(mountVolume:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Unmount", @""), @selector(unmountVolume:), @"", 0);
++    [menu addItem:[NSMenuItem separatorItem]];
++    PDAddItem(menu, NSLocalizedString(@"Check and Repair…", @""), @selector(checkVolume:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Partition…", @""), @selector(partitionDisk:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Erase…", @""), @selector(eraseSelected:), @"", 0);
++    [menu addItem:[NSMenuItem separatorItem]];
++    PDAddItem(menu, NSLocalizedString(@"Copy Device Identifier", @""), @selector(copy:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Get Info", @""), @selector(showInfo:), @"", 0);
++    for (NSMenuItem *item in [menu itemArray])
++        [item setTarget:self];
++    return menu;
++}
++
++- (IBAction)copy:(id)sender
++{
++    NSString *bsd = [_selected isKindOfClass:[Volume class]] ? ((Volume *)_selected)->bsd : [_selected isKindOfClass:[Disk class]] ? ((Disk *)_selected)->bsd : nil;
++    NSPasteboard *board = [NSPasteboard generalPasteboard];
++
++    if (bsd == nil)
++        return;
++    [board declareTypes:@[ NSStringPboardType ] owner:nil];
++    [board setString:bsd forType:NSStringPboardType];
++}
++
++- (IBAction)showInFiles:(id)sender
++{
++    Volume *v = [_selected isKindOfClass:[Volume class]] ? _selected : nil;
++
++    if (v != nil && v->mount != nil)
++        [[NSWorkspace sharedWorkspace] openFile:v->mount];
++}
++
+ - (void)failed:(NSString *)what
+ {
+     [PDSheet showInView:self icon:@"disks" title:what message:NSLocalizedString(@"Check that nothing is using the volume, then try again.", @"")
+                   field:nil mono:nil buttons:@[ NSLocalizedString(@"OK", @"") ] styles:@[ @"go" ] done:nil];
+ }
+ 
++// diskarbitrationd answers through the run loop, the wait keeps it running
++static void daDone(DADiskRef disk, DADissenterRef dissenter, void *context)
++{
++    int *state = context;
++
++    (void)disk;
++    *state = dissenter == NULL ? 1 : 2;
++}
++
++- (BOOL)arbitrate:(Volume *)v mount:(BOOL)mount
++{
++    DADiskRef disk = _session != NULL ? DADiskCreateFromBSDName(kCFAllocatorDefault, _session, [v->bsd UTF8String]) : NULL;
++    // static: an answer that comes after the wait has to find it
++    static int state;
++
++    if (disk == NULL)
++        return NO;
++    state = 0;
++    if (mount)
++        DADiskMount(disk, NULL, kDADiskMountOptionDefault, daDone, &state);
++    else
++        DADiskUnmount(disk, kDADiskUnmountOptionDefault, daDone, &state);
++    for (int i = 0; i < 60 && state == 0; i++)
++        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, true);
++    CFRelease(disk);
++    return state == 1;
++}
++
+ - (void)unmount:(Volume *)v
+ {
+     if (v->mount == nil || v->boot)
+         return;
+-    if (run(@[ @"/sbin/umount", v->mount ]) != 0)
++    if (![self arbitrate:v mount:NO])
+         [self failed:[NSString stringWithFormat:NSLocalizedString(@"“%@” couldn’t be unmounted.", @""), v->name]];
+ }
+ 
+-// mounted under /Volumes by its name, with the file system the partition type names
+ - (void)mount:(Volume *)v
+ {
+-    NSDictionary *types = @{ @"ext4": @"ext4", @"FAT32": @"msdos", @"APFS": @"apfs", @"HFS+": @"hfs" };
+-    NSString *type = types[v->fs], *where = [@"/Volumes" stringByAppendingPathComponent:v->name];
+-
+-    if (v->mount != nil || type == nil)
++    if (v->mount != nil)
+         return;
+-    mkdir("/Volumes", 0755);
+-    mkdir([where fileSystemRepresentation], 0755);
+-    if (run(@[ @"/sbin/mount", @"-t", type, [@"/dev/" stringByAppendingString:v->bsd], where ]) != 0) {
+-        rmdir([where fileSystemRepresentation]);
++    if (![self arbitrate:v mount:YES])
+         [self failed:[NSString stringWithFormat:NSLocalizedString(@"“%@” couldn’t be mounted.", @""), v->name]];
++}
++
++// ---- check, erase, partition ----
++
++static NSString *fsTool(Volume *v)
++{
++    return [v->fs isEqualToString:@"ext4"] ? @"ext4" : [v->fs hasPrefix:@"FAT"] || [v->fs isEqualToString:@"msdos"] ? @"msdos" : nil;
++}
++
++- (BOOL)can:(SEL)action
++{
++    Volume *v = [_selected isKindOfClass:[Volume class]] ? _selected : nil;
++    Disk *d = v != nil ? [self diskOf:v] : _selected;
++    BOOL system = NO;
++
++    for (Volume *o in d != nil ? d->vols : nil)
++        system |= o->boot;
++    if (action == @selector(showInFiles:))
++        return v != nil && v->mount != nil;
++    if (action == @selector(mountVolume:))
++        return _busy == nil && v != nil && v->mount == nil;
++    if (action == @selector(unmountVolume:))
++        return _busy == nil && v != nil && v->mount != nil && !v->boot;
++    if (action == @selector(checkVolume:))
++        return _busy == nil && !system && v != nil && fsTool(v) != nil;
++    if (action == @selector(partitionDisk:) || action == @selector(eraseSelected:))
++        return _busy == nil && !system && d != nil;
++    if (action == @selector(newImage:) || action == @selector(openImage:))
++        return _busy == nil;
++    return action == @selector(showInfo:) || action == @selector(copy:) ? _selected != nil : action != NULL;
++}
++
++- (void)say:(NSString *)title message:(NSString *)message
++{
++    [PDSheet showInView:self icon:@"disks" title:title message:message field:nil mono:nil buttons:@[ NSLocalizedString(@"OK", @"") ] styles:@[ @"go" ] done:nil];
++}
++
++static NSString *whyNot(int err)
++{
++    switch (err) {
++    case EBUSY:
++        return NSLocalizedString(@"A program is using the volume. Close its files, then try again.", @"");
++    case EPERM:
++        return NSLocalizedString(@"PureDarwin runs from this disk, it can’t be changed while it does.", @"");
++    case EAUTH:
++        return NSLocalizedString(@"The administrator’s password wasn’t accepted.", @"");
++    case ENOSPC:
++        return NSLocalizedString(@"There isn’t enough space for that.", @"");
++    case EINVAL:
++        return NSLocalizedString(@"Use up to 16 letters, digits and spaces for the name, without accents.", @"");
++    default:
++        return NSLocalizedString(@"The disk may be write protected or damaged. The details are in /var/log/pddisks.log.", @"");
+     }
+ }
+ 
++// runs the work outside the main thread. title: what the toolbar says meanwhile, done: what the sheet says at the end
++- (void)start:(NSString *)title done:(NSString *)done work:(int (^)(void))work
++{
++    if (_busy != nil)
++        return;
++    _busy = [title copy];
++    [self setNeedsDisplay:YES];
++    [self retain];
++    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
++        int err = work();
++
++        dispatch_async(dispatch_get_main_queue(), ^{
++            [_busy release];
++            _busy = nil;
++            [self reload];
++            if (err == 0)
++                [self say:done message:NSLocalizedString(@"Everything went well.", @"")];
++            else if (err != ECANCELED)
++                [self say:NSLocalizedString(@"The operation couldn’t be completed.", @"") message:whyNot(err)];
++            [self release];
++        });
++    });
++}
++
++- (void)help:(NSString *)op disk:(NSString *)bsd fs:(NSString *)fs name:(NSString *)name count:(unsigned)count title:(NSString *)title done:(NSString *)done
++{
++    NSString *o = [[op copy] autorelease], *b = [[bsd copy] autorelease], *f = [[fs copy] autorelease], *n = [[name copy] autorelease];
++
++    [self start:title done:done work:^int {
++        return pddisk_run([o UTF8String], [b UTF8String], [f UTF8String], [n UTF8String], count);
++    }];
++}
++
++- (IBAction)checkVolume:(id)sender
++{
++    if (![self can:@selector(checkVolume:)])
++        return;
++    Volume *v = _selected;
++
++    [PDSheet showInView:self icon:@"disks" title:[NSString stringWithFormat:NSLocalizedString(@"Check “%@”?", @""), v->name]
++                message:NSLocalizedString(@"The volume is unmounted, checked, and errors that are found are repaired. This can take several minutes on a large card.", @"")
++                  field:nil mono:nil buttons:@[ NSLocalizedString(@"Cancel", @""), NSLocalizedString(@"Check and Repair", @"") ] styles:@[ @"", @"go" ]
++                   done:^(NSInteger index, NSString *field) {
++        if (index == 1)
++            [self help:@"check" disk:v->bsd fs:fsTool(v) name:@"" count:0
++                 title:[NSString stringWithFormat:NSLocalizedString(@"Checking “%@”…", @""), v->name]
++                  done:[NSString stringWithFormat:NSLocalizedString(@"“%@” was checked.", @""), v->name]];
++    }];
++}
++
++// which of the two file systems, both sheets ask the same way
++static NSArray *fsButtons(void)
++{
++    return @[ NSLocalizedString(@"Cancel", @""), NSLocalizedString(@"ext4, for PureDarwin and Linux", @""), NSLocalizedString(@"FAT32, for every computer", @"") ];
++}
++
++- (IBAction)eraseSelected:(id)sender
++{
++    if (![self can:@selector(eraseSelected:)])
++        return;
++    Volume *v = [_selected isKindOfClass:[Volume class]] ? _selected : nil;
++    Disk *d = v != nil ? nil : _selected;
++    NSString *bsd = v != nil ? v->bsd : d->bsd, *name = v != nil ? v->name : d->name;
++
++    [PDSheet showInView:self icon:@"disks" title:[NSString stringWithFormat:NSLocalizedString(@"Erase “%@”?", @""), name]
++                message:v != nil ? NSLocalizedString(@"Everything on this volume is lost for good. Name of the empty volume:", @"")
++                                 : NSLocalizedString(@"Everything on this disk, on all its volumes, is lost for good. Name of the empty volume:", @"")
++                  field:@"Untitled" mono:nil buttons:fsButtons() styles:@[ @"", @"danger", @"danger" ]
++                   done:^(NSInteger index, NSString *field) {
++        if (index > 0)
++            [self help:@"erase" disk:bsd fs:index == 1 ? @"ext4" : @"msdos" name:field count:1
++                 title:[NSString stringWithFormat:NSLocalizedString(@"Erasing “%@”…", @""), name]
++                  done:[NSString stringWithFormat:NSLocalizedString(@"“%@” was erased.", @""), name]];
++    }];
++}
++
++- (IBAction)partitionDisk:(id)sender
++{
++    if (![self can:@selector(partitionDisk:)])
++        return;
++    Disk *d = [_selected isKindOfClass:[Volume class]] ? [self diskOf:_selected] : _selected;
++
++    [PDSheet showInView:self icon:@"disks" title:[NSString stringWithFormat:NSLocalizedString(@"Partition “%@”?", @""), d->name]
++                message:NSLocalizedString(@"Everything on this disk is lost for good. It gets volumes of equal size. How many, from 1 to 16:", @"")
++                  field:@"2" mono:nil buttons:fsButtons() styles:@[ @"", @"danger", @"danger" ]
++                   done:^(NSInteger index, NSString *field) {
++        int count = [field intValue];
++
++        if (index > 0 && (count < 1 || count > 16))
++            [self say:NSLocalizedString(@"The operation couldn’t be completed.", @"") message:NSLocalizedString(@"Give a number from 1 to 16.", @"")];
++        else if (index > 0)
++            [self help:@"partition" disk:d->bsd fs:index == 1 ? @"ext4" : @"msdos" name:@"Volume" count:(unsigned)count
++                 title:[NSString stringWithFormat:NSLocalizedString(@"Partitioning “%@”…", @""), d->name]
++                  done:[NSString stringWithFormat:NSLocalizedString(@"“%@” was partitioned.", @""), d->name]];
++    }];
++}
++
++// ---- disk images ----
++
++// the first line hdiutil attach prints: /dev/diskN
++static NSString *attachImage(NSString *path, BOOL mount)
++{
++    NSMutableArray *args = [NSMutableArray arrayWithObjects:@"/usr/bin/hdiutil", @"attach", @"-readwrite", nil];
++    NSMutableData *out = [NSMutableData data];
++    char buf[1024];
++    char **argv;
++    int fds[2], status = -1;
++    posix_spawn_file_actions_t fa;
++    ssize_t n;
++    pid_t pid;
++
++    if (access([path fileSystemRepresentation], W_OK) != 0)
++        args[2] = @"-readonly";
++    if (!mount)
++        [args addObject:@"-nomount"];
++    [args addObject:path];
++    if (pipe(fds) != 0)
++        return nil;
++    argv = calloc([args count] + 1, sizeof(char *));
++    for (NSUInteger i = 0; i < [args count]; i++)
++        argv[i] = (char *)[args[i] fileSystemRepresentation];
++    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
++    posix_spawn_file_actions_init(&fa);
++    posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
++    int err = posix_spawn(&pid, argv[0], &fa, NULL, argv, environ);
++    posix_spawn_file_actions_destroy(&fa);
++    close(fds[1]);
++    free(argv);
++    while (err == 0 && ((n = read(fds[0], buf, sizeof(buf))) > 0 || (n < 0 && errno == EINTR)))
++        if (n > 0)
++            [out appendBytes:buf length:(NSUInteger)n];
++    close(fds[0]);
++    if (err != 0 || waitpid(pid, &status, 0) < 0 || status != 0)
++        return nil;
++    NSString *text = [[[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding] autorelease];
++    NSRange dev = [text rangeOfString:@"/dev/disk"];
++
++    if (dev.location == NSNotFound)
++        return nil;
++    NSString *rest = [text substringFromIndex:dev.location + 5];
++    return [rest substringToIndex:[rest rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location];
++}
++
++- (IBAction)openImage:(id)sender
++{
++    NSOpenPanel *panel = [NSOpenPanel openPanel];
++
++    if (_busy != nil)
++        return;
++    [panel setAllowedFileTypes:@[ @"dmg", @"img", @"iso", @"cdr", @"toast" ]];
++    if ([panel runModal] != NSOKButton || [panel filename] == nil)
++        return;
++    NSString *path = [[[panel filename] copy] autorelease];
++
++    [self start:NSLocalizedString(@"Opening the disk image…", @"") done:NSLocalizedString(@"The disk image is open.", @"") work:^int {
++        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
++        int err = attachImage(path, YES) != nil ? 0 : EIO;
++
++        [pool release];
++        return err;
++    }];
++}
++
++// an empty file of the size asked for, attached and formatted by this user: its device nodes belong to who attached it
++- (void)makeImage:(NSString *)path megabytes:(int)mb
++{
++    [self start:NSLocalizedString(@"Making the disk image…", @"") done:NSLocalizedString(@"The disk image was made and is open.", @"") work:^int {
++        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
++        int fd = open([path fileSystemRepresentation], O_RDWR | O_CREAT | O_TRUNC, 0644), err = 0;
++        NSString *bsd = nil, *owner = [NSString stringWithFormat:@"root_owner=%u:%u", getuid(), getgid()];
++        NSString *name = [[path lastPathComponent] stringByDeletingPathExtension];
++
++        if ([name length] > 16)
++            name = [name substringToIndex:16];
++        if (fd < 0 || ftruncate(fd, (off_t)mb << 20) != 0)
++            err = errno;
++        if (fd >= 0)
++            close(fd);
++        // the file itself takes the file system, no device is needed for that
++        if (err == 0 && run(@[ @"/usr/sbin/mke2fs", @"-F", @"-q", @"-t", @"ext4", @"-L", name, @"-E", owner, path ]) != 0)
++            err = EIO;
++        if (err == 0 && (bsd = attachImage(path, YES)) == nil)
++            err = EIO;
++        [pool release];
++        return err;
++    }];
++}
++
++- (IBAction)newImage:(id)sender
++{
++    NSSavePanel *panel = [NSSavePanel savePanel];
++
++    if (_busy != nil)
++        return;
++    [panel setRequiredFileType:@"img"];
++    if ([panel runModal] != NSOKButton || [panel filename] == nil)
++        return;
++    NSString *path = [[[panel filename] copy] autorelease];
++
++    [PDSheet showInView:self icon:@"disks" title:[NSString stringWithFormat:NSLocalizedString(@"New disk image “%@”", @""), [path lastPathComponent]]
++                message:NSLocalizedString(@"Its file grows as files are added to it. Largest size, in MB:", @"")
++                  field:@"100" mono:nil buttons:@[ NSLocalizedString(@"Cancel", @""), NSLocalizedString(@"Create", @"") ] styles:@[ @"", @"go" ]
++                   done:^(NSInteger index, NSString *field) {
++        int mb = [field intValue];
++
++        if (index == 1 && (mb < 8 || mb > 1024 * 1024))
++            [self say:NSLocalizedString(@"The operation couldn’t be completed.", @"") message:NSLocalizedString(@"Give a size of at least 8 MB.", @"")];
++        else if (index == 1)
++            [self makeImage:path megabytes:mb];
++    }];
++}
++
+ - (IBAction)toggleMount:(id)sender
+ {
+     if ([_selected isKindOfClass:[Volume class]]) {
+         Volume *v = _selected;
+         v->mount != nil ? [self unmount:v] : [self mount:v];
+     } else if ([_selected isKindOfClass:[Disk class]]) {
+-        for (Volume *v in ((Disk *)_selected)->vols)
++        Disk *d = _selected;
++
++        for (Volume *v in d->vols)
+             [self unmount:v];
++        // an image leaves with its disk
++        if (d->image)
++            run(@[ @"/usr/bin/hdiutil", @"detach", @"-quiet", d->bsd ]);
+     }
+     [self reload];
+ }
+@@ -688,13 +1051,7 @@ static int run(NSArray *args)
+ 
+ - (BOOL)validateMenuItem:(NSMenuItem *)item
+ {
+-    Volume *v = [_selected isKindOfClass:[Volume class]] ? _selected : nil;
+-
+-    if ([item action] == @selector(mountVolume:))
+-        return v != nil && v->mount == nil;
+-    if ([item action] == @selector(unmountVolume:))
+-        return v != nil && v->mount != nil && !v->boot;
+-    return [item action] != NULL;
++    return [self can:[item action]];
+ }
+ 
+ @end
+@@ -712,17 +1069,25 @@ static int run(NSArray *args)
+     NSMenu *windowMenu;
+     NSMenu *main = PDStandardMenus(NSLocalizedString(@"Disks", @""), &windowMenu);
+     NSMenu *file = PDAddMenu(main, NSLocalizedString(@"File", @""));
++    NSMenu *edit = PDAddMenu(main, NSLocalizedString(@"Edit", @""));
+     NSMenu *disk = PDAddMenu(main, NSLocalizedString(@"Disk", @""));
+     NSMenu *view = PDAddMenu(main, NSLocalizedString(@"View", @""));
+ 
+-    [PDAddItem(file, NSLocalizedString(@"New Disk Image…", @""), NULL, @"n", 0) setEnabled:NO];
+-    [PDAddItem(file, NSLocalizedString(@"Open Disk Image…", @""), NULL, @"o", NSCommandKeyMask | NSAlternateKeyMask) setEnabled:NO];
++    PDAddItem(file, NSLocalizedString(@"New Disk Image…", @""), @selector(newImage:), @"n", 0);
++    PDAddItem(file, NSLocalizedString(@"Open Disk Image…", @""), @selector(openImage:), @"o", 0);
++    [file addItem:[NSMenuItem separatorItem]];
++    PDAddItem(file, NSLocalizedString(@"Close Window", @""), @selector(performClose:), @"w", 0);
++    PDAddItem(edit, NSLocalizedString(@"Cut", @""), @selector(cut:), @"x", 0);
++    PDAddItem(edit, NSLocalizedString(@"Copy", @""), @selector(copy:), @"c", 0);
++    PDAddItem(edit, NSLocalizedString(@"Paste", @""), @selector(paste:), @"v", 0);
++    PDAddItem(edit, NSLocalizedString(@"Select All", @""), @selector(selectAll:), @"a", 0);
++    PDAddItem(disk, NSLocalizedString(@"Show in Files", @""), @selector(showInFiles:), @"", 0);
+     PDAddItem(disk, NSLocalizedString(@"Mount", @""), @selector(mountVolume:), @"", 0);
+     PDAddItem(disk, NSLocalizedString(@"Unmount", @""), @selector(unmountVolume:), @"e", 0);
+     [disk addItem:[NSMenuItem separatorItem]];
+-    [PDAddItem(disk, NSLocalizedString(@"Check and Repair…", @""), NULL, @"", 0) setEnabled:NO];
+-    [PDAddItem(disk, NSLocalizedString(@"Partition…", @""), NULL, @"", 0) setEnabled:NO];
+-    [PDAddItem(disk, NSLocalizedString(@"Erase…", @""), NULL, @"e", NSCommandKeyMask | NSShiftKeyMask) setEnabled:NO];
++    PDAddItem(disk, NSLocalizedString(@"Check and Repair…", @""), @selector(checkVolume:), @"", 0);
++    PDAddItem(disk, NSLocalizedString(@"Partition…", @""), @selector(partitionDisk:), @"", 0);
++    PDAddItem(disk, NSLocalizedString(@"Erase…", @""), @selector(eraseSelected:), @"e", NSCommandKeyMask | NSShiftKeyMask);
+     [disk addItem:[NSMenuItem separatorItem]];
+     PDAddItem(disk, NSLocalizedString(@"Get Info", @""), @selector(showInfo:), @"i", 0);
+     [PDAddItem(view, NSLocalizedString(@"Refresh", @""), @selector(refresh:), @"r", 0) setTarget:self];
+@@ -735,6 +1100,34 @@ static int run(NSArray *args)
+     [_view reload];
+ }
+ 
++// a look every few seconds: the list is only read and drawn again when a disk, a mount or its free space changed
++- (void)look:(NSTimer *)timer
++{
++    static uint64_t seen;
++    struct statfs *fsl = NULL;
++    int nfs = getmntinfo(&fsl, MNT_NOWAIT);
++    uint64_t sum = (uint64_t)nfs, entry;
++    io_iterator_t iter;
++    io_registry_entry_t e;
++
++    if ([_window isMiniaturized])
++        return;
++    for (int i = 0; i < nfs; i++)
++        sum = (sum ^ fsl[i].f_bavail ^ ((uint64_t)(uint32_t)fsl[i].f_fsid.val[0] << 32)) * 1099511628211ull;
++    if (IOServiceGetMatchingServices(MACH_PORT_NULL, IOServiceMatching("IOMedia"), &iter) == KERN_SUCCESS) {
++        while ((e = IOIteratorNext(iter)) != 0) {
++            if (IORegistryEntryGetRegistryEntryID(e, &entry) == KERN_SUCCESS)
++                sum = (sum ^ entry) * 1099511628211ull;
++            IOObjectRelease(e);
++        }
++        IOObjectRelease(iter);
++    }
++    if (sum == seen)
++        return;
++    seen = sum;
++    [_view reload];
++}
++
+ - (void)applicationDidFinishLaunching:(NSNotification *)note
+ {
+     [self buildMenu];
+@@ -745,7 +1138,7 @@ static int run(NSArray *args)
+     [_window makeFirstResponder:_view];
+     [_window makeKeyAndOrderFront:nil];
+     // disks come and go, the list follows every few seconds
+-    [NSTimer scheduledTimerWithTimeInterval:3 target:self selector:@selector(refresh:) userInfo:nil repeats:YES];
++    [NSTimer scheduledTimerWithTimeInterval:3 target:self selector:@selector(look:) userInfo:nil repeats:YES];
+ }
+ 
+ - (void)windowWillClose:(NSNotification *)note
+diff --git a/src/Userspace/Daemons/coreaudiod/coreaudiod.c b/src/Userspace/Daemons/coreaudiod/coreaudiod.c
+index 0cf209003..13426950d 100644
+--- a/src/Userspace/Daemons/coreaudiod/coreaudiod.c
++++ b/src/Userspace/Daemons/coreaudiod/coreaudiod.c
+@@ -14,6 +14,7 @@
+ #include <mach/mach_vm.h>
+ #include <mach/memory_object_types.h>
+ #include <mach/semaphore.h>
++#include <mach/thread_policy.h>
+ #include <poll.h>
+ #include <pthread.h>
+ #include <fcntl.h>
+@@ -79,6 +80,7 @@ typedef struct {
+ struct engine {
+     bool used;
+     bool gone;
++    bool usb;
+     // a capture engine, its stream is an input one and its clients read
+     bool input;
+     bool hostOutput;
+@@ -325,6 +327,11 @@ static uint32_t chooseDefault(CFStringRef key, uint32_t current, uint32_t flag)
+ 
+     if (prefUID(key, uid, sizeof(uid)) && (e = engineWithUID(uid)) && (e->info.flags & flag))
+         return e->info.id;
++    // nobody chose one: a headset or a microphone that somebody plugged in goes before what is built in
++    for (int i = 0; i < kPDAudioMaxDevices; i++) {
++        if (sEngines[i].used && !sEngines[i].gone && sEngines[i].usb && (sEngines[i].info.flags & flag))
++            return sEngines[i].info.id;
++    }
+     if ((e = engineWithID(current)) && (e->info.flags & flag))
+         return current;
+     for (int i = 0; i < kPDAudioMaxDevices; i++) {
+@@ -454,6 +461,7 @@ static void deviceNames(struct engine *e)
+ 
+     if (IORegistryEntryGetParentEntry(e->service, kIOServicePlane, &parent) == KERN_SUCCESS) {
+         stringProperty(parent, CFSTR("IOAudioDeviceName"), name, sizeof(name));
++        e->usb = numberProperty(parent, CFSTR("IOAudioDeviceTransportType"), 0) == 'usb ';
+         stringProperty(parent, CFSTR("IOAudioDeviceManufacturerName"), maker, sizeof(maker));
+         IOObjectRelease(parent);
+     }
+@@ -641,6 +649,42 @@ static bool anyPlaying(struct engine *e)
+     return false;
+ }
+ 
++// waits until a client may have something to play. A client starts by a flag in the memory it shares, which wakes
++// nobody, so it is looked at every 10 ms while one is connected; with none the thread sleeps until one connects
++static void waitForClientsLocked(void)
++{
++    bool connected = false;
++    for (int i = 0; i < MAX_CLIENTS; i++)
++        connected = connected || sClients[i].ring;
++    if (!connected) {
++        pthread_cond_wait(&sClientsChanged, &sLock);
++        return;
++    }
++    struct timespec idle;
++    clock_gettime(CLOCK_REALTIME, &idle);
++    idle.tv_nsec += 10 * 1000 * 1000;
++    if (idle.tv_nsec >= 1000000000) {
++        idle.tv_sec++;
++        idle.tv_nsec -= 1000000000;
++    }
++    pthread_cond_timedwait(&sClientsChanged, &sLock, &idle);
++}
++
++// the kernel's class for sound: the thread runs on time, whatever else the board is doing
++static void makeRealTime(double sampleRate)
++{
++    mach_timebase_info_data_t tb;
++    mach_timebase_info(&tb);
++    double ticks = 1e9 * tb.denom / tb.numer * PERIOD_FRAMES / (sampleRate > 0 ? sampleRate : 48000);
++    thread_time_constraint_policy_data_t p = {
++        .period = (uint32_t)ticks, .computation = (uint32_t)(ticks / 8), .constraint = (uint32_t)(ticks / 2), .preemptible = TRUE,
++    };
++    kern_return_t kr = thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
++                                         (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
++    if (kr != KERN_SUCCESS)
++        fprintf(stderr, "coreaudiod: no real-time class for the sound: 0x%x\n", kr);
++}
++
+ // one period of a client into out, rate converted by linear interpolation when its ring runs at another rate
+ static void mixClient(struct engine *e, struct client *c, float *out)
+ {
+@@ -745,17 +789,9 @@ static void *pipeThread(struct engine *e)
+     for (;;) {
+         pthread_mutex_lock(&sLock);
+         while (!anyPlaying(e)) {
+-            struct timespec idle;
+-
+             setEngineRunning(e, false);
+             next = 0;
+-            clock_gettime(CLOCK_REALTIME, &idle);
+-            idle.tv_nsec += 10 * 1000 * 1000;
+-            if (idle.tv_nsec >= 1000000000) {
+-                idle.tv_sec++;
+-                idle.tv_nsec -= 1000000000;
+-            }
+-            pthread_cond_timedwait(&sClientsChanged, &sLock, &idle);
++            waitForClientsLocked();
+         }
+         setEngineRunning(e, true);
+         mixClients(e, next);
+@@ -791,6 +827,7 @@ static void *ioThread(void *arg)
+ {
+     struct engine *e = arg;
+ 
++    makeRealTime(e->info.sampleRate);
+     if (e->pipe)
+         return pipeThread(e);
+     uint64_t next = 0;
+@@ -809,18 +846,10 @@ static void *ioThread(void *arg)
+     for (;;) {
+         pthread_mutex_lock(&sLock);
+         while (!e->gone && !anyPlaying(e)) {
+-            struct timespec idle;
+-
+             setEngineRunning(e, false);
+             next = 0;
+             primed = false;
+-            clock_gettime(CLOCK_REALTIME, &idle);
+-            idle.tv_nsec += 10 * 1000 * 1000;
+-            if (idle.tv_nsec >= 1000000000) {
+-                idle.tv_sec++;
+-                idle.tv_nsec -= 1000000000;
+-            }
+-            pthread_cond_timedwait(&sClientsChanged, &sLock, &idle);
++            waitForClientsLocked();
+         }
+         if (e->gone) {
+             pthread_mutex_unlock(&sLock);
+diff --git a/src/Userspace/Daemons/coreaudiod/org.puredarwin.audio.coreaudiod.plist b/src/Userspace/Daemons/coreaudiod/org.puredarwin.audio.coreaudiod.plist
+index 17b2bca69..deb20afc6 100644
+--- a/src/Userspace/Daemons/coreaudiod/org.puredarwin.audio.coreaudiod.plist
++++ b/src/Userspace/Daemons/coreaudiod/org.puredarwin.audio.coreaudiod.plist
+@@ -17,5 +17,8 @@
+ 	<true/>
+ 	<key>StandardErrorPath</key>
+ 	<string>/var/log/coreaudiod.log</string>
++	<!-- the person waits for it: a standard daemon reads the disk behind everything else -->
++	<key>ProcessType</key>
++	<string>Interactive</string>
+ </dict>
+ </plist>

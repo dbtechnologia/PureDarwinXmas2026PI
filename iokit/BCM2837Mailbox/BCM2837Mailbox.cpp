@@ -126,7 +126,7 @@ enum {
 
 /* Bounded, in microseconds - never spin forever waiting on the GPU. */
 enum {
-	kMailboxTimeoutUS = 100000, // 100ms
+	kMailboxTimeoutUS = 1000000, // 1 s; an answer ends the wait at once
 };
 
 static IOLock * volatile sLock = NULL;
@@ -788,15 +788,14 @@ BCM2837Mailbox::primeBoardIdentity(void)
 	bool haveMAC = BCM2837Mailbox::getBoardMACAddress(mac);
 
 	if (haveSerial) {
-		IOLog("BCM2837Mailbox: board serial 0x%016llx\n", serial);
+		IOLog("BCM2837Mailbox: board serial read\n");
 	} else {
 		IOLog("BCM2837Mailbox: no board serial from firmware (QEMU's "
 		      "bcm2835_property.c has tag 0x00010004 unimplemented)\n");
 	}
 
 	if (haveMAC) {
-		IOLog("BCM2837Mailbox: board MAC %02x:%02x:%02x:%02x:%02x:%02x\n",
-		    mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+		IOLog("BCM2837Mailbox: board MAC read\n");
 	} else {
 		IOLog("BCM2837Mailbox: no board MAC available from the VideoCore "
 		      "mailbox\n");

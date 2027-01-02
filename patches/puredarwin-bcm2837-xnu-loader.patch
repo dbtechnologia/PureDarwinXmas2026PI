@@ -1,110 +1,51 @@
-diff --git a/src/devtree.c b/src/devtree.c
---- a/src/devtree.c
-+++ b/src/devtree.c
-@@ -14,0 +15,1 @@
-+#define XNU_LOADER_UART1_PHANDLE 0x7ff00002
-@@ -1743,12 +1744,22 @@
-       CHAR8 name[8] = { 'c', 'p', 'u', '@', 0, 0, 0, 0 };
-       DeviceTreeNode *cpu = dt_create_node(ctx);
- 
-+#if defined(XNU_LOADER_PLATFORM_BCM2837)
-+      // BCM2837's built-in IOKit personalities match cpu0..cpu3.
-       if (ci >= 10) {
-+        name[3] = (CHAR8)('0' + (ci / 10));
-+        name[4] = (CHAR8)('0' + (ci % 10));
-+      } else {
-+        name[3] = (CHAR8)('0' + ci);
-+      }
-+#else
-+      if (ci >= 10) {
-         name[4] = (CHAR8)('0' + (ci / 10));
-         name[5] = (CHAR8)('0' + (ci % 10));
-       } else {
-         name[4] = (CHAR8)('0' + ci);
-       }
+diff --git a/src/app.c b/src/app.c
+index 99744168ba8f03899a928cd48c7f2ab76f8f1726..10f0848278a33fab512c58072c2eeaf77fc2bb2b 100644
+--- a/src/app.c
++++ b/src/app.c
+@@ -167,6 +167,16 @@ static UINT64 app_detect_memory(AppContext *ctx, UINT64 base, BOOLEAN extent) {
+   for (UINTN i = 0; i < n; i++) {
+     EFI_MEMORY_DESCRIPTOR *d =
+         (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mm + i * desc_size);
++#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_BCM2837)
++    // only the first of the many walks, each line costs the screen a scroll
++    static BOOLEAN logged;
++    if (!logged)
++      log_info(L"DT: EFI map index=%lu type=%u base=0x%lx pages=0x%lx attr=0x%lx\r\n",
++          (UINT64)i, (UINT32)d->Type, (UINT64)d->PhysicalStart,
++          (UINT64)d->NumberOfPages, (UINT64)d->Attribute);
++    if (i == n - 1)
++      logged = TRUE;
 +#endif
-       dt_prop_str(ctx, cpu, "name", name);
-       dt_prop_str(ctx, cpu, "device_type", "cpu");
-       dt_prop_str(ctx, cpu, "state", ci == boot_index ? "running" : "waiting");
-@@ -1867,7 +1878,22 @@
-     UINT64 ranges[3] = { 0, 0x3F000000ULL, 0x01000000ULL };
-     dt_prop(ctx, armio, "ranges", ranges, sizeof(ranges));
+     if (d->Type == EfiLoaderCode         ||
+         d->Type == EfiLoaderData         ||
+         d->Type == EfiBootServicesCode   ||
+diff --git a/src/boot.c b/src/boot.c
+index 23cab18a01d52baa39f41c2b2948749f61eae07b..d327dbe68bbc06f835bc1e411927f0ac3b75a13d 100644
+--- a/src/boot.c
++++ b/src/boot.c
+@@ -555,7 +555,9 @@ EFI_STATUS boot_build_args(
+     }
    }
-+#if defined(XNU_LOADER_PLATFORM_BCM2837)
-+  {
-+    // GPIO14/15 carry the AUX mini-UART; PL011 remains assigned to Bluetooth.
-+    // pe_serial.c maps back 0x40 bytes to AUX_ENABLES and uses core_freq=250.
-+    DeviceTreeNode *uart1 = dt_create_node(ctx);
-+    UINT64 uart_reg[2] = { 0x215040, 0x40 };
-+    dt_prop_str(ctx, uart1, "name", "uart1");
-+    dt_prop_u32(ctx, uart1, "AAPL,phandle", 0x7ff00002);
-+    dt_prop(ctx, uart1, "reg", uart_reg, sizeof(uart_reg));
-+    dt_prop_str(ctx, uart1, "compatible", "brcm,bcm2835-aux-uart");
-+    dt_prop_u32(ctx, uart1, "clock-frequency", 250000000);
-+    dt_prop_u32(ctx, uart1, "current-speed", 115200);
-+    dt_add_child(ctx, armio, uart1);
-+  }
- #endif
-+#endif
  
- #if defined(XNU_LOADER_PLATFORM_GENERIC)
-   // only boards whose tree has a generic ecam host bridge, qemu virt's
-@@ -1914,6 +1940,7 @@
++  serial_mark((CONST CHAR8 *)"BCM2837 stage: before legacy boot_fill_video");
+   status = boot_fill_video(ctx, args);
++  serial_mark((CONST CHAR8 *)"BCM2837 stage: after legacy boot_fill_video");
+   if (EFI_ERROR(status)) {
+     lowmem_free(ctx, &args_buf);
      return status;
-   }
- #else
-+#if !defined(XNU_LOADER_PLATFORM_BCM2837)
-   // AppleI386GenericPlatform matches on these two root properties
-   // without them no IOKit driver starts and XNU hangs waiting for root
-   dt_prop_str(ctx, root, "compatible", "ACPI");
-@@ -1927,6 +1954,7 @@
- #else
-   dt_prop_str(ctx, root, "model", "ACPI");
- #endif
-+#endif
- #if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
-   // a real board's enabled devices come over from its tree so the platform expert publishes nubs
-   // for them, QEMU virt keeps the tree it always had
-@@ -1934,8 +1962,22 @@
-   if (g_board.from_fdt && !g_board.is_qemu_virt)
-     dt_import_fdt(ctx, root, chosen, idle_states);
- #endif
-+#elif defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_BCM2837)
-+  // BCM2837 is bare metal too: import the firmware FDT so IOKit receives the
-+  // actual /soc devices, interrupt wiring and board identity. A missing FDT
-+  // is fatal; an empty synthetic /arm-io tree cannot enumerate this board.
-+#if !defined(XNU_LOADER_NO_FDT_IMPORT)
-+  status = dt_import_fdt(ctx, root, chosen, idle_states);
-+  if (EFI_ERROR(status)) {
-+    log_error(L"DT: BCM2837 requires the firmware FDT (status 0x%lx)\r\n", (UINT64)status);
-+    uefi_call_wrapper(ctx->bs->FreePages, 2, dt_addr, XNU_DEVTREE_PAGES);
-+    return status;
-+  }
-+#else
-+  return EFI_UNSUPPORTED;
- #endif
- #endif
-+#endif
-   dt_add_child(ctx, root, chosen);
+@@ -1098,6 +1100,7 @@ EFI_STATUS arm64_boot_build_args(
+   // after CommandLine: the probe reads -v from it to pick text or graphics mode
+   // zeroed Video (v_display = 0) means serial only when there is no linear framebuffer
+   (VOID)arm64_boot_fill_video(ctx, args);
++  serial_mark((CONST CHAR8 *)"BCM2837 stage: after arm64 GOP probe");
  
-   // XNU's IODTPlatformExpert requires the standard NVRAM options node
-@@ -1995,8 +2037,11 @@
-     if (g_board.uart_kind != FDT_UART_NONE)
-       dt_prop_u32(ctx, defaults, "serial-device", XNU_LOADER_UART0_PHANDLE);
- #endif
-+#elif defined(XNU_LOADER_PLATFORM_BCM2837)
-+    // The physical Pi uses the AUX mini-UART on GPIO14/15; PL011 stays with Bluetooth.
-+    dt_prop_u32(ctx, defaults, "serial-device", 0x7ff00002);
- #else
--    dt_prop_u32(ctx, defaults, "vmm-present", 1);
-+    // Non-generic hardware targets are physical boards, not virtual machines.
- #endif
-     dt_add_child(ctx, root, defaults);
-   }
+   *out_args_buf = args_buf;
+   *out_args = args;
 diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
+index 025e0cf0ed4b2abcdf1649e018b20b4e2c7afbc5..c3daf3c2e315a26ed0d940f8eeecfa12d219c939 100644
 --- a/src/devtree-fdt.c
 +++ b/src/devtree-fdt.c
-@@ -30,6 +30,9 @@
+@@ -30,6 +30,9 @@ typedef struct {
    BOOLEAN cpus_shell;
    // status says the device is off, or the node is a pin controller whose children are pin groups
    BOOLEAN disabled, is_pinctrl;
@@ -114,7 +55,7 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
    // the first address in reg, a cpu node's hart id
    BOOLEAN have_reg;
    UINT64 reg;
-@@ -37,9 +40,13 @@
+@@ -37,9 +40,13 @@ typedef struct {
  
  // every node with both a phandle and #interrupt-cells, an interrupts-extended target
  typedef struct {
@@ -129,7 +70,7 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
  static IrqController irq_controllers[MAX_IRQ_CONTROLLERS];
  static UINT32 irq_controller_count;
  
-@@ -72,6 +79,25 @@
+@@ -72,6 +79,27 @@ static BOOLEAN str_suffix(const CHAR8 *s, const CHAR8 *suffix) {
    return m <= n && str_eq(s + n - m, suffix);
  }
  
@@ -139,6 +80,8 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
 +  if (str_prefix(name, "aux@")) return "aux";
 +  if (str_eq(name, "interrupt-controller@40000000")) return "local-intc";
 +  if (str_eq(name, "interrupt-controller@7e00b200")) return "intc";
++  // the Arasan controller, by address: the firmware tree calls it mmc@ or mmcnr@
++  if (str_eq(name, "mmcnr@7e300000") || str_eq(name, "mmc@7e300000")) return "sdhci";
 +  if (str_prefix(name, "sdhci@")) return "sdhci";
 +  if (str_prefix(name, "mmc@")) return "sdhost";
 +  if (str_eq(name, "serial@7e201000")) return "bt-uart";
@@ -155,7 +98,7 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
  static UINTN str_len(const CHAR8 *s) {
    UINTN n = 0;
    while (s[n])
-@@ -170,6 +196,13 @@
+@@ -170,6 +198,13 @@ static void add_str(AppContext *ctx, DeviceTreeNode *node, const CHAR8 *name, co
  static void import_prop(AppContext *ctx, FdtLevel *lv, const CHAR8 *name, const UINT8 *v,
                          UINT32 len) {
    DeviceTreeNode *node = lv->node;
@@ -169,7 +112,7 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
    UINT8 stack_buf[256];
    UINT8 *out = stack_buf;
  
-@@ -289,9 +322,17 @@
+@@ -289,9 +324,17 @@ static void scan_node(const UINT8 *st, const CHAR8 *strings, FdtLevel *lv, UINT3
      } else if (str_eq(pname, "status") && looks_like_strings(v, len)) {
        lv->disabled = !str_eq((const CHAR8 *)v, "okay") && !str_eq((const CHAR8 *)v, "ok");
      } else if (str_eq(pname, "compatible") && looks_like_strings(v, len)) {
@@ -189,7 +132,7 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
      }
      st += 12 + ((len + 3) & ~3U);
    }
-@@ -310,7 +351,8 @@
+@@ -310,7 +353,8 @@ static void collect_irq_controllers(const UINT8 *st, const CHAR8 *strings) {
        scan_node(st, strings, &scratch, &phandle, &icells);
        if (phandle && icells != ~0U && irq_controller_count < MAX_IRQ_CONTROLLERS) {
          irq_controllers[irq_controller_count].phandle = phandle;
@@ -199,7 +142,7 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
        }
      } else if (tok == FDT_PROP) {
        st += 8 + ((be32(st) + 3) & ~3U);
-@@ -320,16 +362,60 @@
+@@ -320,16 +364,60 @@ static void collect_irq_controllers(const UINT8 *st, const CHAR8 *strings) {
    }
  }
  
@@ -262,7 +205,8 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
  // interrupts-extended on a device becomes interrupts plus one interrupt-parent per interrupt,
  // the form IODTFindInterruptParent indexes, since iokit never reads interrupts-extended
  static BOOLEAN split_interrupts_extended(AppContext *ctx, DeviceTreeNode *node, const UINT8 *v,
-@@ -345,11 +431,23 @@
+@@ -344,10 +432,22 @@ static BOOLEAN split_interrupts_extended(AppContext *ctx, DeviceTreeNode *node,
+     return FALSE;
    specs = parents + ncells;
    for (UINT32 at = 0; at < ncells;) {
 -    UINT32 phandle = be32(v + 4 * at), cells;
@@ -286,9 +230,7 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
      for (UINT32 c = 0; c < cells; c++)
        specs[nspec++] = be32(v + 4 * (at + 1 + c));
      at += 1 + cells;
-   }
-   BOOLEAN one_parent = TRUE;
-@@ -428,6 +526,9 @@
+@@ -428,6 +528,9 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
        lv->size_cells = 1;
        UINT32 phandle = 0, icells = 0;
        scan_node(st, strings, lv, &phandle, &icells);
@@ -298,12 +240,11 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
        lv->parent_addr_cells = up ? up->addr_cells : 2;
        lv->parent_size_cells = up ? up->size_cells : 1;
        if (!lv->own_irq_parent && up)
-@@ -452,8 +553,17 @@
+@@ -452,7 +555,16 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
          lv->node = dt_create_node(ctx);
          if (!lv->node)
            return EFI_OUT_OF_RESOURCES;
 -        add_str(ctx, lv->node, "name", name);
--        dt_add_child(ctx, up->node, lv->node);
 +        const CHAR8 *node_name = name;
 +#if defined(XNU_LOADER_PLATFORM_BCM2837)
 +        if (depth == 2 && up->bcm_soc)
@@ -314,17 +255,20 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
 +        if (node_name != name)
 +          add_str(ctx, lv->node, "pd,linux-node-name", name);
 +#endif
-+        dt_add_child(ctx, up->node, lv->node);
+         dt_add_child(ctx, up->node, lv->node);
          nodes++;
        }
-       // iokit's address resolution assumes 1 size cell where a bus says nothing
-@@ -502,8 +612,13 @@
+@@ -502,8 +614,17 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
        // the root keeps the loader's compatible and model, the platform expert matches on them,
        // the board's own identity goes under pd,board-* names
        if (depth == 1 && (str_eq(pname, "compatible") || str_eq(pname, "model"))) {
 +#if defined(XNU_LOADER_PLATFORM_BCM2837)
 +        // The BCM2837 root is the real board identity, not the loader's ACPI fallback.
 +        add_prop(ctx, lv->node, pname, v, len);
++        // PDBcm2835IC reads the ARM view of the peripherals from here. Its fallback is the
++        // BCM2835's 0x20000000, plain RAM on these boards, and it writes there to mask IRQs.
++        if (str_eq(pname, "compatible"))
++          add_u32(ctx, lv->node, "peripheral-base", 0x3F000000);
 +#else
          add_prop(ctx, lv->node, str_eq(pname, "model") ? (const CHAR8 *)"pd,board-model"
                                                       : (const CHAR8 *)"pd,board-compatible", v, len);
@@ -332,7 +276,7 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
          continue;
        }
  #endif
-@@ -514,6 +629,18 @@
+@@ -514,6 +635,24 @@ EFI_STATUS dt_import_fdt(AppContext *ctx, DeviceTreeNode *root, DeviceTreeNode *
          continue;
        if (split && (str_eq(pname, "interrupts") || str_eq(pname, "interrupt-parent")))
          continue;
@@ -344,6 +288,12 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
 +          if (!bcm2837_flatten_irq(kind, cells, v, len, flat, &flat_count))
 +            return EFI_COMPROMISED_DATA;
 +          add_prop(ctx, lv->node, pname, flat, flat_count * sizeof(flat[0]));
++          // same inheritance rule as below: XNU's IODTMapOneInterrupt never returns when the
++          // walk from a device reaches a node that is neither a controller nor an interrupt-map
++          if (!lv->own_irq_parent && !lv->added_irq_parent) {
++            add_prop(ctx, lv->node, "interrupt-parent", &lv->irq_parent, sizeof(lv->irq_parent));
++            lv->added_irq_parent = TRUE;
++          }
 +          continue;
 +        }
 +      }
@@ -351,46 +301,221 @@ diff --git a/src/devtree-fdt.c b/src/devtree-fdt.c
        import_prop(ctx, lv, pname, v, len);
        // an inherited interrupt-parent is written onto the device itself
        if (str_eq(pname, "interrupts") && !lv->own_irq_parent && lv->irq_parent &&
-diff --git a/src/app.c b/src/app.c
---- a/src/app.c
-+++ b/src/app.c
-@@ -170,3 +170,8 @@
-     EFI_MEMORY_DESCRIPTOR *d =
-         (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)mm + i * desc_size);
-+#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_BCM2837)
-+    log_info(L"DT: EFI map pass=%u index=%lu type=%u base=0x%lx pages=0x%lx attr=0x%lx\r\n",
-+        extent ? 1u : 0u, (UINT64)i, (UINT32)d->Type, (UINT64)d->PhysicalStart,
-+        (UINT64)d->NumberOfPages, (UINT64)d->Attribute);
-+#endif
-     if (d->Type == EfiLoaderCode         ||
-diff --git a/src/boot.c b/src/boot.c
---- a/src/boot.c
-+++ b/src/boot.c
-@@ -558,4 +558,6 @@
-+  serial_mark((CONST CHAR8 *)"BCM2837 stage: before legacy boot_fill_video");
-   status = boot_fill_video(ctx, args);
-+  serial_mark((CONST CHAR8 *)"BCM2837 stage: after legacy boot_fill_video");
-   if (EFI_ERROR(status)) {
-     lowmem_free(ctx, &args_buf);
-     return status;
-@@ -1100,4 +1102,5 @@
-   (VOID)arm64_boot_fill_video(ctx, args);
-+  serial_mark((CONST CHAR8 *)"BCM2837 stage: after arm64 GOP probe");
+diff --git a/src/devtree.c b/src/devtree.c
+index 5e6f1107a0629f6604490e161ac004df235a470e..7db0392f684fff1b32774f4f81bcf789aaa832bc 100644
+--- a/src/devtree.c
++++ b/src/devtree.c
+@@ -6,12 +6,16 @@
+ #include "ramlog.h"
+ #include <efiprot.h>
  
-   *out_args_buf = args_buf;
-   *out_args = args;
++// BCM2837 ARM Peripherals 1.2.3: SDRAM fills the ARM physical space up to the peripheral window
++#define BCM2837_SDRAM_END 0x3f000000ULL
++
+ // one NVRAM bank: 0x2000 is the CHRP size and fits the 0x800 common partition plus headers
+ #define XNU_NVRAM_BANK_SIZE 0x2000
+ 
+ // /defaults serial-device points at /arm-io/uart0, kept far above dtc's phandles
+ // an imported board tree brings its own and the kernel takes the first match
+ #define XNU_LOADER_UART0_PHANDLE 0x7ff00001
++#define XNU_LOADER_UART1_PHANDLE 0x7ff00002
+ 
+ #ifndef EFI_RNG_PROTOCOL_GUID
+ #define EFI_RNG_PROTOCOL_GUID \
+@@ -1430,6 +1434,10 @@ EFI_STATUS dt_build(
+       }
+     }
+ 
++    // says which one it was: the counter alone is guessable after a power cut
++    log_info(L"DT: random seed from %a\r\n",
++             got_rng ? "the hardware generator" : "the time counter");
++
+     dt_prop(ctx, chosen, "random-seed", seed, sizeof(seed));
+   }
+ 
+@@ -1468,6 +1476,13 @@ EFI_STATUS dt_build(
+     UINT64 dram_base = XNU_LOADER_RAM_BASE;
+     // the DRAM extent includes reserved gaps, a sum of usable bytes makes XNU treat upper RAM as device memory
+     UINT64 dram_size = app_detect_physical_memory_extent(ctx, dram_base);
++#if defined(XNU_LOADER_PLATFORM_BCM2837)
++    // the VideoCore keeps the top of the 1 GB SDRAM, framebuffer included, and the firmware leaves it out of
++    // the memory map. Reported as missing, pmap maps the framebuffer as Device memory instead of normal
++    // write-combined, and the first unaligned write of memmove() kills the compositor (SIGBUS)
++    if (dram_size < BCM2837_SDRAM_END - dram_base)
++      dram_size = BCM2837_SDRAM_END - dram_base;
++#endif
+     log_info(L"DT: DRAM extent base=0x%lx size=0x%lx\r\n", dram_base, dram_size);
+     dt_prop(ctx, chosen, "dram-base", &dram_base, sizeof(dram_base));
+     dt_prop(ctx, chosen, "dram-size", &dram_size, sizeof(dram_size));
+@@ -1743,12 +1758,22 @@ EFI_STATUS dt_build(
+       CHAR8 name[8] = { 'c', 'p', 'u', '@', 0, 0, 0, 0 };
+       DeviceTreeNode *cpu = dt_create_node(ctx);
+ 
++#if defined(XNU_LOADER_PLATFORM_BCM2837)
++      // BCM2837's built-in IOKit personalities match cpu0..cpu3.
++      if (ci >= 10) {
++        name[3] = (CHAR8)('0' + (ci / 10));
++        name[4] = (CHAR8)('0' + (ci % 10));
++      } else {
++        name[3] = (CHAR8)('0' + ci);
++      }
++#else
+       if (ci >= 10) {
+         name[4] = (CHAR8)('0' + (ci / 10));
+         name[5] = (CHAR8)('0' + (ci % 10));
+       } else {
+         name[4] = (CHAR8)('0' + ci);
+       }
++#endif
+       dt_prop_str(ctx, cpu, "name", name);
+       dt_prop_str(ctx, cpu, "device_type", "cpu");
+       dt_prop_str(ctx, cpu, "state", ci == boot_index ? "running" : "waiting");
+@@ -1867,6 +1892,21 @@ EFI_STATUS dt_build(
+     UINT64 ranges[3] = { 0, 0x3F000000ULL, 0x01000000ULL };
+     dt_prop(ctx, armio, "ranges", ranges, sizeof(ranges));
+   }
++#if defined(XNU_LOADER_PLATFORM_BCM2837)
++  {
++    // GPIO14/15 carry the AUX mini-UART; PL011 remains assigned to Bluetooth.
++    // pe_serial.c maps back 0x40 bytes to AUX_ENABLES and uses core_freq=250.
++    DeviceTreeNode *uart1 = dt_create_node(ctx);
++    UINT64 uart_reg[2] = { 0x215040, 0x40 };
++    dt_prop_str(ctx, uart1, "name", "uart1");
++    dt_prop_u32(ctx, uart1, "AAPL,phandle", 0x7ff00002);
++    dt_prop(ctx, uart1, "reg", uart_reg, sizeof(uart_reg));
++    dt_prop_str(ctx, uart1, "compatible", "brcm,bcm2835-aux-uart");
++    dt_prop_u32(ctx, uart1, "clock-frequency", 250000000);
++    dt_prop_u32(ctx, uart1, "current-speed", 115200);
++    dt_add_child(ctx, armio, uart1);
++  }
++#endif
+ #endif
+ 
+ #if defined(XNU_LOADER_PLATFORM_GENERIC)
+@@ -1914,6 +1954,7 @@ EFI_STATUS dt_build(
+     return status;
+   }
+ #else
++#if !defined(XNU_LOADER_PLATFORM_BCM2837)
+   // AppleI386GenericPlatform matches on these two root properties
+   // without them no IOKit driver starts and XNU hangs waiting for root
+   dt_prop_str(ctx, root, "compatible", "ACPI");
+@@ -1927,6 +1968,7 @@ EFI_STATUS dt_build(
+ #else
+   dt_prop_str(ctx, root, "model", "ACPI");
+ #endif
++#endif
+ #if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
+   // a real board's enabled devices come over from its tree so the platform expert publishes nubs
+   // for them, QEMU virt keeps the tree it always had
+@@ -1934,6 +1976,20 @@ EFI_STATUS dt_build(
+   if (g_board.from_fdt && !g_board.is_qemu_virt)
+     dt_import_fdt(ctx, root, chosen, idle_states);
+ #endif
++#elif defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_BCM2837)
++  // BCM2837 is bare metal too: import the firmware FDT so IOKit receives the
++  // actual /soc devices, interrupt wiring and board identity. A missing FDT
++  // is fatal; an empty synthetic /arm-io tree cannot enumerate this board.
++#if !defined(XNU_LOADER_NO_FDT_IMPORT)
++  status = dt_import_fdt(ctx, root, chosen, idle_states);
++  if (EFI_ERROR(status)) {
++    log_error(L"DT: BCM2837 requires the firmware FDT (status 0x%lx)\r\n", (UINT64)status);
++    uefi_call_wrapper(ctx->bs->FreePages, 2, dt_addr, XNU_DEVTREE_PAGES);
++    return status;
++  }
++#else
++  return EFI_UNSUPPORTED;
++#endif
+ #endif
+ #endif
+   dt_add_child(ctx, root, chosen);
+@@ -1995,8 +2051,11 @@ EFI_STATUS dt_build(
+     if (g_board.uart_kind != FDT_UART_NONE)
+       dt_prop_u32(ctx, defaults, "serial-device", XNU_LOADER_UART0_PHANDLE);
+ #endif
++#elif defined(XNU_LOADER_PLATFORM_BCM2837)
++    // The physical Pi uses the AUX mini-UART on GPIO14/15; PL011 stays with Bluetooth.
++    dt_prop_u32(ctx, defaults, "serial-device", 0x7ff00002);
+ #else
+-    dt_prop_u32(ctx, defaults, "vmm-present", 1);
++    // Non-generic hardware targets are physical boards, not virtual machines.
+ #endif
+     dt_add_child(ctx, root, defaults);
+   }
 diff --git a/src/main.c b/src/main.c
+index 4ae5504f6394934ab75d7b0b636d390022778d4b..31e88b964e0b91bfedb82ab32107fb7475e38002 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -1054,10 +1054,12 @@
+@@ -764,6 +764,51 @@ typedef struct {
+   EFI_PHYSICAL_ADDRESS mm_fixed;           // where the memory map is relocated to
+ } BootRun;
+ 
++#if defined(XNU_LOADER_PLATFORM_BCM2837)
++// \PARTIDA.TRY is on the card from here until the login window is drawn, when pi-report removes it. Still
++// there, the last start did not get that far: this one leaves out the radios and the sound, which no boot
++// needs, so that the system comes up and its report on the same partition says where the last one stopped
++#define BOOT_TRY_FILE L"\\PARTIDA.TRY"
++#define BOOT_RETRY_ARGS "pdretry=1 bt=0 audio=0 vchiq=0 "
++
++static VOID boot_retry_apply(AppContext *ctx, CONST CHAR8 **cmdline, BOOLEAN *owned) {
++  static CONST CHAR8 text[] = "starting\r\n";
++  CONST UINTN extra = sizeof(BOOT_RETRY_ARGS) - 1;
++  EFI_FILE_PROTOCOL *root = NULL, *file = NULL;
++  UINTN len = 0, size = sizeof(text) - 1;
++  CHAR8 *copy = NULL;
++
++  if (EFI_ERROR(app_open_self_volume(ctx, &root)))
++    return;
++  if (EFI_ERROR(uefi_call_wrapper(root->Open, 5, root, &file, BOOT_TRY_FILE, EFI_FILE_MODE_READ, 0))) {
++    EFI_STATUS status = uefi_call_wrapper(root->Open, 5, root, &file, BOOT_TRY_FILE,
++        EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE, 0);
++    if (!EFI_ERROR(status)) {
++      status = uefi_call_wrapper(file->Write, 3, file, &size, (VOID *)text);
++      uefi_call_wrapper(file->Close, 1, file);
++    }
++    if (EFI_ERROR(status))
++      log_error(L"boot: cannot note this start on the card: %r\r\n", status);
++    uefi_call_wrapper(root->Close, 1, root);
++    return;
++  }
++  uefi_call_wrapper(file->Close, 1, file);
++  uefi_call_wrapper(root->Close, 1, root);
++
++  while ((*cmdline)[len] != '\0')
++    len++;
++  if (EFI_ERROR(app_alloc_pool(ctx, extra + len + 1, (VOID **)&copy)))
++    return;
++  // first, the kernel takes the first of two equal names
++  CopyMem(copy, BOOT_RETRY_ARGS, extra);
++  CopyMem(copy + extra, *cmdline, len + 1);
++  if (*owned)
++    app_free_pool(ctx, (VOID *)(UINTN)*cmdline);
++  *cmdline = copy, *owned = TRUE;
++  log_info(L"boot: the last start did not finish, leaving out radios and sound\r\n");
++}
++#endif
++
+ // boot args and boot keys come first, so a graphical boot is quiet before anything prints
+ // \EFI\BOOT\boot-args.txt on any volume replaces the default
+ static VOID read_boot_args(BootRun *b) {
+@@ -804,6 +849,9 @@ static VOID read_boot_args(BootRun *b) {
+   boot_keys_apply(&b->ctx, &b->cmdline, &b->cmdline_owned);
+ #if defined(__aarch64__)
+   boot_time_apply(&b->ctx, &b->cmdline, &b->cmdline_owned);
++#endif
++#if defined(XNU_LOADER_PLATFORM_BCM2837)
++  boot_retry_apply(&b->ctx, &b->cmdline, &b->cmdline_owned);
+ #endif
+   if (!boot_cmdline_has_flag(b->cmdline, (const CHAR8 *)"-v"))
+     log_screen_quiet();
+@@ -1054,13 +1102,15 @@ static EFI_STATUS place_kernel(BootRun *b) {
  static EFI_STATUS build_arm64_boot_args(BootRun *b) {
    EFI_STATUS status;
    UINT64 arm64_phys_base = b->ctx.kernel_region_base - b->ctx.trustcache_slack;
--  UINT64 arm64_physical_mem_size =
++  UINT64 efi_ram_total = app_detect_physical_memory_size(&b->ctx);
+   UINT64 arm64_physical_mem_size =
 -      (XNU_LOADER_RAM_BASE + app_detect_physical_memory_size(&b->ctx))
 -      - arm64_phys_base;
-+  UINT64 efi_ram_total = app_detect_physical_memory_size(&b->ctx);
-+  UINT64 arm64_physical_mem_size =
 +      (XNU_LOADER_RAM_BASE + efi_ram_total) - arm64_phys_base;
    // managed memory ends where the window does, before any firmware hole above it
    // the detected size sums RAM around the holes below, so base + size falls short
@@ -398,9 +523,10 @@ diff --git a/src/main.c b/src/main.c
      arm64_physical_mem_size = g_xnu_window_hi - arm64_phys_base;
 +  log_info(L"DT: XNU memory ramTotal=0x%lx physBase=0x%lx memSize=0x%lx window=0x%lx-0x%lx\r\n",
 +      efi_ram_total, arm64_phys_base, arm64_physical_mem_size, g_xnu_window_lo, g_xnu_window_hi);
-@@ -1174,11 +1174,13 @@
-   status = boot_build_args(&b->ctx, b->cmdline, &b->load_result, &b->boot_state);
-   if (EFI_ERROR(status)) {
+   status = arm64_boot_build_args(
+       &b->ctx,
+       b->cmdline,
+@@ -1176,11 +1226,13 @@ static EFI_STATUS prepare_handoff(BootRun *b) {
      log_error(L"failed to build boot_args: %r\r\n", status);
      return status;
    }
@@ -412,27 +538,25 @@ diff --git a/src/main.c b/src/main.c
      return status;
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: arm64 boot_args built");
  #endif
-@@ -1218,8 +1220,9 @@
-   status = uefi_call_wrapper(b->ctx.bs->AllocatePages, 4,
-       AllocateAddress, EfiLoaderData, MEMMAP_RESERVED_PAGES, &b->mm_fixed);
-   if (EFI_ERROR(status)) {
+ 
+   // boot_args has its own copy of the command line by now
+@@ -1221,6 +1273,7 @@ static EFI_STATUS prepare_handoff(BootRun *b) {
      log_error(L"reloc: failed to alloc mmap pages: %r\r\n", status);
      return status;
    }
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: memory-map relocation reserved");
  
  #ifdef VERBOSE_BOOT
-@@ -1258,7 +1261,8 @@
-   status = exit_boot_services_retry(&b->ctx, b->image, &b->boot_state);
-   if (EFI_ERROR(status)) {
+   log_handoff(b);
+@@ -1260,6 +1313,7 @@ static EFI_STATUS leave_firmware(BootRun *b) {
      log_error(L"ExitBootServices failed: %r\r\n", status);
      return status;
    }
 +  serial_mark((CONST CHAR8 *)"BCM2837 stage: ExitBootServices complete");
  
    serial_mark((CONST CHAR8 *)"exit_boot_services returned");
-@@ -1387,7 +1391,10 @@
- #else
+ #if defined(PD_ARCH_X86)
+@@ -1388,6 +1442,9 @@ static VOID relocate_and_jump(BootRun *b) {
    g_jump_args  = (UINT64)(UINTN)b->boot_state.args;
  #endif
    g_jump_stack = b->stack_top;
@@ -442,3 +566,16 @@ diff --git a/src/main.c b/src/main.c
  
  #if defined(PD_ARCH_X86)
    // the kernel goes to 0x100000 below XNU_BOOTINFO_BASE, a big enough one overwrites boot_args, DT and map
+@@ -1422,6 +1479,12 @@ static VOID relocate_and_jump(BootRun *b) {
+   arm64_clean_to_poc(b->ctx.ramdisk_phys, b->ctx.ramdisk_size);
+   for (UINTN i = 0; i < b->ctx.firmware_count; i++)
+     arm64_clean_to_poc(b->ctx.firmware[i].phys, b->ctx.firmware[i].alloc_size);
++#if defined(XNU_LOADER_PLATFORM_BCM2837)
++  // U-Boot draws through the cache and flushes ten times a second at most: the last lines of the log
++  // are still there. Written back later, they would land on what the kernel draws uncached
++  arm64_clean_to_poc(b->arm64_args->Video.v_baseAddr & ~3ULL,
++                     (UINT64)b->arm64_args->Video.v_rowBytes * b->arm64_args->Video.v_height);
++#endif
+   __asm__ volatile("ic iallu; dsb ish; isb" : : : "memory");
+   serial_mark((CONST CHAR8 *)"jumping to kernel");
+   jump_to_xnu(g_jump_entry, g_jump_args, g_jump_stack);

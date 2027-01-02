@@ -13,7 +13,7 @@ in the anurodhp/qemu-zhuowei fork; it was made in that fork's working tree from
 a session that could not commit there, so the sources are kept here until
 someone commits them to the fork (then delete this directory).
 
-Tests: tools/v3d_qemu_probe.sh (QEMU_DTB=devicetrees/rpi3-v3dtest.dtb),
+Tests of the old XNU 7195 image (removed on 2026-12-29, see git history): tools/v3d_qemu_probe.sh,
 tools/v3d_qemu_hang_test.sh. Properties: -global bcm2835-v3d.hang-job=N
 -global bcm2835-v3d.hang-thread=0|1 -global bcm2835-powermgt.grafx-boot-powered=off.
 It models the driver's own assumptions (written from the same Linux sources),

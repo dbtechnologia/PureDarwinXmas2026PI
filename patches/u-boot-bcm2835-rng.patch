@@ -1,0 +1,128 @@
+U-Boot: the random number generator of the Raspberry Pi 2 and 3
+
+The loader asks EFI_RNG_PROTOCOL for the seed of the random numbers of the kernel. U-Boot 2026.10 has a driver for the
+one of the Raspberry Pi 4 only, so the seed came from a counter that is nearly the same at each start.
+
+diff -urN a/drivers/rng/Kconfig b/drivers/rng/Kconfig
+--- a/drivers/rng/Kconfig	2026-12-29 12:59:45.027098108 +0000
++++ b/drivers/rng/Kconfig	2026-12-29 12:59:45.334379776 +0000
+@@ -84,6 +84,13 @@
+ 	  supports the rng module of crypto v1, crypto v2, and the
+ 	  trng module of the rk3588 series.
+ 
++config RNG_BCM2835
++	bool "Broadcom BCM2835 random number generator"
++	depends on DM_RNG && ARCH_BCM283X
++	help
++	  Enable the random number generator of the BCM2835, BCM2836 and
++	  BCM2837: Raspberry Pi 1, 2, 3 and Zero.
++
+ config RNG_IPROC200
+ 	bool "Broadcom iProc RNG200 random number generator"
+ 	depends on DM_RNG
+diff -urN a/drivers/rng/Makefile b/drivers/rng/Makefile
+--- a/drivers/rng/Makefile	2026-12-29 12:59:45.261661662 +0000
++++ b/drivers/rng/Makefile	2026-12-29 12:59:45.334491149 +0000
+@@ -13,6 +13,7 @@
+ obj-$(CONFIG_RNG_STM32) += stm32_rng.o
+ obj-$(CONFIG_RNG_RISCV_ZKR) += riscv_zkr_rng.o
+ obj-$(CONFIG_RNG_ROCKCHIP) += rockchip_rng.o
++obj-$(CONFIG_RNG_BCM2835) += bcm2835_rng.o
+ obj-$(CONFIG_RNG_IPROC200) += iproc_rng200.o
+ obj-$(CONFIG_RNG_SMCCC_TRNG) += smccc_trng.o
+ obj-$(CONFIG_RNG_ARM_RNDR) += arm_rndr.o
+diff -urN a/drivers/rng/bcm2835_rng.c b/drivers/rng/bcm2835_rng.c
+--- a/drivers/rng/bcm2835_rng.c	1970-01-01 00:00:00.000000000 +0000
++++ b/drivers/rng/bcm2835_rng.c	2026-12-29 12:59:45.288644387 +0000
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Random number generator of the BCM2835 family: Raspberry Pi 2 and 3.
++ *
++ * Register use as in FreeBSD's sys/arm/broadcom/bcm2835/bcm2835_rng.c and
++ * Linux' drivers/char/hw_random/bcm2835-rng.c. The EFI loader seeds the
++ * kernel's random numbers with it through EFI_RNG_PROTOCOL; without it the
++ * seed would come from a counter that starts at zero with the board.
++ */
++
++#include <dm.h>
++#include <errno.h>
++#include <rng.h>
++#include <time.h>
++#include <asm/io.h>
++
++#define RNG_CTRL		0x00
++#define  RNG_CTRL_ENABLE	0x1
++#define RNG_STATUS		0x04
++#define  RNG_STATUS_WORDS(s)	((s) >> 24)
++#define RNG_DATA		0x08
++#define RNG_INT_MASK		0x10
++#define  RNG_INT_OFF		0x1
++
++/* the first numbers are less random, the hardware leaves them out */
++#define RNG_WARMUP_COUNT	0x40000
++#define RNG_TIMEOUT_MS		2000
++
++struct bcm2835_rng_plat {
++	void __iomem *base;
++};
++
++static int bcm2835_rng_read(struct udevice *dev, void *data, size_t len)
++{
++	struct bcm2835_rng_plat *plat = dev_get_plat(dev);
++	ulong start = get_timer(0);
++	u8 *to = data;
++
++	while (len) {
++		size_t n = min(len, sizeof(u32));
++		u32 word;
++
++		while (!RNG_STATUS_WORDS(readl(plat->base + RNG_STATUS)))
++			if (get_timer(start) > RNG_TIMEOUT_MS)
++				return -ETIMEDOUT;
++		word = readl(plat->base + RNG_DATA);
++		memcpy(to, &word, n);
++		to += n;
++		len -= n;
++	}
++	return 0;
++}
++
++static int bcm2835_rng_probe(struct udevice *dev)
++{
++	struct bcm2835_rng_plat *plat = dev_get_plat(dev);
++
++	if (!(readl(plat->base + RNG_CTRL) & RNG_CTRL_ENABLE)) {
++		writel(RNG_INT_OFF, plat->base + RNG_INT_MASK);
++		writel(RNG_WARMUP_COUNT, plat->base + RNG_STATUS);
++		writel(RNG_CTRL_ENABLE, plat->base + RNG_CTRL);
++	}
++	return 0;
++}
++
++static int bcm2835_rng_of_to_plat(struct udevice *dev)
++{
++	struct bcm2835_rng_plat *plat = dev_get_plat(dev);
++
++	plat->base = devfdt_map_physmem(dev, 0x10);
++	return plat->base ? 0 : -ENODEV;
++}
++
++static const struct dm_rng_ops bcm2835_rng_ops = {
++	.read = bcm2835_rng_read,
++};
++
++static const struct udevice_id bcm2835_rng_match[] = {
++	{ .compatible = "brcm,bcm2835-rng" },
++	{ }
++};
++
++U_BOOT_DRIVER(bcm2835_rng) = {
++	.name = "bcm2835-rng",
++	.id = UCLASS_RNG,
++	.of_match = bcm2835_rng_match,
++	.ops = &bcm2835_rng_ops,
++	.probe = bcm2835_rng_probe,
++	.of_to_plat = bcm2835_rng_of_to_plat,
++	.plat_auto = sizeof(struct bcm2835_rng_plat),
++};

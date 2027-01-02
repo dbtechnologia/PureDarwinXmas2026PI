@@ -1,25 +1,1644 @@
-diff --git a/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h b/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
---- a/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
-+++ b/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
-@@ -6,4 +6,5 @@
- #define NO_MONITOR 1
- #define NO_ECORE 1
+diff --git a/src/Kernel/Extensions/CMakeLists.txt b/src/Kernel/Extensions/CMakeLists.txt
+index 2f77240..f84daf5 100644
+--- a/src/Kernel/Extensions/CMakeLists.txt
++++ b/src/Kernel/Extensions/CMakeLists.txt
+@@ -15,6 +15,14 @@ if(PUREDARWIN_RISCV64)
+     add_compile_options(-march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany)
+ endif()
  
-+#undef USE_APPLEARMSMP
- #define BCM2837
-diff --git a/src/Kernel/xnu/pexpert/pexpert/arm/protos.h b/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
---- a/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
-+++ b/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
-@@ -52,3 +52,4 @@
- 	SERIAL_PD_RAMLOG=0x20,
--	SERIAL_PD_GENI=0x40
-+	SERIAL_PD_GENI=0x40,
-+	SERIAL_BCM2837_MINIUART=0x80
- } serial_device_t;
++# Without a build type CMake passes no -O flag at all, and the kexts came out as
++# -O0 next to a kernel built with -O2. The others are the kernel's own: its
++# type punning, no vector registers the compiler picks by itself, and printf left
++# alone: turned into puts, which the kernel lacks, it panics on the first call.
++if(PD_ENABLE_BCM2837)
++    add_compile_options(-O2 -fno-strict-aliasing -fno-builtin -mno-implicit-float)
++endif()
++
+ if(PUREDARWIN_ARCH STREQUAL "x86_64")
+     add_subdirectory(Platform/IOACPIFamily)
+     add_subdirectory(Platform/PDACPIPlatform)
+diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
+index e325867..d84157d 100644
+--- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
++++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
+@@ -8,6 +8,14 @@ target_sources(PDArmPlatformExpert PRIVATE
+     PDArmGICController.cpp
+     PDAppleAIC.cpp
+     PDBcm2835IC.cpp
++    BCM2837LocalIntc.cpp
++    BCM2837InterruptController.cpp
++    BCM2837ArmIO.cpp
++    BCM2837Mailbox.cpp
++    BCM2837Clock.cpp
++    BCM2837SDHCI.cpp
++    BCM2837SDIODevice.cpp
++    BCM2837SDHost.cpp
+     PDSun50iUSB.cpp
+     PDSun50iWatchdog.cpp
+     PDTegraWatchdog.cpp
+@@ -16,5 +24,7 @@ target_sources(PDArmPlatformExpert PRIVATE
+     PDQcomEPSS.cpp
+     PDSun60iSDIO.cpp
+ )
++target_include_directories(PDArmPlatformExpert PRIVATE
++    ${CMAKE_CURRENT_SOURCE_DIR}/../../Storage/IOStorageFamily/include)
+ 
+ install(TARGETS PDArmPlatformExpert DESTINATION System/Library/Extensions COMPONENT BaseSystem)
+diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
+index 18bc4a8..54ec535 100644
+--- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
++++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
+@@ -18,63 +18,119 @@
+ 	<string>1.0</string>
+ 	<key>CFBundleVersion</key>
+ 	<string>1</string>
++	<key>OSBundleCompatibleVersion</key>
++	<string>1</string>
+ 	<key>IOKitPersonalities</key>
+ 	<dict>
+-		<key>PureDarwin Apple ARM platform</key>
++		<key>PureDarwin Raspberry Pi 3 platform</key>
+ 		<dict>
+ 			<key>CFBundleIdentifier</key>
+ 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
+ 			<key>IOClass</key>
+-			<string>PDAppleARMPlatformExpert</string>
++			<string>PDArmPlatformExpert</string>
+ 			<key>IONameMatch</key>
+-			<string>AppleARM</string>
++			<string>raspberrypi,3-model-b</string>
+ 			<key>IOProbeScore</key>
+ 			<string>10000</string>
+ 			<key>IOProviderClass</key>
+ 			<string>IOPlatformExpertDevice</string>
+ 		</dict>
+-		<key>PureDarwin ARM platform</key>
++		<key>PureDarwin Raspberry Pi 2 Model B v1.2 platform</key>
+ 		<dict>
+ 			<key>CFBundleIdentifier</key>
+ 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
+ 			<key>IOClass</key>
+ 			<string>PDArmPlatformExpert</string>
+ 			<key>IONameMatch</key>
+-			<string>ACPI</string>
++			<string>raspberrypi,2-model-b-rev2</string>
+ 			<key>IOProbeScore</key>
+ 			<string>10000</string>
+ 			<key>IOProviderClass</key>
+ 			<string>IOPlatformExpertDevice</string>
+ 		</dict>
+-		<key>PureDarwin Raspberry Pi 3 platform</key>
++		<key>PureDarwin Raspberry Pi 3 Model B+ platform</key>
+ 		<dict>
+ 			<key>CFBundleIdentifier</key>
+ 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
+ 			<key>IOClass</key>
+ 			<string>PDArmPlatformExpert</string>
+ 			<key>IONameMatch</key>
+-			<string>raspberrypi,3-model-b</string>
++			<string>raspberrypi,3-model-b-plus</string>
+ 			<key>IOProbeScore</key>
+ 			<string>10000</string>
+ 			<key>IOProviderClass</key>
+ 			<string>IOPlatformExpertDevice</string>
+ 		</dict>
+-		<key>PureDarwin Raspberry Pi Zero platform</key>
++		<key>PureDarwin BCM2837 QA7 local interrupt controller</key>
+ 		<dict>
+ 			<key>CFBundleIdentifier</key>
+ 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
+ 			<key>IOClass</key>
+-			<string>PDArmPlatformExpert</string>
++			<string>BCM2837LocalIntc</string>
+ 			<key>IONameMatch</key>
+-			<string>raspberrypi,model-zero</string>
++			<string>local-intc</string>
+ 			<key>IOProbeScore</key>
+ 			<string>10000</string>
+ 			<key>IOProviderClass</key>
+-			<string>IOPlatformExpertDevice</string>
++			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 ARMCTRL peripheral interrupt controller</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>BCM2837InterruptController</string>
++			<key>IONameMatch</key>
++			<string>intc</string>
++			<key>IOProbeScore</key>
++			<string>10000</string>
++			<key>IOProviderClass</key>
++			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 arm-io bus</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>BCM2837ArmIO</string>
++			<key>IONameMatch</key>
++			<string>arm-io</string>
++			<key>IOProbeScore</key>
++			<string>10000</string>
++			<key>IOProviderClass</key>
++			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 SDHOST</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>BCM2837SDHost</string>
++			<key>IONameMatch</key>
++			<string>sdhost</string>
++			<key>IOProbeScore</key>
++			<string>10000</string>
++			<key>IOProviderClass</key>
++			<string>IOPlatformDevice</string>
++		</dict>
++		<key>PureDarwin BCM2837 Arasan SDHCI</key>
++		<dict>
++			<key>CFBundleIdentifier</key>
++			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
++			<key>IOClass</key>
++			<string>BCM2837SDHCI</string>
++			<key>IONameMatch</key>
++			<string>sdhci</string>
++			<key>IOProbeScore</key>
++			<string>10000</string>
++			<key>IOProviderClass</key>
++			<string>IOPlatformDevice</string>
+ 		</dict>
+ 	</dict>
+ 	<key>OSBundleLibraries</key>
+ 	<dict>
++		<key>com.apple.iokit.IOStorageFamily</key>
++		<string>2.1</string>
+ 		<key>com.apple.kpi.mach</key>
+ 		<string>8.0.0</string>
+ 		<key>com.apple.kpi.iokit</key>
+diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp
+index 0857f8b..032f4bd 100644
+--- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp
++++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp
+@@ -1,6 +1,7 @@
+ // Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
+ #include "PDArmCPU.h"
+ #include "PDArmGIC.h"
++#include "BCM2837LocalIntc.h"
+ #include "PDSun50iUSB.h"
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOBufferMemoryDescriptor.h>
+@@ -8,8 +9,11 @@
+ #include <IOKit/IODeviceTreeSupport.h>
+ #include <arm/machine_routines.h>
+ #include <arm/cpu_topology.h>
++#include <IOKit/IOMemoryDescriptor.h>
+ #include <pexpert/pexpert.h>
+ 
++bool pd_platform_is_bcm2837(void);
++
+ #define PD_LOG(...) do { if (ml_get_interrupts_enabled()) { IOLog(__VA_ARGS__); } } while (0)
+ 
+ // PSCI 0.2+: CPU_ON takes the target MPIDR, a physical entry point and a context id.
+@@ -24,6 +28,29 @@ static bool pd_psci_ok;
+ 
+ static IOCPUInterruptController *gPDCpuIC;
+ static unsigned int gPDCpuCount = 1;
++/* com.apple.kpi.unsupported; the kext headers do not declare it. */
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++
++static volatile uint64_t *gPDBcm2837SpinTable;
++
++/*
++ * The firmware stub parks cores 1-3 polling 0xd8 + 8 * core with the MMU off.
++ * IOMemoryDescriptor cannot map that page: getPhysicalSegment() reports
++ * physical address 0 as "no segment". ml_io_map() can, and an uncached mapping
++ * is what a reader with its caches off needs.
++ */
++static volatile uint64_t *
++pd_bcm2837_spin_table(void)
++{
++	if (gPDBcm2837SpinTable == NULL) {
++		vm_offset_t page = ml_io_map(0, 0x1000);
++		if (page == 0) {
++			return NULL;
++		}
++		gPDBcm2837SpinTable = (volatile uint64_t *)(page + 0xd8);
++	}
++	return gPDBcm2837SpinTable;
++}
+ 
+ void
+ PDArmCPU::setCPUCount(unsigned int count)
+@@ -391,6 +418,13 @@ PDArmCPU::initCPU(bool boot)
+ 		return;
+ 	}
+ 
++	if (pd_platform_is_bcm2837()) {
++		/* BCM2837 uses QA7 local interrupts, not an ARM GIC. */
++		pd_enable_cpu_interrupt(cpuIC, this, pdCpuNumber);
++		setCPUState(kIOCPUStateRunning);
++		return;
++	}
++
+ 	if (pdCpuNumber != 0) {
+ 		PDArmGIC_init_cpu(pdCpuNumber);
+ 		pd_enable_cpu_interrupt(cpuIC, this, pdCpuNumber);
+@@ -430,8 +464,9 @@ PDArmCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 		return KERN_FAILURE;
+ 	}
+ 	// at EL2 on an Apple SoC there is no EL3 monitor: start cores the way iBoot leaves them to be
++	bool bcm2837 = pd_platform_is_bcm2837();
+ 	bool apple_direct = pd_is_apple_soc() && (__builtin_arm_rsr64("CurrentEL") >> 2) == 2;
+-	if (!apple_direct && !pd_psci_available()) {
++	if (!bcm2837 && !apple_direct && !pd_psci_available()) {
+ 		PD_LOG("PD-CPU: cpu %u not started, PSCI_VERSION failed\n", pdCpuNumber);
+ 		return KERN_FAILURE;
+ 	}
+@@ -456,8 +491,10 @@ PDArmCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 	lit[1] = (uint64_t)arg_paddr;
+ 	lit[2] = (uint64_t)start_paddr;
+ 	lit[3] = tramp_pa + PD_TRAMP_MARKER_OFF;
+-	// a VHE host kernel (EL2) keeps its secondaries at EL2 too: HCR_EL2 E2H | TGE | RW
+-	lit[4] = (__builtin_arm_rsr64("CurrentEL") >> 2) == 2 ? ((1ULL << 34) | (1ULL << 27) | (1ULL << 31)) : 0;
++	// Cortex-A53 reports VH=0; only VHE-capable non-BCM2837 CPUs remain at EL2.
++	uint64_t mmfr1 = __builtin_arm_rsr64("ID_AA64MMFR1_EL1");
++	bool vhe_supported = ((mmfr1 >> 8) & 0xf) != 0;
++	lit[4] = (!bcm2837 && vhe_supported && (__builtin_arm_rsr64("CurrentEL") >> 2) == 2) ? ((1ULL << 34) | (1ULL << 27) | (1ULL << 31)) : 0;
+ 	*(volatile uint32_t *)(page + PD_TRAMP_MARKER_OFF) = 0;
+ 
+ 	// by VA: a phys-mode flush panics for any PA outside the kernel's single physical window
+@@ -470,14 +507,27 @@ PDArmCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 	flush_dcache64((addr64_t)ml_static_vtop((vm_offset_t)&pd_smp_diag[0]),
+ 	    sizeof(pd_smp_diag), 1);
+ 
+-	if (apple_direct) {
++	if (bcm2837) {
++		volatile uint64_t *spin_table = pd_bcm2837_spin_table();
++		uint32_t core = pdPhysId & 0x3;
++		if (core == 0 || core >= 4 || spin_table == NULL || spin_table[core] != 0) {
++			ret = -1;
++		} else {
++			/* FDT reg carries cluster Aff1; the firmware spin-table is indexed by Aff0. */
++			spin_table[core] = tramp_pa;
++			__asm__ volatile ("dsb sy" ::: "memory");
++			__asm__ volatile ("sev");
++			ret = 0;
++		}
++	} else if (apple_direct) {
+ 		ret = pd_apple_cpu_start(pdCpuNumber, pdPhysId, tramp_pa) ? 0 : -1;
+ 	} else {
+ 		ret = pd_psci_call(PSCI_FN64_CPU_ON, pdPhysId, tramp_pa, pdCpuNumber,
+ 		    pd_psci_use_smc);
+ 	}
+-	PD_LOG("PD-CPU: PSCI CPU_ON cpu %u mpidr 0x%x tramp 0x%llx entry 0x%llx args 0x%llx data 0x%llx -> %lld\n",
+-	    pdCpuNumber, pdPhysId, (unsigned long long)tramp_pa,
++	PD_LOG("PD-CPU: cpu %u start via %s mpidr 0x%x tramp 0x%llx entry 0x%llx args 0x%llx data 0x%llx -> %lld\n",
++	    pdCpuNumber, bcm2837 ? "BCM2837 spin-table" : (apple_direct ? "Apple direct" : "PSCI"),
++	    pdPhysId, (unsigned long long)tramp_pa,
+ 	    (unsigned long long)start_paddr, (unsigned long long)lit[0],
+ 	    (unsigned long long)arg_paddr, (long long)ret);
+ 
+@@ -492,9 +542,12 @@ PDArmCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 			}
+ 			IOSleep(10);
+ 		}
++		bool marker_reached = (*(volatile uint32_t *)(page + PD_TRAMP_MARKER_OFF) == 0xd1);
+ 		PD_LOG("PD-CPU: cpu %u trampoline marker %s after %u ms\n", pdCpuNumber,
+-		    (*(volatile uint32_t *)(page + PD_TRAMP_MARKER_OFF) == 0xd1) ? "reached" : "NOT reached",
+-		    i * 10);
++		    marker_reached ? "reached" : "NOT reached", i * 10);
++		if (!marker_reached) {
++			ret = -1;
++		}
+ 
+ 		for (i = 0; i < 100; i++) {
+ 			flush_dcache64((addr64_t)ml_static_vtop((vm_offset_t)&pd_smp_marker),
+@@ -531,7 +584,11 @@ PDArmCPU::signalCPU(IOCPU *target)
+ 	PDArmCPU *t = OSDynamicCast(PDArmCPU, target);
+ 
+ 	if (t != NULL) {
+-		PDArmGIC_send_ipi(t->pdPhysId);
++		if (pd_platform_is_bcm2837()) {
++			(void)BCM2837LocalIntc::sendIPI(t->pdPhysId & 0x3);
++		} else {
++			PDArmGIC_send_ipi(t->pdPhysId);
++		}
+ 	}
+ }
+ 
+@@ -552,7 +609,7 @@ PDArmCPU::startForCPU(unsigned int cpu, uint32_t phys_id, bool boot)
+ 
+ 	// Map this CPU's redistributor frame here, on the boot CPU:
+ 	// the secondary reaches initCPU() with interrupts masked, where mapping is not safe
+-	if (PDArmGIC_present() && !PDArmGIC_map_cpu(cpu, phys_id)) {
++	if (!pd_platform_is_bcm2837() && PDArmGIC_present() && !PDArmGIC_map_cpu(cpu, phys_id)) {
+ 		PD_LOG("PD-CPU: no redistributor frame for cpu %u\n", cpu);
+ 		return false;
+ 	}
+@@ -577,11 +634,16 @@ PDArmCPU::startForCPU(unsigned int cpu, uint32_t phys_id, bool boot)
+ 		PD_LOG("PD-CPU: ml_processor_register failed for cpu %u\n", cpu);
+ 		return false;
+ 	}
++	if (pd_platform_is_bcm2837()) {
++		BCM2837LocalIntc::setIPIHandler(ipi);
++	}
+ 	if (boot) {
+ 		return startCommon();
+ 	}
+ 
+-	setCPUState(kIOCPUStateUninitalized);
++	if (!pd_platform_is_bcm2837()) {
++		setCPUState(kIOCPUStateUninitalized);
++	}
+ 	registerService();
+ 	return true;
+ }
+diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
+index 00fead5..8d611e9 100644
+--- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
++++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
+@@ -36,6 +36,8 @@ class PDArmCPUInterruptController : public IOCPUInterruptController {
+ 	OSDeclareDefaultStructors(PDArmCPUInterruptController);
+ 
+ public:
++	virtual IOReturn registerInterrupt(IOService *nub, int source, void *target, IOInterruptHandler handler, void *refCon) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn unregisterInterrupt(IOService *nub, int source) APPLE_KEXT_OVERRIDE;
+ 	virtual IOReturn handleInterrupt(void *refCon, IOService *nub, int source) APPLE_KEXT_OVERRIDE;
+ };
+ 
+diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
+index 20f3c2b..94faa76 100644
+--- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
++++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
+@@ -57,8 +57,44 @@ protected:
+ };
+ 
+ static bool pd_platform_is_bcm283x(void);
++bool pd_platform_is_bcm2837(void);
+ 
+ #if defined(__arm64__)
++/*
++ * These boards have no PSCI. The power manager's watchdog resets the chip, and the firmware
++ * takes boot partition 63 in PM_RSTS as "stay off": the sequence of Linux's bcm2835_wdt.c
++ * (__bcm2835_restart, bcm2835_power_off) and FreeBSD's bcm2835_wdog.c.
++ */
++#define PD_BCM2837_PM_PHYS      0x3f100000ULL
++#define PD_BCM2837_PM_RSTC      (0x1c / 4)
++#define PD_BCM2837_PM_RSTS      (0x20 / 4)
++#define PD_BCM2837_PM_WDOG      (0x24 / 4)
++#define PD_BCM2837_PM_PASSWORD  0x5a000000u
++#define PD_BCM2837_RSTC_CLR     0xffffffcfu
++#define PD_BCM2837_RSTC_FULL    0x00000020u
++#define PD_BCM2837_RSTS_PARTCLR 0xfffffaaau
++#define PD_BCM2837_RSTS_HALT    0x00000555u
++#define PD_BCM2837_WDOG_TICKS   10u             // about 150 us, at 16 us a tick
++
++// com.apple.kpi.unsupported; mapped at start(), a halt or a panic is too late to map anything
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++static volatile uint32_t *sPDBcm2837PM;
++
++static void
++pd_bcm2837_reset(bool halt)
++{
++	volatile uint32_t *pm = sPDBcm2837PM;
++
++	if (pm == NULL) return;
++	uint32_t rsts = pm[PD_BCM2837_PM_RSTS] & PD_BCM2837_RSTS_PARTCLR;
++	pm[PD_BCM2837_PM_RSTS] = PD_BCM2837_PM_PASSWORD | rsts | (halt ? PD_BCM2837_RSTS_HALT : 0);
++	pm[PD_BCM2837_PM_WDOG] = PD_BCM2837_PM_PASSWORD | PD_BCM2837_WDOG_TICKS;
++	uint32_t rstc = pm[PD_BCM2837_PM_RSTC] & PD_BCM2837_RSTC_CLR;
++	pm[PD_BCM2837_PM_RSTC] = PD_BCM2837_PM_PASSWORD | rstc | PD_BCM2837_RSTC_FULL;
++	__asm__ volatile ("dsb sy" ::: "memory");
++	IODelay(10000);
++}
++
+ // without a handler reboot(2) returned to a torn-down userland and the board sat there,
+ // while panics keep the old behaviour so their output stays on the console
+ static int
+@@ -68,6 +104,11 @@ pdArmHaltRestart(unsigned int type)
+ 
+ 	if (PE_parse_boot_argn("pdhaltlog", &log, sizeof(log)) && log != 0)
+ 		IOLog("pdhaltlog: psci handler, type %u\n", type);
++	if (sPDBcm2837PM != NULL && (type == kPEHaltCPU || type == kPERestartCPU ||
++	    type == kPEPanicRestartCPU || type == kPEPanicRestartCPUNoCallouts)) {
++		pd_bcm2837_reset(type == kPEHaltCPU);
++		return -1;
++	}
+ 	if (type == kPEHaltCPU) return PDArmCPU::systemReset(true);
+ 	if (type != kPERestartCPU && type != kPEPanicRestartCPU && type != kPEPanicRestartCPUNoCallouts)
+ 		return -1;
+@@ -130,6 +171,8 @@ PDArmPlatformExpert::start(IOService *provider)
+ 	pd_perfcontrol_start();
+ 	PDSun60iDVFS_start();
+ 	PDQcomEPSS_start();
++	if (pd_platform_is_bcm2837())
++		sPDBcm2837PM = (volatile uint32_t *)ml_io_map(PD_BCM2837_PM_PHYS, 0x1000);
+ 	PE_halt_restart = pdArmHaltRestart;
+ 	if (PDSun50i_isPlatform()) {
+ 		PDSun50iWatchdog_start();
+@@ -621,6 +664,38 @@ pd_platform_is_bcm283x(void)
+ 	return isBcm;
+ }
+ 
++/*
++ * Only the three supported Raspberry Pi boards use this BCM2837 path.
++ * The answer is kept from the first call, made from start(): the IPI and
++ * interrupt paths ask too, and fromPath() takes a lock that blocks.
++ */
++bool
++pd_platform_is_bcm2837(void)
++{
++	static volatile int sAnswer = -1;
++	if (sAnswer >= 0) return sAnswer != 0;
++	IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);
++	if (root == NULL) return false;
++	OSData *compat = OSDynamicCast(OSData, root->getProperty("compatible"));
++	bool isBcm2837 = false;
++	if (compat != NULL) {
++		static const char *const boards[] = {
++			"raspberrypi,2-model-b-rev2",
++			"raspberrypi,3-model-b",
++			"raspberrypi,3-model-b-plus"
++		};
++		for (unsigned int i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
++			if (pd_compat_has(compat, boards[i])) {
++				isBcm2837 = true;
++				break;
++			}
++		}
++	}
++	root->release();
++	sAnswer = isBcm2837 ? 1 : 0;
++	return isBcm2837;
++}
++
+ bool
+ PDArmPlatformExpert::initPlatformInterrupts(void)
+ {
+@@ -652,6 +727,11 @@ PDArmPlatformExpert::initPlatformInterruptsLate(void)
+ {
+ 	/* The CPU interrupt controller exists by now, so the ARMCTRL controller
+ 	 * can attach to it and start dispatching. */
++	if (pd_platform_is_bcm2837()) {
++		/* QA7 local-intc and ARMCTRL are matched from the BCM2837 device tree. */
++		IOLog("PDArmPlatformExpert: BCM2837 QA7/ARMCTRL controllers deferred to device-tree nubs\n");
++		return;
++	}
+ 	if (pd_platform_is_bcm283x()) {
+ 		if (!PDBcm2835IC_init()) {
+ 			IOLog("PDArmPlatformExpert: BCM2835 interrupt controller unavailable; "
+diff --git a/src/Kernel/xnu/bsd/dev/arm/km.c b/src/Kernel/xnu/bsd/dev/arm/km.c
+index c7a47b7..c671396 100644
+--- a/src/Kernel/xnu/bsd/dev/arm/km.c
++++ b/src/Kernel/xnu/bsd/dev/arm/km.c
+@@ -24,6 +24,8 @@
+ #include <pexpert/pexpert.h>
+ #include <console/serial_protos.h>
+ 
++extern void vc_console_size(unsigned short *columns, unsigned short *rows);
++
+ extern int      hz;
+ 
+ extern void     console_write_char(char);
+@@ -121,13 +123,7 @@ kmopen(dev_t dev, __unused int flag, __unused int devtype, proc_t pp)
+ 			wp->ws_col = 80;
+ 			wp->ws_row = 24;
+ 		} else if (video.v_width != 0 && video.v_height != 0) {
+-			unsigned long ws_col = video.v_width / wp->ws_xpixel;
+-			unsigned long ws_row = video.v_height / wp->ws_ypixel;
+-
+-			assert((ws_col <= USHRT_MAX) && (ws_row <= USHRT_MAX));
+-
+-			wp->ws_col = (unsigned short)ws_col;
+-			wp->ws_row = (unsigned short)ws_row;
++			vc_console_size(&wp->ws_col, &wp->ws_row);
+ 		} else {
+ 			wp->ws_col = 100;
+ 			wp->ws_row = 36;
+diff --git a/src/Kernel/xnu/bsd/kern/bsd_init.c b/src/Kernel/xnu/bsd/kern/bsd_init.c
+index e10599a..a26ffef 100644
+--- a/src/Kernel/xnu/bsd/kern/bsd_init.c
++++ b/src/Kernel/xnu/bsd/kern/bsd_init.c
+@@ -267,6 +267,9 @@ extern void IOSecureBSDRoot(const char * rootName);
+ extern kern_return_t IOKitBSDInit(void );
+ extern boolean_t IOSetRecoveryBoot(bsd_bootfail_mode_t, uuid_t, boolean_t);
+ extern void kminit(void);
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++extern void vc_boot_header_root(void);         /* video_console.c */
++#endif
+ extern void bsd_bufferinit(void);
+ extern void throttle_init(void);
+ 
+@@ -1160,6 +1163,10 @@ setconf(void)
+ 		strlcpy(rootdevice, "sd0a", sizeof(rootdevice));
+ 		flags = 0;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	/* the Root line of the boot screen's header */
++	vc_boot_header_root();
++#endif
+ 
+ #if CONFIG_NETBOOT
+ 	if (flags & 1) {
+diff --git a/src/Kernel/xnu/bsd/vm/vm_unix.c b/src/Kernel/xnu/bsd/vm/vm_unix.c
+index a93080f..28712bd 100644
+--- a/src/Kernel/xnu/bsd/vm/vm_unix.c
++++ b/src/Kernel/xnu/bsd/vm/vm_unix.c
+@@ -742,7 +742,16 @@ log_stack_execution_failure(addr64_t vaddr, vm_prot_t prot)
+  * 2	- unthrottled logging of unexpected unnesting events
+  * 3+	- unthrottled logging of all unnesting events
+  */
++/*
++ * BCM2837 has no TPRO: every program's dyld writes to constant data of the
++ * shared cache as it starts, so one line per program would fill the console
++ * with an expected event. vm.shared_region_unnest_logging turns it back on.
++ */
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++int shared_region_unnest_logging = 0;
++#else
+ int shared_region_unnest_logging = 1;
++#endif
+ 
+ SYSCTL_INT(_vm, OID_AUTO, shared_region_unnest_logging, CTLFLAG_RW | CTLFLAG_LOCKED,
+     &shared_region_unnest_logging, 0, "");
+diff --git a/src/Kernel/xnu/config/Private.arm64.exports b/src/Kernel/xnu/config/Private.arm64.exports
+index 5acd4a3..5568379 100644
+--- a/src/Kernel/xnu/config/Private.arm64.exports
++++ b/src/Kernel/xnu/config/Private.arm64.exports
+@@ -110,3 +110,6 @@ __ZN27IOGuardPageMemoryDescriptor8withSizeEm
+ _serial_irq_enable
+ _serial_irq_action
+ _serial_irq_filter
++_vc_boot_header_set
++__disable_preemption
++__enable_preemption
+diff --git a/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp b/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
+index 791248c..e7a2d59 100644
+--- a/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
++++ b/src/Kernel/xnu/iokit/Kernel/IODeviceTreeSupport.cpp
+@@ -1150,7 +1150,9 @@ DefaultCompare( UInt32 cellCount, UInt32 left[], UInt32 right[] )
+ 	if (cellCount == 2) {
+ 		diff = IOPhysical32(left[1], left[0]) - IOPhysical32(right[1], right[0]);
+ 	} else if (cellCount == 1) {
+-		diff = (left[0] - right[0]);
++		// widen first: the UInt32 difference never went below zero, so no
++		// address on a one-cell bus was ever found inside a range
++		diff = (SInt64)left[0] - (SInt64)right[0];
+ 	} else {
+ 		panic("DefaultCompare only knows how to handle 1 or 2 cells.");
+ 	}
+diff --git a/src/Kernel/xnu/osfmk/arm/pmap/pmap.c b/src/Kernel/xnu/osfmk/arm/pmap/pmap.c
+index 8fce349..c1b90fe 100644
+--- a/src/Kernel/xnu/osfmk/arm/pmap/pmap.c
++++ b/src/Kernel/xnu/osfmk/arm/pmap/pmap.c
+@@ -1931,7 +1931,8 @@ pmap_map_bd_with_options(
+ 		panic("%s: end 0x%lx is not page aligned", __func__, end);
+ 	}
+ 
+-	if (__improbable(!gDramBase || !gDramSize)) {
++	/* DRAM may start at physical 0 (BCM283x), so only the size tells whether it is known. */
++	if (__improbable(!gDramSize)) {
+ 		panic("%s: gDramBase/gDramSize not initialized", __func__);
+ 	}
+ 
+diff --git a/src/Kernel/xnu/osfmk/arm64/start.s b/src/Kernel/xnu/osfmk/arm64/start.s
+index f51a871..498727f 100644
+--- a/src/Kernel/xnu/osfmk/arm64/start.s
++++ b/src/Kernel/xnu/osfmk/arm64/start.s
+@@ -105,6 +105,17 @@
+ .macro PD_EARLY_PUTC
+ .endmacro
+ #endif
++.macro PD_BCM2837_ENABLE_TIMER_FIQ
++#if defined(BCM2837)
++	mrs		x9, MPIDR_EL1
++	and		x9, x9, #0x3
++	MOV64	x10, 0x40000040
++	add		x10, x10, x9, lsl #2
++	mov		w11, #0xF0
++	str		w11, [x10]
++	dsb		sy
++#endif
++.endmacro
+ .macro MSR_SCTLR_EL1_X0
+ #if defined(KERNEL_INTEGRITY_KTRR)
+ 	mov		x1, lr
+@@ -262,6 +273,7 @@ LEXT(ResetHandlerData)
+ 	.globl EXT(_start)
+ LEXT(_start)
+ 	ARM64_PROLOG
++	PD_BCM2837_ENABLE_TIMER_FIQ
+ #if defined(ARM64_BOARD_CONFIG_T8103)
+ 	// entered at EL2 (darwin-vm, like iBoot): run there as a VHE host, so the _EL1
+ 	// registers this kernel uses (TTBR1, SCTLR, VBAR, the CNTV timer) are the EL2 ones
+@@ -351,6 +363,7 @@ LEXT(start_cpu)
+ 
+ 	.align 2
+ start_cpu:
++	PD_BCM2837_ENABLE_TIMER_FIQ
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
+ 	// This is done right away in reset vector for pre-KTRR devices
+ 	// Set low reset vector now that we are in the KTRR-free zone
+diff --git a/src/Kernel/xnu/osfmk/console/video_console.c b/src/Kernel/xnu/osfmk/console/video_console.c
+index aa4109b..032cd48 100644
+--- a/src/Kernel/xnu/osfmk/console/video_console.c
++++ b/src/Kernel/xnu/osfmk/console/video_console.c
+@@ -102,6 +102,10 @@
+ #include <machine/machine_cpu.h>
+ 
+ #include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
++#include <arm/machine_routines.h>
++#include <libkern/version.h>
++#include <mach/machine.h>
+ #include <sys/kdebug.h>
+ 
+ #include "iso_font.c"
+@@ -210,6 +214,51 @@ static unsigned int gc_par[MAXPARS], gc_numpars, gc_hanging_cursor, gc_attr, gc_
+ /* VT100 scroll region */
+ static unsigned int gc_scrreg_top, gc_scrreg_bottom;
+ 
++/* Lines of the boot header; kexts name them by number, so only ever append */
++enum {
++	VC_BOOT_HEADER_SYSTEM,
++	VC_BOOT_HEADER_KERNEL,
++	VC_BOOT_HEADER_BUILD,
++	VC_BOOT_HEADER_CONFIG,
++	VC_BOOT_HEADER_BOARD,
++	VC_BOOT_HEADER_CPU,
++	VC_BOOT_HEADER_MEMORY,
++	VC_BOOT_HEADER_DISPLAY,
++	VC_BOOT_HEADER_CARD,
++	VC_BOOT_HEADER_ROOT,
++	VC_BOOT_HEADER_USB,
++	VC_BOOT_HEADER_NETWORK,
++	VC_BOOT_HEADER_COUNT
++};
++
++/*
++ * Declared here and not in video_console.h: every userland package is built
++ * against osfmk's headers, and would be rebuilt for them.
++ */
++extern void vc_boot_header_set(unsigned int line, const char *text);
++extern void vc_console_size(unsigned short *columns, unsigned short *rows);
++extern void vc_boot_header_root(void);
++extern char rootdevice[];       /* bsd_init.c */
++
++/* Rows at the top of the screen that belong to the boot header, not to the terminal */
++static unsigned int gc_header_rows;
++static void gc_header_draw(void);
++static void gc_header_setup(void);
++static void gc_header_save_picture(void);
++
++/*
++ * Boot log pages: below the header the log fills the left half of the screen,
++ * then the right one, as an open book: 1 / 2, then 3 / 4.  Text uses the columns
++ * from gc_left up to gc_right.  gc_page is 0 for an ordinary, full width terminal.
++ */
++static unsigned int gc_page;
++static unsigned int gc_left, gc_right;
++static void gc_page_draw(void);
++static void gc_page_end(void);
++static void gc_page_reset(void);
++static boolean_t gc_page_wrap(unsigned char ch);
++static void gc_line_feed(void);
++
+ enum vt100state_e {
+ 	ESnormal,               /* Nothing yet                             */
+ 	ESesc,                  /* Got ESC                                 */
+@@ -461,8 +510,10 @@ gc_enable( boolean_t enable )
+ 		VCPUTC_LOCK_UNLOCK();
+ 		splx( s );
+ 
+-		gc_ops.clear_screen(gc_x, gc_y, 0, vinfo.v_rows, 2);
++		gc_header_save_picture();
++		gc_ops.clear_screen(gc_x, gc_y, gc_header_rows, vinfo.v_rows, 2);
+ 		gc_ops.show_cursor(gc_x, gc_y);
++		gc_header_draw();
+ 
+ 		gc_ops.enable(TRUE);
+ 		gc_enabled           = TRUE;
+@@ -504,8 +555,8 @@ gc_initialize(struct vc_info * info)
+ 
+ 	gc_ops.initialize(info);
+ 
+-	gc_reset_vt100();
+-	gc_x = gc_y = 0;
++	gc_header_setup();
++	gc_reset_screen();
+ }
+ 
+ static void
+@@ -620,6 +671,7 @@ static void
+ gc_putc_charsizecmd(unsigned char ch)
+ {
+ 	gc_vt100state = ESnormal;
++	gc_page_end();
+ 
+ 	switch (ch) {
+ 	case '3':
+@@ -645,25 +697,26 @@ gc_putc_esc(unsigned char ch)
+ {
+ 	gc_vt100state = ESnormal;
+ 
++	/* a program that moves the cursor wants the whole screen */
++	if (ch == 'c' || ch == 'M' || ch == '7' || ch == '8') {
++		gc_page_end();
++	}
++
+ 	switch (ch) {
+ 	case '[':
+ 		gc_vt100state = ESsquare;
+ 		break;
+ 	case 'c':               /* Reset terminal        */
+ 		gc_reset_vt100();
+-		gc_clear_screen(gc_x, gc_y, 0, vinfo.v_rows, 2);
+-		gc_x = gc_y = 0;
++		gc_clear_screen(gc_x, gc_y, gc_header_rows, vinfo.v_rows, 2);
++		gc_x = 0;
++		gc_y = gc_header_rows;
+ 		break;
+ 	case 'D':               /* Line feed		 */
+ 	case 'E':
+-		if (gc_y >= gc_scrreg_bottom - 1) {
+-			gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-			gc_y = gc_scrreg_bottom - 1;
+-		} else {
+-			gc_y++;
+-		}
++		gc_line_feed();
+ 		if (ch == 'E') {
+-			gc_x = 0;
++			gc_x = gc_left;
+ 		}
+ 		break;
+ 	case 'H':               /* Set tab stop		 */
+@@ -752,6 +805,9 @@ gc_putc_gotpars(unsigned char ch)
+ 		return;
+ 	}
+ 	gc_vt100state = ESnormal;
++	if (ch != 'm') {
++		gc_page_end();
++	}
+ 	switch (ch) {
+ 	case 'A':               /* Up			 */
+ 		gc_y -= gc_par[0] ? gc_par[0] : 1;
+@@ -786,6 +842,8 @@ gc_putc_gotpars(unsigned char ch)
+ 		gc_y = gc_par[0] ? gc_par[0] - 1 : 0;
+ 		if (gc_relative_origin) {
+ 			gc_y += gc_scrreg_top;
++		} else {
++			gc_y += gc_header_rows;
+ 		}
+ 		gc_hanging_cursor = 0;
+ 		break;
+@@ -797,7 +855,7 @@ gc_putc_gotpars(unsigned char ch)
+ 		}
+ 		break;
+ 	case 'J':               /* Clear part of screen	 */
+-		gc_clear_screen(gc_x, gc_y, 0, vinfo.v_rows, gc_par[0]);
++		gc_clear_screen(gc_x, gc_y, gc_header_rows, vinfo.v_rows, gc_par[0]);
+ 		break;
+ 	case 'K':               /* Clear part of line	 */
+ 		gc_clear_line(gc_x, gc_y, gc_par[0]);
+@@ -861,26 +919,30 @@ gc_putc_gotpars(unsigned char ch)
+ 		}
+ 		break;
+ 	case 'r':               /* Set scroll region	 */
+-		gc_x = gc_y = 0;
++	{
++		unsigned int rows = vinfo.v_rows - gc_header_rows;
++
++		gc_x = 0;
++		gc_y = gc_header_rows;
+ 		/* ensure top < bottom, and both within limits */
+-		if ((gc_numpars > 0) && (gc_par[0] < vinfo.v_rows)) {
++		if ((gc_numpars > 0) && (gc_par[0] < rows)) {
+ 			gc_scrreg_top = gc_par[0] ? gc_par[0] - 1 : 0;
+ 		} else {
+ 			gc_scrreg_top = 0;
+ 		}
+-		if ((gc_numpars > 1) && (gc_par[1] <= vinfo.v_rows) && (gc_par[1] > gc_par[0])) {
++		if ((gc_numpars > 1) && (gc_par[1] <= rows) && (gc_par[1] > gc_par[0])) {
+ 			gc_scrreg_bottom = gc_par[1];
+-			if (gc_scrreg_bottom > vinfo.v_rows) {
+-				gc_scrreg_bottom = vinfo.v_rows;
+-			}
+ 		} else {
+-			gc_scrreg_bottom = vinfo.v_rows;
++			gc_scrreg_bottom = rows;
+ 		}
++		gc_scrreg_top += gc_header_rows;
++		gc_scrreg_bottom += gc_header_rows;
+ 		if (gc_relative_origin) {
+ 			gc_y = gc_scrreg_top;
+ 		}
+ 		break;
+ 	}
++	}
+ }
+ 
+ static void
+@@ -893,12 +955,14 @@ gc_putc_normal(unsigned char ch)
+ 	case '\b':              /* Backspace		 */
+ 		if (gc_hanging_cursor) {
+ 			gc_hanging_cursor = 0;
+-		} else if (gc_x > 0) {
++		} else if (gc_x > gc_left) {
+ 			gc_x--;
+ 		}
+ 		break;
+ 	case '\t':              /* Tab			 */
+-		if (gc_buffer_tab_stops) {
++		if (gc_page) {
++			gc_x = MIN(gc_left + ((gc_x - gc_left) / 8 + 1) * 8, gc_right - 1);
++		} else if (gc_buffer_tab_stops) {
+ 			while (gc_x < vinfo.v_columns && !gc_is_tab_stop(++gc_x)) {
+ 				;
+ 			}
+@@ -911,15 +975,10 @@ gc_putc_normal(unsigned char ch)
+ 	case 0x0b:
+ 	case 0x0c:
+ 	case '\n':              /* Line feed		 */
+-		if (gc_y >= gc_scrreg_bottom - 1) {
+-			gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-			gc_y = gc_scrreg_bottom - 1;
+-		} else {
+-			gc_y++;
+-		}
++		gc_line_feed();
+ 		break;
+ 	case '\r':              /* Carriage return	 */
+-		gc_x = 0;
++		gc_x = gc_left;
+ 		gc_hanging_cursor = 0;
+ 		break;
+ 	case 0x0e:  /* Select G1 charset (Control-N) */
+@@ -939,18 +998,19 @@ gc_putc_normal(unsigned char ch)
+ 	default:
+ 		if (ch >= ' ') {
+ 			if (gc_hanging_cursor) {
+-				gc_x = 0;
+-				if (gc_y >= gc_scrreg_bottom - 1) {
+-					gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-					gc_y = gc_scrreg_bottom - 1;
++				gc_hanging_cursor = 0;
++				if (gc_page) {
++					if (gc_page_wrap(ch)) {
++						break;
++					}
+ 				} else {
+-					gc_y++;
++					gc_x = 0;
++					gc_line_feed();
+ 				}
+-				gc_hanging_cursor = 0;
+ 			}
+ 			gc_paint_char(gc_x, gc_y, (ch >= 0x60 && ch <= 0x7f) ? ch + gc_charset[gc_charset_select]
+ 			    : ch, gc_attr);
+-			if (gc_x == vinfo.v_columns - 1) {
++			if (gc_x == (gc_page ? gc_right : vinfo.v_columns) - 1) {
+ 				gc_hanging_cursor = gc_wrap_mode;
+ 			} else {
+ 				gc_x++;
+@@ -979,7 +1039,9 @@ static void
+ gc_reset_screen(void)
+ {
+ 	gc_reset_vt100();
+-	gc_x = gc_y = 0;
++	gc_x = 0;
++	gc_y = gc_header_rows;
++	gc_page_reset();
+ }
+ 
+ static void
+@@ -1021,7 +1083,7 @@ static void
+ gc_reset_vt100(void)
+ {
+ 	gc_reset_tabs();
+-	gc_scrreg_top    = 0;
++	gc_scrreg_top    = gc_header_rows;
+ 	gc_scrreg_bottom = vinfo.v_rows;
+ 	gc_attr = ATTR_NONE;
+ 	gc_charset[0] = gc_charset[1] = 0;
+@@ -1252,6 +1314,535 @@ gc_update_color(int color, boolean_t fore)
+ 	gc_ops.update_color(color, fore);
+ }
+ 
++/*
++ * Boot header
++ * -----------
++ * The boot loader leaves the mascot at the top right of the screen.  The rows
++ * beside it hold what uname and the boot messages say about this machine, and
++ * the terminal starts below them.  The layout is shared with U-Boot, see
++ * patches/u-boot-boot-screen.patch.
++ */
++#define GC_HEADER_ROWS          20
++#define GC_HEADER_MIN_WIDTH     1024
++#define GC_HEADER_MIN_HEIGHT    600
++#define GC_HEADER_RULE          4               /* pixels, the seven stripes under the header; a blank row follows */
++#define GC_HEADER_MARGIN        320             /* pixels, from the right edge: where text must end */
++#define GC_HEADER_TITLES        2               /* System and Kernel: centred, large */
++#define GC_HEADER_TITLE_Y       24
++#define GC_HEADER_TITLE_STEP    40
++#define GC_HEADER_LEFT          32              /* pixels, as U-Boot's PD_MARGIN */
++#define GC_HEADER_ITEMS_Y       120             /* the other lines: two columns of five */
++#define GC_HEADER_ITEM_STEP     34              /* two lines of text */
++#define GC_HEADER_ITEM_ROWS     5
++#define GC_HEADER_COLUMN        480             /* widest column, in pixels */
++#define GC_HEADER_LABEL         80              /* pixels */
++#define GC_HEADER_TEXT          96
++
++static const uint32_t gc_header_stripes[] = {
++	0x00FFFFFF, 0x00FCEF70, 0x008ADFF9, 0x0084D45A, 0x00C2A6F2, 0x00D64A30, 0x004668EC
++};
++
++static const char *const gc_header_labels[VC_BOOT_HEADER_COUNT] = {
++	[VC_BOOT_HEADER_SYSTEM]  = "System",
++	[VC_BOOT_HEADER_KERNEL]  = "Kernel",
++	[VC_BOOT_HEADER_BUILD]   = "Build",
++	[VC_BOOT_HEADER_CONFIG]  = "Config",
++	[VC_BOOT_HEADER_BOARD]   = "Board",
++	[VC_BOOT_HEADER_CPU]     = "CPU",
++	[VC_BOOT_HEADER_MEMORY]  = "Memory",
++	[VC_BOOT_HEADER_DISPLAY] = "Display",
++	[VC_BOOT_HEADER_CARD]    = "SD card",
++	[VC_BOOT_HEADER_ROOT]    = "Root",
++	[VC_BOOT_HEADER_USB]     = "USB",
++	[VC_BOOT_HEADER_NETWORK] = "Network",
++};
++
++static char gc_header_text[VC_BOOT_HEADER_COUNT][GC_HEADER_TEXT];
++static uint32_t *gc_header_picture;
++static unsigned int gc_header_picture_width;
++
++static void
++gc_header_setup(void)
++{
++	uint32_t want = 1;
++
++	PE_parse_boot_argn("pdheader", &want, sizeof(want));
++	gc_header_rows = (want && vinfo.v_depth == 32 &&
++	    vinfo.v_width >= GC_HEADER_MIN_WIDTH &&
++	    vinfo.v_height >= GC_HEADER_MIN_HEIGHT) ? GC_HEADER_ROWS : 0;
++}
++
++static uint32_t *
++gc_header_pixel(unsigned int x, unsigned int y)
++{
++	return (uint32_t *)(vinfo.v_baseaddr + y * vinfo.v_rowbytes) + x;
++}
++
++/*
++ * The loader's header, mascot and detected hardware, is only in the framebuffer:
++ * keep it for when the screen comes back from a client
++ */
++static void
++gc_header_save_picture(void)
++{
++	const unsigned int height = (GC_HEADER_ROWS - 1) * ISO_CHAR_HEIGHT;
++	uint32_t *picture;
++
++	if (gc_header_picture || !gc_header_rows || !vm_initialized) {
++		return;
++	}
++	picture = kalloc_data(vinfo.v_width * height * sizeof(uint32_t), Z_WAITOK);
++	if (picture == NULL) {
++		return;
++	}
++	for (unsigned int y = 0; y < height; y++) {
++		memcpy(picture + y * vinfo.v_width, gc_header_pixel(0, y),
++		    vinfo.v_width * sizeof(uint32_t));
++	}
++	gc_header_picture_width = (unsigned int)vinfo.v_width;
++	gc_header_picture = picture;
++}
++
++/* Everything the kernel knows by itself; drivers report the rest */
++static void
++gc_header_refresh(void)
++{
++	const char *build = strnstr(version, ": ", sizeof(gc_header_text[0]));
++	const char *config = strrchr(version, '/');
++	DTEntry root;
++	void const *model;
++	unsigned int size;
++
++	strlcpy(gc_header_text[VC_BOOT_HEADER_SYSTEM], "PureDarwin 2026.12.1", GC_HEADER_TEXT);
++	if (build != NULL) {
++		const char *xnu = strnstr(build, "xnu-", 128);
++		const char *end = strchr(build, ';');
++		int length = 0;
++
++		/* "xnu-12377.121.6~1/RELEASE_ARM64_BCM2837", without the build's ~1 */
++		while (xnu != NULL && xnu + length < config && xnu[length] != '~') {
++			length++;
++		}
++		snprintf(gc_header_text[VC_BOOT_HEADER_KERNEL], GC_HEADER_TEXT, "Darwin %s  %.*s",
++		    osrelease, length, xnu ? xnu : "");
++		snprintf(gc_header_text[VC_BOOT_HEADER_BUILD], GC_HEADER_TEXT, "%.*s",
++		    end ? (int)(end - build - 2) : 0, build + 2);
++	}
++	if (config != NULL) {
++		uint32_t retry = 0;
++
++		/* the loader's word for a start without radios and sound, after one that did not finish */
++		PE_parse_boot_argn("pdretry", &retry, sizeof(retry));
++		snprintf(gc_header_text[VC_BOOT_HEADER_CONFIG], GC_HEADER_TEXT, "%s  arm64%s", config + 1,
++		    retry ? "  reduced start" : "");
++	}
++	if (SecureDTLookupEntry(NULL, "/", &root) == kSuccess &&
++	    SecureDTGetProperty(root, "model", &model, &size) == kSuccess && size != 0) {
++		snprintf(gc_header_text[VC_BOOT_HEADER_BOARD], GC_HEADER_TEXT, "%.*s", (int)size, (const char *)model);
++	}
++	snprintf(gc_header_text[VC_BOOT_HEADER_CPU], GC_HEADER_TEXT, "Cortex-A53  %d of %d cores running",
++	    MAX(machine_info.logical_cpu, 1), ml_get_cpu_count());
++	if (max_mem != 0) {
++		snprintf(gc_header_text[VC_BOOT_HEADER_MEMORY], GC_HEADER_TEXT, "%llu MB", max_mem >> 20);
++	}
++	if (rootdevice[0] != 0) {
++		strlcpy(gc_header_text[VC_BOOT_HEADER_ROOT], rootdevice, GC_HEADER_TEXT);
++	}
++	snprintf(gc_header_text[VC_BOOT_HEADER_DISPLAY], GC_HEADER_TEXT, "%u x %u, %u bits",
++	    vinfo.v_width, vinfo.v_height, vinfo.v_depth);
++}
++
++/* How much of the text goes on its first line: up to a space, if it has one */
++static unsigned int
++gc_header_break(const char *text, unsigned int columns)
++{
++	unsigned int length = (unsigned int)strlen(text);
++
++	if (length <= columns) {
++		return length;
++	}
++	for (unsigned int i = columns; i > 0; i--) {
++		if (text[i] == ' ') {
++			return i;
++		}
++	}
++	return columns;
++}
++
++/* Draws length characters in the 8x16 font, scaled, and blanks what is left up to the end */
++static void
++gc_header_puts(unsigned int x, unsigned int end, unsigned int y, unsigned int scale,
++    uint32_t color, boolean_t bold, const char *text, unsigned int length)
++{
++	for (; x + ISO_CHAR_WIDTH * scale <= end; x += ISO_CHAR_WIDTH * scale) {
++		const unsigned char *glyph = iso_font + ' ' * ISO_CHAR_HEIGHT;
++
++		if (length != 0 && *text != 0) {
++			glyph = iso_font + (unsigned char)*text++ * ISO_CHAR_HEIGHT;
++			length--;
++		}
++
++		for (unsigned int row = 0; row < ISO_CHAR_HEIGHT * scale; row++) {
++			uint32_t *pixel = gc_header_pixel(x, y + row);
++			unsigned int bits = glyph[row / scale];
++
++			if (bold) {
++				bits |= bits << 1;
++			}
++			for (unsigned int column = 0; column < ISO_CHAR_WIDTH * scale; column++) {
++				pixel[column] = (bits >> (column / scale)) & 1 ? color : 0;
++			}
++		}
++	}
++}
++
++static void
++gc_header_line(unsigned int line)
++{
++	/* the order of the two columns: the machine, then the system running on it */
++	static const uint8_t places[VC_BOOT_HEADER_COUNT] = {
++		[VC_BOOT_HEADER_BOARD] = 0, [VC_BOOT_HEADER_CPU] = 1, [VC_BOOT_HEADER_MEMORY] = 2,
++		[VC_BOOT_HEADER_DISPLAY] = 3, [VC_BOOT_HEADER_CARD] = 4, [VC_BOOT_HEADER_BUILD] = 5,
++		[VC_BOOT_HEADER_CONFIG] = 6, [VC_BOOT_HEADER_ROOT] = 7, [VC_BOOT_HEADER_USB] = 8,
++		[VC_BOOT_HEADER_NETWORK] = 9,
++	};
++	const unsigned int end = (unsigned int)vinfo.v_width - GC_HEADER_MARGIN;
++	const unsigned int area = end - GC_HEADER_LEFT;
++	const unsigned int column = MIN(area / 2, GC_HEADER_COLUMN);
++	const char *text = gc_header_text[line];
++	unsigned int x, y, length;
++	uint32_t color;
++
++	/* U-Boot already wrote what it detected; a driver replaces it */
++	if (text[0] == 0) {
++		return;
++	}
++
++	if (line < GC_HEADER_TITLES) {
++		char title[GC_HEADER_TEXT];
++		unsigned int scale;
++
++		snprintf(title, sizeof(title), "%s  %s", gc_header_labels[line], text);
++		length = (unsigned int)strlen(title);
++		scale = length * ISO_CHAR_WIDTH * 2 <= area ? 2 : 1;
++		x = GC_HEADER_LEFT + (area - MIN(length * ISO_CHAR_WIDTH * scale, area)) / 2;
++		y = GC_HEADER_TITLE_Y + line * GC_HEADER_TITLE_STEP;
++		gc_header_puts(0, x, y, 2, 0, FALSE, "", 0);
++		gc_header_puts(x, end, y, scale, gc_header_stripes[line], FALSE, title, length);
++		return;
++	}
++	color = gc_header_stripes[(places[line] + GC_HEADER_TITLES) % ARRAY_COUNT(gc_header_stripes)];
++	x = GC_HEADER_LEFT + area / 2 + (places[line] / GC_HEADER_ITEM_ROWS) * column - column;
++	y = GC_HEADER_ITEMS_Y + places[line] % GC_HEADER_ITEM_ROWS * GC_HEADER_ITEM_STEP;
++	gc_header_puts(x, x + GC_HEADER_LABEL, y, 1, color, TRUE, gc_header_labels[line], GC_HEADER_LABEL);
++	/* a long text goes on below, where every line has room for it */
++	length = gc_header_break(text, (column - GC_HEADER_LABEL - 16) / ISO_CHAR_WIDTH);
++	gc_header_puts(x + GC_HEADER_LABEL, x + column - 16, y, 1, color, FALSE, text, length);
++	text += length;
++	text += *text == ' ';
++	gc_header_puts(x + GC_HEADER_LABEL, x + column - 16, y + ISO_CHAR_HEIGHT, 1, color, FALSE,
++	    text, GC_HEADER_TEXT);
++}
++
++static void
++gc_header_draw(void)
++{
++	const unsigned int height = (GC_HEADER_ROWS - 1) * ISO_CHAR_HEIGHT;
++	spl_t s;
++
++	if (!gc_header_rows) {
++		return;
++	}
++	gc_header_refresh();
++	s = splhigh();
++	VCPUTC_LOCK_LOCK();
++	if (gc_header_picture && gc_header_picture_width == vinfo.v_width) {
++		for (unsigned int y = 0; y < height - GC_HEADER_RULE; y++) {
++			memcpy(gc_header_pixel(0, y), gc_header_picture + y * gc_header_picture_width,
++			    gc_header_picture_width * sizeof(uint32_t));
++		}
++	}
++	for (unsigned int y = height - GC_HEADER_RULE; y < height; y++) {
++		uint32_t *pixel = gc_header_pixel(0, y);
++
++		for (unsigned int x = 0; x < vinfo.v_width; x++) {
++			pixel[x] = gc_header_stripes[x * ARRAY_COUNT(gc_header_stripes) / vinfo.v_width];
++		}
++	}
++	for (unsigned int line = 0; line < VC_BOOT_HEADER_COUNT; line++) {
++		gc_header_line(line);
++	}
++	gc_page_draw();
++	VCPUTC_LOCK_UNLOCK();
++	splx(s);
++}
++
++/*
++ * Boot log pages
++ * --------------
++ */
++#define GC_PAGE_GAP             2               /* columns, around the line between the halves */
++#define GC_PAGE_BADGE           4               /* columns, the number at the right corner of each half */
++#define GC_PAGE_INDENT          2               /* columns, where a wrapped line goes on */
++#define GC_PAGE_WORD            40              /* longest word moved whole to the next line */
++#define GC_PAGE_OLD             0x005F5F5F      /* text of the pages before these two */
++#define GC_PAGE_LINE            0x003C3C3C
++
++static unsigned int vc_margin;
++
++/* The first column of page's half, and the columns of text in each */
++static unsigned int
++gc_page_left(unsigned int page)
++{
++	return (page & 1) ? 0 : (vinfo.v_columns - GC_PAGE_GAP) / 2 + GC_PAGE_GAP;
++}
++
++static unsigned int
++gc_page_columns(void)
++{
++	return (vinfo.v_columns - GC_PAGE_GAP) / 2 - GC_PAGE_BADGE - 1;
++}
++
++static void
++gc_page_fill(unsigned int x, unsigned int y, unsigned int width, unsigned int height, uint32_t color)
++{
++	for (unsigned int row = 0; row < height; row++) {
++		uint32_t *pixel = gc_header_pixel(x, y + row);
++
++		for (unsigned int column = 0; column < width; column++) {
++			pixel[column] = color;
++		}
++	}
++}
++
++/* The page's number: filled while it is being written, outlined before and after */
++static void
++gc_page_number(unsigned int page, boolean_t filled)
++{
++	const uint32_t color = gc_header_stripes[(page - 1) % ARRAY_COUNT(gc_header_stripes)];
++	const unsigned int x = (vc_margin + gc_page_left(page) + gc_page_columns() + 1) * ISO_CHAR_WIDTH;
++	const unsigned int y = gc_header_rows * ISO_CHAR_HEIGHT;
++	const unsigned int width = GC_PAGE_BADGE * ISO_CHAR_WIDTH;
++	const unsigned int height = ISO_CHAR_HEIGHT + 12;
++	char text[12];
++	unsigned int start;
++
++	/* four digits fit; after 9999 the count goes on without the first ones */
++	snprintf(text, sizeof(text), "%u", page % 10000);
++	start = x + (width - (unsigned int)strlen(text) * ISO_CHAR_WIDTH) / 2;
++	gc_page_fill(x, y, width, height, color);
++	if (!filled) {
++		gc_page_fill(x + 2, y + 2, width - 4, height - 4, 0);
++	}
++	for (unsigned int i = 0; text[i] != 0; i++, start += ISO_CHAR_WIDTH) {
++		const unsigned char *glyph = iso_font + (unsigned char)text[i] * ISO_CHAR_HEIGHT;
++
++		for (unsigned int row = 0; row < ISO_CHAR_HEIGHT; row++) {
++			uint32_t *pixel = gc_header_pixel(start, y + 6 + row);
++
++			for (unsigned int column = 0; column < ISO_CHAR_WIDTH; column++) {
++				if ((glyph[row] >> column) & 1) {
++					pixel[column] = filled ? 0 : color;
++				}
++			}
++		}
++	}
++}
++
++/* Blanks one row of the page being written, on the screen and in the text buffer */
++static void
++gc_page_clear_row(unsigned int row)
++{
++	gc_page_fill((vc_margin + gc_left) * ISO_CHAR_WIDTH, row * ISO_CHAR_HEIGHT,
++	    (gc_right - gc_left) * ISO_CHAR_WIDTH, ISO_CHAR_HEIGHT, 0);
++	if (row < gc_buffer_rows && gc_right <= gc_buffer_columns) {
++		uint32_t index = row * gc_buffer_columns + gc_left;
++
++		memset(gc_buffer_attributes + index, ATTR_NONE, gc_right - gc_left);
++		memset(gc_buffer_characters + index, ' ', gc_right - gc_left);
++		memset(gc_buffer_colorcodes + index, gc_color_code, gc_right - gc_left);
++	}
++}
++
++/* The cursor came to a new row: blank it, and draw the line that parts new text from old below it */
++static void
++gc_page_row(void)
++{
++	gc_page_clear_row(gc_y);
++	if (gc_page > 2 && gc_y + 1 < gc_scrreg_bottom) {
++		gc_page_clear_row(gc_y + 1);
++		gc_page_fill((vc_margin + gc_left) * ISO_CHAR_WIDTH, (gc_y + 1) * ISO_CHAR_HEIGHT + 7,
++		    (gc_right - gc_left) * ISO_CHAR_WIDTH, 2,
++		    gc_header_stripes[(gc_page - 1) % ARRAY_COUNT(gc_header_stripes)]);
++	}
++}
++
++/* Two new pages: both halves get their numbers, and what they hold becomes old text */
++static void
++gc_page_spread(void)
++{
++	const unsigned int columns = gc_page_columns();
++
++	for (unsigned int page = gc_page; page < gc_page + 2 && gc_page > 1; page++) {
++		const unsigned int left = gc_page_left(page);
++		const unsigned int x = (vc_margin + left) * ISO_CHAR_WIDTH;
++
++		for (unsigned int row = gc_header_rows; row < vinfo.v_rows; row++) {
++			const char *text = "";
++
++			if (row < gc_buffer_rows && left + columns <= gc_buffer_columns) {
++				text = (const char *)gc_buffer_characters + row * gc_buffer_columns + left;
++			}
++			gc_header_puts(x, x + columns * ISO_CHAR_WIDTH, row * ISO_CHAR_HEIGHT, 1,
++			    GC_PAGE_OLD, FALSE, text, columns);
++		}
++	}
++	gc_page_number(gc_page, TRUE);
++	gc_page_number(gc_page + 1, FALSE);
++}
++
++/* The page is full: go on at the top of the next, always from left to right */
++static void
++gc_page_turn(void)
++{
++	const unsigned int column = gc_x - gc_left;
++
++	gc_page++;
++	gc_left = gc_page_left(gc_page);
++	gc_right = gc_left + gc_page_columns();
++	gc_x = gc_left + column;
++	gc_y = gc_scrreg_top;
++	if (gc_page & 1) {
++		gc_page_spread();
++	} else {
++		gc_page_number(gc_page - 1, FALSE);
++		gc_page_number(gc_page, TRUE);
++	}
++	gc_page_row();
++}
++
++static void
++gc_line_feed(void)
++{
++	if (gc_y < gc_scrreg_bottom - 1) {
++		gc_y++;
++		if (gc_page) {
++			gc_page_row();
++		}
++	} else if (gc_page) {
++		gc_page_turn();
++	} else {
++		gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
++		gc_y = gc_scrreg_bottom - 1;
++	}
++}
++
++/*
++ * The row is full and ch comes next: go on below, indented, with the word that
++ * did not fit.  TRUE if ch was the space between two words, which nobody needs.
++ */
++static boolean_t
++gc_page_wrap(unsigned char ch)
++{
++	unsigned char word[GC_PAGE_WORD];
++	unsigned int length = 0;
++
++	if (ch != ' ' && gc_y < gc_buffer_rows && gc_right <= gc_buffer_columns) {
++		const unsigned char *end = gc_buffer_characters + gc_y * gc_buffer_columns + gc_right;
++
++		while (length < GC_PAGE_WORD && end[-1 - (int)length] != ' ') {
++			length++;
++		}
++		if (length == GC_PAGE_WORD) {
++			length = 0;     /* a longer one is cut */
++		}
++		memcpy(word, end - length, length);
++		for (unsigned int i = 0; i < length; i++) {
++			gc_paint_char(gc_right - length + i, gc_y, ' ', ATTR_NONE);
++		}
++	}
++	gc_x = gc_left;
++	gc_line_feed();
++	gc_x += GC_PAGE_INDENT;
++	for (unsigned int i = 0; i < length; i++) {
++		gc_paint_char(gc_x++, gc_y, word[i], gc_attr);
++	}
++	return ch == ' ';
++}
++
++/* A cleared screen starts again at page 1 */
++static void
++gc_page_reset(void)
++{
++	gc_page = gc_header_rows ? 1 : 0;
++	gc_left = 0;
++	gc_right = gc_page ? gc_page_columns() : vinfo.v_columns;
++}
++
++static void
++gc_page_draw(void)
++{
++	if (gc_page) {
++		gc_page_fill((vc_margin + gc_page_left(2) - GC_PAGE_GAP / 2) * ISO_CHAR_WIDTH - 1,
++		    gc_header_rows * ISO_CHAR_HEIGHT, 2,
++		    (vinfo.v_rows - gc_header_rows) * ISO_CHAR_HEIGHT, GC_PAGE_LINE);
++		gc_page_spread();
++	}
++}
++
++/* The boot log is over: a program draws on the terminal, which gets the full width */
++static void
++gc_page_end(void)
++{
++	if (gc_page) {
++		gc_page = 0;
++		gc_left = 0;
++		gc_right = vinfo.v_columns;
++		gc_clear_screen(0, gc_header_rows, gc_header_rows, vinfo.v_rows, 2);
++		gc_x = 0;
++		gc_y = gc_header_rows;
++		gc_hanging_cursor = 0;
++	}
++}
++
++/* For the drivers: what was found on one of the header's lines */
++void
++vc_boot_header_set(unsigned int line, const char *text)
++{
++	spl_t s;
++
++	if (line >= VC_BOOT_HEADER_COUNT || !gc_initialized) {
++		return;
++	}
++	gc_header_refresh();
++	s = splhigh();
++	VCPUTC_LOCK_LOCK();
++	strlcpy(gc_header_text[line], text, GC_HEADER_TEXT);
++	if (gc_enabled && gc_header_rows && !gc_panic_muted) {
++		gc_header_line(line);
++		gc_header_line(VC_BOOT_HEADER_CPU);
++		gc_header_line(VC_BOOT_HEADER_MEMORY);
++		gc_header_line(VC_BOOT_HEADER_ROOT);
++	}
++	VCPUTC_LOCK_UNLOCK();
++	splx(s);
++}
++
++/* bsd_init, once it knows the root device */
++void
++vc_boot_header_root(void)
++{
++	vc_boot_header_set(VC_BOOT_HEADER_ROOT, rootdevice);
++}
++
++/* The size of the terminal: the screen without its margins and the header */
++void
++vc_console_size(unsigned short *columns, unsigned short *rows)
++{
++	*columns = (unsigned short)vinfo.v_columns;
++	*rows = (unsigned short)(vinfo.v_rows - gc_header_rows);
++}
++
+ extern void serial_putc(char);
+ 
+ // draws without the uart mirror, for text the uart already printed
+@@ -1260,8 +1851,14 @@ vc_draw_char(char c)
+ {
+ 	if (gc_initialized && gc_enabled && !gc_panic_muted) {
+ 	    spl_t s;
++	    boolean_t locked = TRUE;
+ 	    s = splhigh();
+-		VCPUTC_LOCK_LOCK();
++		/* The other cpus are stopped, and this one may hold the lock: a panic never waits for it */
++		if (panic_active()) {
++			locked = lck_ticket_lock_try(&vcputc_lock, &vconsole_lck_grp);
++		} else {
++			VCPUTC_LOCK_LOCK();
++		}
+ 		if (gc_enabled) {
+ 			gc_hide_cursor(gc_x, gc_y);
+ 			gc_putchar(c);
+@@ -1270,7 +1867,9 @@ vc_draw_char(char c)
+ #if SCHED_HYGIENE_DEBUG
+ 		abandon_preemption_disable_measurement();
+ #endif /* SCHED_HYGIENE_DEBUG */
+-		VCPUTC_LOCK_UNLOCK();
++		if (locked) {
++			VCPUTC_LOCK_UNLOCK();
++		}
+ 		splx(s);
+ 	}
+ }
+@@ -1329,6 +1928,11 @@ static uint32_t vc_colors[8][4] = {
+ static uint32_t vc_color_fore = 0;
+ static uint32_t vc_color_back = 0;
+ 
++/* Columns left free at each side, and as many pixels below the last row: displays may crop the edges */
++#define VC_MARGIN               4
++#define VC_MARGIN_MIN_WIDTH     640
++static unsigned int vc_margin;
++
+ /*
+  * New Rendering code from Michel Pollet
+  */
+@@ -1479,7 +2083,7 @@ vc_paint_char_8(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+ 	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH));
++	    ((vc_margin + xx) * ISO_CHAR_WIDTH));
+ 
+ 	if (!attrs) {
+ 		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attr? FLY !*/
+@@ -1547,7 +2151,7 @@ vc_paint_char_16(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+ 	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH * 2));
++	    ((vc_margin + xx) * ISO_CHAR_WIDTH * 2));
+ 
+ 	if (!attrs) {
+ 		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
+@@ -1617,7 +2221,7 @@ vc_paint_char_32(unsigned int xx, unsigned int yy, unsigned char ch, int attrs,
+ 	}
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+ 	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx * ISO_CHAR_WIDTH * 4));
++	    ((vc_margin + xx) * ISO_CHAR_WIDTH * 4));
+ 
+ 	if (!attrs) {
+ 		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
+@@ -1769,7 +2373,7 @@ vc_reverse_cursor(unsigned int xx, unsigned int yy)
+ 
+ 	where = (uint32_t*)(vinfo.v_baseaddr +
+ 	    (yy * ISO_CHAR_HEIGHT * vinfo.v_rowbytes) +
+-	    (xx /** ISO_CHAR_WIDTH*/ * vinfo.v_depth));
++	    ((vc_margin + xx) /** ISO_CHAR_WIDTH*/ * vinfo.v_depth));
+ 	for (line = 0; line < ISO_CHAR_HEIGHT; line++) {
+ 		switch (vinfo.v_depth) {
+ 		case 8:
+@@ -2863,8 +3467,9 @@ gc_pause( boolean_t pause, boolean_t graphics_now )
+ static void
+ vc_initialize(__unused struct vc_info * vinfo_p)
+ {
+-	vinfo.v_rows = vinfo.v_height / ISO_CHAR_HEIGHT;
+-	vinfo.v_columns = vinfo.v_width / ISO_CHAR_WIDTH;
++	vc_margin = vinfo.v_width >= VC_MARGIN_MIN_WIDTH ? VC_MARGIN : 0;
++	vinfo.v_rows = vinfo.v_height / ISO_CHAR_HEIGHT - vc_margin * ISO_CHAR_WIDTH / ISO_CHAR_HEIGHT;
++	vinfo.v_columns = vinfo.v_width / ISO_CHAR_WIDTH - 2 * vc_margin;
+ 	vinfo.v_rowscanbytes = ((vinfo.v_depth + 7) / 8) * vinfo.v_width;
+ 	vc_uiscale = vinfo.v_scale;
+ 	if (vc_uiscale > kMaxProgressData) {
+@@ -2919,6 +3524,24 @@ vc_panic_takeover(void)
+ {
+ 	vm_offset_t base = vc_panic_fb.base;
+ 
++	/*
++	 * Before a display driver there is only the firmware's framebuffer. A panic
++	 * that comes before the console took the screen would leave the loader's
++	 * last picture there, with no word of what happened.
++	 */
++	if (base == 0 && gc_initialized && !gc_enabled && !gc_acquired && !gc_panic_console &&
++	    vinfo.v_baseaddr != 0 && vinfo.v_depth != 0) {
++		gc_panic_console = TRUE;
++		vc_progress_enable = FALSE;
++		gc_reset_screen();
++		gc_ops.clear_screen(0, 0, gc_header_rows, vinfo.v_rows, 2);
++		gc_page_draw();
++		gc_enabled = TRUE;
++		disableConsoleOutput = FALSE;
++		(void)switch_to_video_console();
++		return;
++	}
++
+ 	// the font must already be rendered for 32 bit pixels
+ 	if (base == 0 || gc_panic_console || !gc_initialized || vc_rendered_font == NULL ||
+ 	    vc_rendered_char_size != ISO_CHAR_HEIGHT * ISO_CHAR_WIDTH * 4) {
+@@ -2947,6 +3570,8 @@ vc_panic_takeover(void)
+ 	gc_ops.show_cursor  = vc_reverse_cursor;
+ 	gc_ops.update_color = vc_update_color;
+ 	gc_ops.initialize(&vinfo);
++	gc_header_rows = 0;     // the report needs every row
++	gc_page = gc_left = 0;
+ 
+ 	// the old text buffer has the firmware console's size, leak it rather than free it here
+ 	gc_buffer_attributes = NULL;
+@@ -2960,6 +3585,11 @@ vc_panic_takeover(void)
+ 	gc_reset_vt100();
+ 	gc_x = gc_y = 0;
+ 	gc_ops.clear_screen(0, 0, 0, vinfo.v_rows, 2);
++	if (vc_margin != 0) {   // the same margin above the first row
++		vinfo.v_baseaddr += vc_margin * ISO_CHAR_WIDTH * vinfo.v_rowbytes;
++		vinfo.v_rows -= vc_margin * ISO_CHAR_WIDTH / ISO_CHAR_HEIGHT;
++		gc_reset_vt100();
++	}
+ 	gc_enabled = TRUE;
+ 	disableConsoleOutput = FALSE;
+ 	// serial=3 leaves the console on the uart, vcputc mirrors to it anyway
+@@ -3051,13 +3681,17 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 			gc_acquired = TRUE;
+ 		} else {
+ 			if (makeMapping) {
+-#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
++#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || defined(BCM2837)
+ 				/*
+ 				 * Framebuffers would normally use VM_WIMG_RT, which
+ 				 * io_map doesn't support.  However this buffer is set up
+ 				 * by the bootloader and doesn't require D$ cleaning, so
+ 				 * VM_WIMG_RT and VM_WIMG_WCOMB are functionally
+ 				 * equivalent.
++				 *
++				 * BCM2837: VM_WIMG_IO is Device memory, where the
++				 * Cortex-A53 takes an alignment fault on the DC ZVA
++				 * of memset() and on every unaligned access.
+ 				 */
+ 				unsigned int flags = VM_WIMG_WCOMB;
+ #else
+diff --git a/src/Kernel/xnu/osfmk/vm/vm_compressor.c b/src/Kernel/xnu/osfmk/vm/vm_compressor.c
+index e9a562a..11e73a9 100644
+--- a/src/Kernel/xnu/osfmk/vm/vm_compressor.c
++++ b/src/Kernel/xnu/osfmk/vm/vm_compressor.c
+@@ -2858,13 +2858,14 @@ compressor_needs_to_swap()
+ 		}
+ 	}
+ 
++	bool compressor_is_thrashing = false;
+ #if (XNU_TARGET_OS_OSX && __arm64__)
+ 	/*
+ 	 * Thrashing detection disabled.
+ 	 */
+ #else /* (XNU_TARGET_OS_OSX && __arm64__) */
+ 
+-	bool compressor_is_thrashing = vm_compressor_is_thrashing();
++	compressor_is_thrashing = vm_compressor_is_thrashing();
+ 	if (compressor_is_thrashing) {
+ 		should_swap = true;
+ 		vmcs_stats.thrashing_detected++;
 diff --git a/src/Kernel/xnu/pexpert/arm/pe_serial.c b/src/Kernel/xnu/pexpert/arm/pe_serial.c
+index f7b9616..a9d8920 100644
 --- a/src/Kernel/xnu/pexpert/arm/pe_serial.c
 +++ b/src/Kernel/xnu/pexpert/arm/pe_serial.c
-@@ -732,3 +732,157 @@
+@@ -731,6 +731,160 @@ pl011_uart_setup(const DeviceTreeNode *const devicetree_node)
+ 
  #endif /* PL011_UART */
  
 +#if defined(BCM2837)
@@ -177,7 +1796,9 @@ diff --git a/src/Kernel/xnu/pexpert/arm/pe_serial.c b/src/Kernel/xnu/pexpert/arm
 +
 +
  #ifdef DW_APB_UART
-@@ -1244,6 +1398,9 @@
+ 
+ // Synopsys DesignWare APB UART (Allwinner H6/H616/H618), 16550-compatible plus USR busy-detect.
+@@ -1244,6 +1398,9 @@ static const struct {
  #ifdef PL011_UART
  	{ .compatible = "arm,pl011", .setup = pl011_uart_setup },
  #endif // PL011_UART
@@ -187,430 +1808,29 @@ diff --git a/src/Kernel/xnu/pexpert/arm/pe_serial.c b/src/Kernel/xnu/pexpert/arm
  #ifdef DW_APB_UART
  	{ .compatible = "snps,dw-apb-uart", .setup = dw_apb_uart_setup },
  	{ .compatible = "nvidia,tegra210-uart", .setup = tegra_uart_setup },
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.cpp
-@@ -1,6 +1,7 @@
- // Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
- #include "PDArmCPU.h"
- #include "PDArmGIC.h"
-+#include "BCM2837LocalIntc.h"
- #include "PDSun50iUSB.h"
- #include <IOKit/IOLib.h>
- #include <IOKit/IOBufferMemoryDescriptor.h>
-@@ -10,6 +11,9 @@
- #include <arm/cpu_topology.h>
-+#include <IOKit/IOMemoryDescriptor.h>
- #include <pexpert/pexpert.h>
+diff --git a/src/Kernel/xnu/pexpert/pexpert/arm/protos.h b/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
+index a91fbee..047bf3d 100644
+--- a/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
++++ b/src/Kernel/xnu/pexpert/pexpert/arm/protos.h
+@@ -50,7 +50,8 @@ typedef enum serial_device {
+ 	SERIAL_DCC_UART=0x8,
+ 	SERIAL_DW_APB_UART=0x10,
+ 	SERIAL_PD_RAMLOG=0x20,
+-	SERIAL_PD_GENI=0x40
++	SERIAL_PD_GENI=0x40,
++	SERIAL_BCM2837_MINIUART=0x80
+ } serial_device_t;
  
-+bool pd_platform_is_bcm2837(void);
-+
- #define PD_LOG(...) do { if (ml_get_interrupts_enabled()) { IOLog(__VA_ARGS__); } } while (0)
+ kern_return_t serial_irq_enable(serial_device_t device);
+diff --git a/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h b/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
+index 9a0eac0..4c51889 100644
+--- a/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
++++ b/src/Kernel/xnu/pexpert/pexpert/arm64/BCM2837.h
+@@ -6,6 +6,7 @@
+ #define NO_MONITOR 1
+ #define NO_ECORE 1
  
- // PSCI 0.2+: CPU_ON takes the target MPIDR, a physical entry point and a context id.
-@@ -24,7 +28,29 @@
- 
- static IOCPUInterruptController *gPDCpuIC;
- static unsigned int gPDCpuCount = 1;
-+static IOMemoryMap *gPDBcm2837SpinTableMap;
-+static volatile uint64_t *gPDBcm2837SpinTable;
- 
-+static volatile uint64_t *
-+pd_bcm2837_spin_table(void)
-+{
-+	if (gPDBcm2837SpinTable == NULL) {
-+		IOMemoryDescriptor *memory = IOMemoryDescriptor::withPhysicalAddress(
-+		    0, 0x1000, kIODirectionInOut);
-+		if (memory == NULL) {
-+			return NULL;
-+		}
-+		gPDBcm2837SpinTableMap = memory->map(kIOMapCopybackCache);
-+		memory->release();
-+		if (gPDBcm2837SpinTableMap == NULL) {
-+			return NULL;
-+		}
-+		gPDBcm2837SpinTable = (volatile uint64_t *)
-+		    (gPDBcm2837SpinTableMap->getVirtualAddress() + 0xd8);
-+	}
-+	return gPDBcm2837SpinTable;
-+}
-+
- void
- PDArmCPU::setCPUCount(unsigned int count)
- {
-@@ -391,6 +417,13 @@
- 		return;
- 	}
- 
-+	if (pd_platform_is_bcm2837()) {
-+		/* BCM2837 uses QA7 local interrupts, not an ARM GIC. */
-+		pd_enable_cpu_interrupt(cpuIC, this, pdCpuNumber);
-+		setCPUState(kIOCPUStateRunning);
-+		return;
-+	}
-+
- 	if (pdCpuNumber != 0) {
- 		PDArmGIC_init_cpu(pdCpuNumber);
- 		pd_enable_cpu_interrupt(cpuIC, this, pdCpuNumber);
-@@ -430,8 +463,9 @@
- 		return KERN_FAILURE;
- 	}
- 	// at EL2 on an Apple SoC there is no EL3 monitor: start cores the way iBoot leaves them to be
-+	bool bcm2837 = pd_platform_is_bcm2837();
- 	bool apple_direct = pd_is_apple_soc() && (__builtin_arm_rsr64("CurrentEL") >> 2) == 2;
--	if (!apple_direct && !pd_psci_available()) {
-+	if (!bcm2837 && !apple_direct && !pd_psci_available()) {
- 		PD_LOG("PD-CPU: cpu %u not started, PSCI_VERSION failed\n", pdCpuNumber);
- 		return KERN_FAILURE;
- 	}
-@@ -456,8 +490,10 @@
- 	lit[1] = (uint64_t)arg_paddr;
- 	lit[2] = (uint64_t)start_paddr;
- 	lit[3] = tramp_pa + PD_TRAMP_MARKER_OFF;
--	// a VHE host kernel (EL2) keeps its secondaries at EL2 too: HCR_EL2 E2H | TGE | RW
--	lit[4] = (__builtin_arm_rsr64("CurrentEL") >> 2) == 2 ? ((1ULL << 34) | (1ULL << 27) | (1ULL << 31)) : 0;
-+	// Cortex-A53 reports VH=0; only VHE-capable non-BCM2837 CPUs remain at EL2.
-+	uint64_t mmfr1 = __builtin_arm_rsr64("ID_AA64MMFR1_EL1");
-+	bool vhe_supported = ((mmfr1 >> 8) & 0xf) != 0;
-+	lit[4] = (!bcm2837 && vhe_supported && (__builtin_arm_rsr64("CurrentEL") >> 2) == 2) ? ((1ULL << 34) | (1ULL << 27) | (1ULL << 31)) : 0;
- 	*(volatile uint32_t *)(page + PD_TRAMP_MARKER_OFF) = 0;
- 
- 	// by VA: a phys-mode flush panics for any PA outside the kernel's single physical window
-@@ -470,14 +506,29 @@
- 	flush_dcache64((addr64_t)ml_static_vtop((vm_offset_t)&pd_smp_diag[0]),
- 	    sizeof(pd_smp_diag), 1);
- 
--	if (apple_direct) {
-+	if (bcm2837) {
-+		volatile uint64_t *spin_table = pd_bcm2837_spin_table();
-+		uint32_t core = pdPhysId & 0x3;
-+		if (core == 0 || core >= 4 || spin_table == NULL || spin_table[core] != 0) {
-+			ret = -1;
-+		} else {
-+			/* FDT reg carries cluster Aff1; the firmware spin-table is indexed by Aff0. */
-+			spin_table[core] = tramp_pa;
-+			/* The spin-table is normal RAM: clean the cache line before waking the core. */
-+			flush_dcache64((addr64_t)(uintptr_t)&spin_table[core], sizeof(uint64_t), 0);
-+			__asm__ volatile ("dsb sy" ::: "memory");
-+			__asm__ volatile ("sev");
-+			ret = 0;
-+		}
-+	} else if (apple_direct) {
- 		ret = pd_apple_cpu_start(pdCpuNumber, pdPhysId, tramp_pa) ? 0 : -1;
- 	} else {
- 		ret = pd_psci_call(PSCI_FN64_CPU_ON, pdPhysId, tramp_pa, pdCpuNumber,
- 		    pd_psci_use_smc);
- 	}
--	PD_LOG("PD-CPU: PSCI CPU_ON cpu %u mpidr 0x%x tramp 0x%llx entry 0x%llx args 0x%llx data 0x%llx -> %lld\n",
--	    pdCpuNumber, pdPhysId, (unsigned long long)tramp_pa,
-+	PD_LOG("PD-CPU: cpu %u start via %s mpidr 0x%x tramp 0x%llx entry 0x%llx args 0x%llx data 0x%llx -> %lld\n",
-+	    pdCpuNumber, bcm2837 ? "BCM2837 spin-table" : (apple_direct ? "Apple direct" : "PSCI"),
-+	    pdPhysId, (unsigned long long)tramp_pa,
- 	    (unsigned long long)start_paddr, (unsigned long long)lit[0],
- 	    (unsigned long long)arg_paddr, (long long)ret);
- 
-@@ -492,9 +543,12 @@
- 			}
- 			IOSleep(10);
- 		}
-+		bool marker_reached = (*(volatile uint32_t *)(page + PD_TRAMP_MARKER_OFF) == 0xd1);
- 		PD_LOG("PD-CPU: cpu %u trampoline marker %s after %u ms\n", pdCpuNumber,
--		    (*(volatile uint32_t *)(page + PD_TRAMP_MARKER_OFF) == 0xd1) ? "reached" : "NOT reached",
--		    i * 10);
-+		    marker_reached ? "reached" : "NOT reached", i * 10);
-+		if (!marker_reached) {
-+			ret = -1;
-+		}
- 
- 		for (i = 0; i < 100; i++) {
- 			flush_dcache64((addr64_t)ml_static_vtop((vm_offset_t)&pd_smp_marker),
-@@ -531,7 +585,11 @@
- 	PDArmCPU *t = OSDynamicCast(PDArmCPU, target);
- 
- 	if (t != NULL) {
--		PDArmGIC_send_ipi(t->pdPhysId);
-+		if (pd_platform_is_bcm2837()) {
-+			(void)BCM2837LocalIntc::sendIPI(t->pdPhysId & 0x3);
-+		} else {
-+			PDArmGIC_send_ipi(t->pdPhysId);
-+		}
- 	}
- }
- 
-@@ -552,7 +610,7 @@
- 
- 	// Map this CPU's redistributor frame here, on the boot CPU:
- 	// the secondary reaches initCPU() with interrupts masked, where mapping is not safe
--	if (PDArmGIC_present() && !PDArmGIC_map_cpu(cpu, phys_id)) {
-+	if (!pd_platform_is_bcm2837() && PDArmGIC_present() && !PDArmGIC_map_cpu(cpu, phys_id)) {
- 		PD_LOG("PD-CPU: no redistributor frame for cpu %u\n", cpu);
- 		return false;
- 	}
-@@ -577,11 +635,16 @@
- 		PD_LOG("PD-CPU: ml_processor_register failed for cpu %u\n", cpu);
- 		return false;
- 	}
-+	if (pd_platform_is_bcm2837()) {
-+		BCM2837LocalIntc::setIPIHandler(ipi);
-+	}
- 	if (boot) {
- 		return startCommon();
- 	}
- 
--	setCPUState(kIOCPUStateUninitalized);
-+	if (!pd_platform_is_bcm2837()) {
-+		setCPUState(kIOCPUStateUninitalized);
-+	}
- 	registerService();
- 	return true;
- }
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/CMakeLists.txt
-@@ -8,6 +8,12 @@
-     PDArmGICController.cpp
-     PDAppleAIC.cpp
-     PDBcm2835IC.cpp
-+    BCM2837LocalIntc.cpp
-+    BCM2837InterruptController.cpp
-+    BCM2837ArmIO.cpp
-+    BCM2837Mailbox.cpp
-+    BCM2837SDHCI.cpp
-+    BCM2837SDIODevice.cpp
-     PDSun50iUSB.cpp
-     PDSun50iWatchdog.cpp
-     PDTegraWatchdog.cpp
-@@ -18,3 +24,5 @@
- )
-+target_include_directories(PDArmPlatformExpert PRIVATE
-+    ${CMAKE_CURRENT_SOURCE_DIR}/../../Storage/IOStorageFamily/include)
- 
- install(TARGETS PDArmPlatformExpert DESTINATION System/Library/Extensions COMPONENT BaseSystem)
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/Info.plist
-@@ -20,61 +20,102 @@
- 	<string>1</string>
- 	<key>IOKitPersonalities</key>
- 	<dict>
-+		<key>PureDarwin Raspberry Pi 3 platform</key>
--		<key>PureDarwin Apple ARM platform</key>
- 		<dict>
- 			<key>CFBundleIdentifier</key>
- 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
- 			<key>IOClass</key>
-+			<string>PDArmPlatformExpert</string>
--			<string>PDAppleARMPlatformExpert</string>
- 			<key>IONameMatch</key>
-+			<string>raspberrypi,3-model-b</string>
--			<string>AppleARM</string>
- 			<key>IOProbeScore</key>
- 			<string>10000</string>
- 			<key>IOProviderClass</key>
- 			<string>IOPlatformExpertDevice</string>
- 		</dict>
-+		<key>PureDarwin Raspberry Pi 2 Model B v1.2 platform</key>
--		<key>PureDarwin ARM platform</key>
- 		<dict>
- 			<key>CFBundleIdentifier</key>
- 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
- 			<key>IOClass</key>
- 			<string>PDArmPlatformExpert</string>
- 			<key>IONameMatch</key>
-+			<string>raspberrypi,2-model-b-rev2</string>
--			<string>ACPI</string>
- 			<key>IOProbeScore</key>
- 			<string>10000</string>
- 			<key>IOProviderClass</key>
- 			<string>IOPlatformExpertDevice</string>
- 		</dict>
-+		<key>PureDarwin Raspberry Pi 3 Model B+ platform</key>
--		<key>PureDarwin Raspberry Pi 3 platform</key>
- 		<dict>
- 			<key>CFBundleIdentifier</key>
- 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
- 			<key>IOClass</key>
- 			<string>PDArmPlatformExpert</string>
- 			<key>IONameMatch</key>
-+			<string>raspberrypi,3-model-b-plus</string>
--			<string>raspberrypi,3-model-b</string>
- 			<key>IOProbeScore</key>
- 			<string>10000</string>
- 			<key>IOProviderClass</key>
- 			<string>IOPlatformExpertDevice</string>
- 		</dict>
-+		<key>PureDarwin BCM2837 QA7 local interrupt controller</key>
-+		<dict>
-+			<key>CFBundleIdentifier</key>
-+			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
-+			<key>IOClass</key>
-+			<string>BCM2837LocalIntc</string>
-+			<key>IONameMatch</key>
-+			<string>local-intc</string>
-+			<key>IOProbeScore</key>
-+			<string>10000</string>
-+			<key>IOProviderClass</key>
-+			<string>IOPlatformDevice</string>
-+		</dict>
-+		<key>PureDarwin BCM2837 ARMCTRL peripheral interrupt controller</key>
-+		<dict>
-+			<key>CFBundleIdentifier</key>
-+			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
-+			<key>IOClass</key>
-+			<string>BCM2837InterruptController</string>
-+			<key>IONameMatch</key>
-+			<string>intc</string>
-+			<key>IOProbeScore</key>
-+			<string>10000</string>
-+			<key>IOProviderClass</key>
-+			<string>IOPlatformDevice</string>
-+		</dict>
-+		<key>PureDarwin BCM2837 arm-io bus</key>
-+		<dict>
-+			<key>CFBundleIdentifier</key>
-+			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
-+			<key>IOClass</key>
-+			<string>BCM2837ArmIO</string>
-+			<key>IONameMatch</key>
-+			<string>arm-io</string>
-+			<key>IOProbeScore</key>
-+			<string>10000</string>
-+			<key>IOProviderClass</key>
-+			<string>IOPlatformDevice</string>
-+		</dict>
-+		<key>PureDarwin BCM2837 Arasan SDHCI</key>
--		<key>PureDarwin Raspberry Pi Zero platform</key>
- 		<dict>
- 			<key>CFBundleIdentifier</key>
- 			<string>org.puredarwin.kext.PDArmPlatformExpert</string>
- 			<key>IOClass</key>
-+			<string>BCM2837SDHCI</string>
--			<string>PDArmPlatformExpert</string>
- 			<key>IONameMatch</key>
-+			<string>sdhci</string>
--			<string>raspberrypi,model-zero</string>
- 			<key>IOProbeScore</key>
- 			<string>10000</string>
- 			<key>IOProviderClass</key>
-+			<string>IOPlatformDevice</string>
--			<string>IOPlatformExpertDevice</string>
- 		</dict>
- 	</dict>
- 	<key>OSBundleLibraries</key>
- 	<dict>
-+		<key>com.apple.iokit.IOStorageFamily</key>
-+		<string>2.1</string>
- 		<key>com.apple.kpi.mach</key>
- 		<string>8.0.0</string>
- 		<key>com.apple.kpi.iokit</key>
-diff --git a/src/Kernel/xnu/osfmk/arm64/start.s b/src/Kernel/xnu/osfmk/arm64/start.s
---- a/src/Kernel/xnu/osfmk/arm64/start.s
-+++ b/src/Kernel/xnu/osfmk/arm64/start.s
-@@ -105,4 +105,15 @@
- .macro PD_EARLY_PUTC
- .endmacro
- #endif
-+.macro PD_BCM2837_ENABLE_TIMER_FIQ
-+#if defined(BCM2837)
-+	mrs		x9, MPIDR_EL1
-+	and		x9, x9, #0x3
-+	MOV64	x10, 0x40000040
-+	add		x10, x10, x9, lsl #2
-+	mov		w11, #0xF0
-+	str		w11, [x10]
-+	dsb		sy
-+#endif
-+.endmacro
- .macro MSR_SCTLR_EL1_X0
-@@ -263,3 +274,4 @@
- LEXT(_start)
- 	ARM64_PROLOG
-+	PD_BCM2837_ENABLE_TIMER_FIQ
- #if defined(ARM64_BOARD_CONFIG_T8103)
-@@ -353,2 +365,3 @@
- start_cpu:
-+	PD_BCM2837_ENABLE_TIMER_FIQ
- #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmPlatformExpert.cpp
-@@ -57,6 +57,7 @@
- };
- 
- static bool pd_platform_is_bcm283x(void);
-+bool pd_platform_is_bcm2837(void);
- 
- #if defined(__arm64__)
- // without a handler reboot(2) returned to a torn-down userland and the board sat there,
-@@ -658,7 +659,32 @@
- 	return isBcm;
- }
- 
-+/* Only the three supported Raspberry Pi boards use this BCM2837 path. */
- bool
-+pd_platform_is_bcm2837(void)
-+{
-+	IORegistryEntry *root = IORegistryEntry::fromPath("/", gIODTPlane);
-+	if (root == NULL) return false;
-+	OSData *compat = OSDynamicCast(OSData, root->getProperty("compatible"));
-+	bool isBcm2837 = false;
-+	if (compat != NULL) {
-+		static const char *const boards[] = {
-+			"raspberrypi,2-model-b-rev2",
-+			"raspberrypi,3-model-b",
-+			"raspberrypi,3-model-b-plus"
-+		};
-+		for (unsigned int i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) {
-+			if (pd_compat_has(compat, boards[i])) {
-+				isBcm2837 = true;
-+				break;
-+			}
-+		}
-+	}
-+	root->release();
-+	return isBcm2837;
-+}
-+
-+bool
- PDArmPlatformExpert::initPlatformInterrupts(void)
- {
- 	/* BCM2835 has the legacy ARMCTRL controller; the QEMU GIC mapping is
-@@ -689,6 +730,11 @@
- {
- 	/* The CPU interrupt controller exists by now, so the ARMCTRL controller
- 	 * can attach to it and start dispatching. */
-+	if (pd_platform_is_bcm2837()) {
-+		/* QA7 local-intc and ARMCTRL are matched from the BCM2837 device tree. */
-+		IOLog("PDArmPlatformExpert: BCM2837 QA7/ARMCTRL controllers deferred to device-tree nubs\n");
-+		return;
-+	}
- 	if (pd_platform_is_bcm283x()) {
- 		if (!PDBcm2835IC_init()) {
- 			IOLog("PDArmPlatformExpert: BCM2835 interrupt controller unavailable; "
-diff --git a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
---- a/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
-+++ b/src/Kernel/Extensions/Platform/PDArmPlatformExpert/PDArmCPU.h
-@@ -38,3 +38,5 @@
- public:
-+	virtual IOReturn registerInterrupt(IOService *nub, int source, void *target, IOInterruptHandler handler, void *refCon) APPLE_KEXT_OVERRIDE;
-+	virtual IOReturn unregisterInterrupt(IOService *nub, int source) APPLE_KEXT_OVERRIDE;
- 	virtual IOReturn handleInterrupt(void *refCon, IOService *nub, int source) APPLE_KEXT_OVERRIDE;
- };
-diff --git a/src/Kernel/xnu/osfmk/vm/vm_compressor.c b/src/Kernel/xnu/osfmk/vm/vm_compressor.c
---- a/src/Kernel/xnu/osfmk/vm/vm_compressor.c
-+++ b/src/Kernel/xnu/osfmk/vm/vm_compressor.c
-@@ -2858,12 +2858,13 @@
- 	}
- 
-+	bool compressor_is_thrashing = false;
- #if (XNU_TARGET_OS_OSX && __arm64__)
- 	/*
- 	 * Thrashing detection disabled.
- 	 */
- #else /* (XNU_TARGET_OS_OSX && __arm64__) */
- 
--	bool compressor_is_thrashing = vm_compressor_is_thrashing();
-+	compressor_is_thrashing = vm_compressor_is_thrashing();
- 	if (compressor_is_thrashing) {
- 		should_swap = true;
- 		vmcs_stats.thrashing_detected++;
++#undef USE_APPLEARMSMP
+ #define BCM2837
+ // the generic timer arrives as an FIQ through the SoC's per-core interrupt block, sleh_fiq() takes it as is.
+ // Device interrupts go through the legacy controller, PDBcm2835IC in the platform expert

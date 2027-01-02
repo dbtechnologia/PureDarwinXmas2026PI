@@ -1,0 +1,444 @@
+diff --git a/drivers/video/bcm2835.c b/drivers/video/bcm2835.c
+index 0e0cc1979eb..05633655573 100644
+--- a/drivers/video/bcm2835.c
++++ b/drivers/video/bcm2835.c
+@@ -24,7 +24,8 @@ static int bcm2835_video_probe(struct udevice *dev)
+ 		return -EIO;
+ 
+ 	debug("bcm2835: Setting up display for %d x %d\n", w, h);
+-	ret = bcm2835_set_video_params(&w, &h, 32, BCM2835_MBOX_PIXEL_ORDER_RGB,
++	/* U-Boot draws, and EFI GOP reports, blue in the lowest byte */
++	ret = bcm2835_set_video_params(&w, &h, 32, BCM2835_MBOX_PIXEL_ORDER_BGR,
+ 				       BCM2835_MBOX_ALPHA_MODE_IGNORED,
+ 				       &fb_base, &fb_size, &pitch);
+ 	if (ret)
+diff --git a/drivers/video/vidconsole-uclass.c b/drivers/video/vidconsole-uclass.c
+index f1b2d61bd8f..0130c0c5bfd 100644
+--- a/drivers/video/vidconsole-uclass.c
++++ b/drivers/video/vidconsole-uclass.c
+@@ -15,6 +15,8 @@
+ #include <console.h>
+ #include <log.h>
+ #include <dm.h>
++#include <mmc.h>
++#include <part.h>
+ #include <video.h>
+ #include <video_console.h>
+ #include <video_font.h>		/* Bitmap font for code page 437 */
+@@ -62,6 +64,7 @@ static int vidconsole_back(struct udevice *dev)
+ {
+ 	struct vidconsole_priv *priv = dev_get_uclass_priv(dev);
+ 	struct vidconsole_ops *ops = vidconsole_get_ops(dev);
++	struct video_priv *vid_priv = dev_get_uclass_priv(dev->parent);
+ 	int ret;
+ 
+ 	if (ops->backspace) {
+@@ -72,11 +75,11 @@ static int vidconsole_back(struct udevice *dev)
+ 
+ 	priv->xcur_frac -= VID_TO_POS(priv->x_charsize);
+ 	if (priv->xcur_frac < priv->xstart_frac) {
+-		priv->xcur_frac = (priv->cols - 1) *
++		priv->xcur_frac = priv->xstart_frac + (priv->cols - 1) *
+ 			VID_TO_POS(priv->x_charsize);
+ 		priv->ycur -= priv->y_charsize;
+-		if (priv->ycur < 0)
+-			priv->ycur = 0;
++		if (priv->ycur < vid_priv->keep_top)
++			priv->ycur = vid_priv->keep_top;
+ 	}
+ 	return video_sync(dev->parent, false);
+ }
+@@ -88,6 +91,7 @@ static void vidconsole_newline(struct udevice *dev)
+ 	struct udevice *vid_dev = dev->parent;
+ 	struct video_priv *vid_priv = dev_get_uclass_priv(vid_dev);
+ 	const int rows = CONFIG_VAL(CONSOLE_SCROLL_LINES);
++	const int top = vid_priv->keep_top / priv->y_charsize;
+ 	int i, ret;
+ 
+ 	priv->xcur_frac = priv->xstart_frac;
+@@ -96,8 +100,9 @@ static void vidconsole_newline(struct udevice *dev)
+ 	/* Check if we need to scroll the terminal */
+ 	if (vid_priv->rot % 2 ?
+ 	    priv->ycur + priv->x_charsize > vid_priv->xsize :
+-	    priv->ycur + priv->y_charsize > vid_priv->ysize) {
+-		vidconsole_move_rows(dev, 0, rows, priv->rows - rows);
++	    priv->ycur + priv->y_charsize > priv->rows * priv->y_charsize) {
++		vidconsole_move_rows(dev, top, top + rows,
++				     priv->rows - top - rows);
+ 		for (i = 0; i < rows; i++)
+ 			vidconsole_set_row(dev, priv->rows - i - 1,
+ 					   vid_priv->colour_bg);
+@@ -143,16 +148,22 @@ void vidconsole_set_cursor_pos(struct udevice *dev, int x, int y)
+ static void set_cursor_position(struct udevice *dev, int row, int col)
+ {
+ 	struct vidconsole_priv *priv = dev_get_uclass_priv(dev);
++	struct video_priv *vid_priv = dev_get_uclass_priv(dev->parent);
+ 
+ 	/*
+-	 * Ensure we stay in the bounds of the screen.
++	 * Ensure we stay in the bounds of the screen, below the header.
+ 	 */
++	row += vid_priv->keep_top / priv->y_charsize;
+ 	if (row >= priv->rows)
+ 		row = priv->rows - 1;
+ 	if (col >= priv->cols)
+ 		col = priv->cols - 1;
+ 
+-	vidconsole_position_cursor(dev, col, row);
++	/* vidconsole_position_cursor() would move the left margin here */
++	priv->xcur_frac = priv->xstart_frac + VID_TO_POS(col * priv->x_charsize);
++	priv->ycur = row * priv->y_charsize;
++	priv->last_ch = 0;
++	vidconsole_entry_start(dev);
+ }
+ 
+ /**
+@@ -246,6 +257,8 @@ static void vidconsole_escape_char(struct udevice *dev, char ch)
+ 			num = 1;		/* ... means "move by 1". */
+ 
+ 		get_cursor_position(priv, &row, &col);
++		row -= ((struct video_priv *)dev_get_uclass_priv(dev->parent))->keep_top /
++			priv->y_charsize;
+ 		if (ch == 'A' || ch == 'F')
+ 			row -= num;
+ 		if (ch == 'C')
+@@ -290,6 +303,7 @@ static void vidconsole_escape_char(struct udevice *dev, char ch)
+ 		break;
+ 	}
+ 	case 'J': {
++		struct video_priv *vid_priv = dev_get_uclass_priv(dev->parent);
+ 		int mode;
+ 
+ 		/*
+@@ -314,7 +328,7 @@ static void vidconsole_escape_char(struct udevice *dev, char ch)
+ 				console_puts_select_stderr(true, "[vc err: video_sync]");
+ #endif
+ 			}
+-			priv->ycur = 0;
++			priv->ycur = vid_priv->keep_top;
+ 			priv->xcur_frac = priv->xstart_frac;
+ 		} else {
+ 			debug("unsupported clear mode: %d\n", mode);
+@@ -484,8 +498,9 @@ int vidconsole_put_char(struct udevice *dev, char ch)
+ 		vidconsole_entry_start(dev);
+ 		break;
+ 	case '\t':	/* Tab (8 chars alignment) */
+-		priv->xcur_frac = ((priv->xcur_frac / priv->tab_width_frac)
+-				+ 1) * priv->tab_width_frac;
++		priv->xcur_frac = priv->xstart_frac +
++			((priv->xcur_frac - priv->xstart_frac) /
++			 priv->tab_width_frac + 1) * priv->tab_width_frac;
+ 
+ 		if (priv->xcur_frac >= priv->xsize_frac)
+ 			vidconsole_newline(dev);
+@@ -749,6 +764,154 @@ static int vidconsole_pre_probe(struct udevice *dev)
+ }
+ 
+ /* Register the device with stdio */
++/* Text in the 8x16 font; scale 2 doubles it */
++static void header_text(struct udevice *vid, int x, int y, int scale, u32 colour,
++			bool bold, const char *text, int len)
++{
++	struct video_priv *priv = dev_get_uclass_priv(vid);
++	int row, col;
++
++	for (; len > 0 && *text; len--, text++, x += 8 * scale) {
++		const u8 *glyph = &video_fontdata_8x16[(u8)*text * 16];
++
++		for (row = 0; row < 16 * scale; row++) {
++			u32 *pixel = priv->fb + (y + row) * priv->line_length;
++			u8 bits = glyph[row / scale];
++
++			if (bold)
++				bits |= bits >> 1;
++			for (col = 0; col < 8 * scale; col++)
++				if (bits & 0x80 >> col / scale)
++					pixel[x + col] = colour;
++		}
++	}
++}
++
++/* How much of the text goes on its first line: up to a space, if it has one */
++static int header_break(const char *text, int columns)
++{
++	int len = strlen(text), i;
++
++	if (len <= columns)
++		return len;
++	for (i = columns; i > 0; i--)
++		if (text[i] == ' ')
++			return i;
++	return columns;
++}
++
++/* The build script names the commit */
++#ifndef PD_BUILD
++#define PD_BUILD "local"
++#endif
++
++enum {
++	PD_BOARD, PD_CPU, PD_MEMORY, PD_DISPLAY, PD_CARD,
++	PD_BUILD_ID, PD_CONFIG, PD_ROOT, PD_USB, PD_NETWORK, PD_LINES
++};
++
++static bool header_has(const char *compatible)
++{
++	int node = fdt_node_offset_by_compatible(gd->fdt_blob, -1, compatible);
++
++	return node >= 0;
++}
++
++/*
++ * This machine, before any driver of the kernel runs: the firmware picks the
++ * device tree by board revision, so the chips on its USB port and its SDIO bus
++ * tell a 3B+ (LAN7800), a 3B (LAN9514 and radio) and a 2B v1.2 (LAN9514) apart.
++ */
++static void header_detect(struct video_priv *priv, char text[PD_LINES][96])
++{
++	const char *model = fdt_getprop(gd->fdt_blob, 0, "model", NULL);
++	const bool gigabit = header_has("usb424,7800");
++	const bool ethernet = gigabit || header_has("usb424,ec00");
++	const bool radio = header_has("brcm,bcm4329-fmac");
++	struct disk_partition part;
++	struct mmc *mmc = find_mmc_device(0);
++
++	strlcpy(text[PD_BOARD], model ? model : "unknown", 96);
++	snprintf(text[PD_CPU], 96, "%s, Cortex-A53, 4 cores", gigabit ? "BCM2837B0" : "BCM2837");
++	snprintf(text[PD_MEMORY], 96, "%llu MB", (u64)gd->ram_size >> 20);
++	snprintf(text[PD_DISPLAY], 96, "%u x %u, %u bits", priv->xsize, priv->ysize,
++		 VNBITS(priv->bpix));
++	strcpy(text[PD_BUILD_ID], PD_BUILD);
++	strcpy(text[PD_CONFIG], "RELEASE_ARM64_BCM2837  arm64");
++	strcpy(text[PD_CARD], "no card found");
++	strcpy(text[PD_ROOT], "no partition found");
++	if (mmc && !mmc_init(mmc)) {
++		snprintf(text[PD_CARD], 96, "%llu MB, %u bits, %u MHz", mmc->capacity >> 20,
++			 mmc->bus_width, mmc->clock / 1000000);
++		if (!part_get_info(mmc_get_blk_desc(mmc), 2, &part))
++			snprintf(text[PD_ROOT], 96, "SD card, partition 2, %llu MB",
++				 (u64)part.size * part.blksz >> 20);
++	}
++	snprintf(text[PD_USB], 96, "DWC2 host%s", gigabit ? ", LAN7800 hub, 4 ports" :
++		 ethernet ? ", LAN9514 hub, 4 ports" : "");
++	snprintf(text[PD_NETWORK], 96, "%s%s",
++		 gigabit ? "LAN7800 1000 Mb/s" : ethernet ? "LAN9514 100 Mb/s" : "none",
++		 !radio ? "" : gigabit ? ", CYW43455 Wi-Fi and Bluetooth" :
++		 ", BCM43438 Wi-Fi and Bluetooth");
++}
++
++/*
++ * What is known before the kernel runs; it draws its own lines over these. System and Kernel are centred in what the picture leaves free, in the
++ * large font, and the others go below them in two columns, where a long text
++ * takes a second line. The terminal gets the rows below, inside the margins.
++ */
++void vidconsole_show_header(struct udevice *dev)
++{
++	static const u32 stripes[] = {
++		0xffffff, 0xfcef70, 0x8adff9, 0x84d45a, 0xc2a6f2, 0xd64a30, 0x4668ec
++	};
++	static const char *const titles[] = {
++		"System  PureDarwin 2026.12.1",
++		"Kernel  Darwin 25.5.0  xnu-12377.121.6",
++	};
++	static const char *const labels[] = {
++		"Board", "CPU", "Memory", "Display", "SD card",
++		"Build", "Config", "Root", "USB", "Network"
++	};
++	struct udevice *vid = dev->parent;
++	struct video_priv *priv = dev_get_uclass_priv(vid);
++	struct vidconsole_priv *cons = dev_get_uclass_priv(dev);
++	const int end = priv->xsize - PD_HEADER_PICTURE;
++	const int area = end - PD_MARGIN;
++	const int column = min(area / 2, PD_HEADER_COLUMN);
++	const int columns = (column - PD_HEADER_LABEL - 16) / 8;
++	char text[PD_LINES][96];
++	int i, x, y, len;
++
++	header_detect(priv, text);
++	for (i = 0; i < ARRAY_SIZE(titles); i++) {
++		int scale;
++
++		len = strlen(titles[i]);
++		scale = len * 16 <= area ? 2 : 1;
++		header_text(vid, PD_MARGIN + (area - len * 8 * scale) / 2,
++			    PD_HEADER_TITLE + i * 40, scale, stripes[i], false, titles[i], len);
++	}
++	for (i = 0; i < ARRAY_SIZE(labels); i++) {
++		u32 colour = stripes[(i + 2) % ARRAY_SIZE(stripes)];
++
++		x = PD_MARGIN + area / 2 + (i / 5 - 1) * column;
++		y = PD_HEADER_ITEMS + i % 5 * PD_HEADER_STEP;
++		header_text(vid, x, y, 1, colour, true, labels[i], columns);
++		x += PD_HEADER_LABEL;
++		len = header_break(text[i], columns);
++		header_text(vid, x, y, 1, colour, false, text[i], len);
++		header_text(vid, x, y + 16, 1, colour, false,
++			    text[i] + len + (text[i][len] == ' '), columns);
++	}
++	video_damage(vid, 0, 0, priv->xsize, priv->keep_top);
++	cons->xstart_frac = VID_TO_POS(PD_MARGIN);
++	cons->xsize_frac = VID_TO_POS(priv->xsize - PD_MARGIN);
++	cons->cols = (priv->xsize - 2 * PD_MARGIN) / cons->x_charsize;
++	cons->rows -= DIV_ROUND_UP(PD_MARGIN, cons->y_charsize);
++	set_cursor_position(dev, 0, 0);
++}
++
+ static int vidconsole_post_probe(struct udevice *dev)
+ {
+ 	struct vidconsole_priv *priv = dev_get_uclass_priv(dev);
+@@ -787,7 +950,7 @@ int vidconsole_clear_and_reset(struct udevice *dev)
+ 	ret = video_clear(dev_get_parent(dev));
+ 	if (ret)
+ 		return ret;
+-	vidconsole_position_cursor(dev, 0, 0);
++	set_cursor_position(dev, 0, 0);
+ 
+ 	return 0;
+ }
+diff --git a/drivers/video/video-uclass.c b/drivers/video/video-uclass.c
+index 228d6bacc58..164cc502a93 100644
+--- a/drivers/video/video-uclass.c
++++ b/drivers/video/video-uclass.c
+@@ -14,6 +14,7 @@
+ #include <malloc.h>
+ #include <mapmem.h>
+ #include <spl.h>
++#include <splash.h>
+ #include <stdio_dev.h>
+ #include <video.h>
+ #include <video_console.h>
+@@ -23,6 +24,7 @@
+ #include <dm/device_compat.h>
+ #include <dm/device-internal.h>
+ #include <dm/uclass-internal.h>
++#include <linux/delay.h>
+ #ifdef CONFIG_SANDBOX
+ #include <asm/sdl.h>
+ #endif
+@@ -302,13 +304,9 @@ int video_fill(struct udevice *dev, u32 colour)
+ int video_clear(struct udevice *dev)
+ {
+ 	struct video_priv *priv = dev_get_uclass_priv(dev);
+-	int ret;
+-
+-	ret = video_fill(dev, priv->colour_bg);
+-	if (ret)
+-		return ret;
+ 
+-	return 0;
++	return video_fill_part(dev, 0, priv->keep_top, priv->xsize, priv->ysize,
++			       priv->colour_bg);
+ }
+ 
+ static const struct vid_rgb colours[VID_COLOUR_COUNT] = {
+@@ -592,12 +590,55 @@ void *video_get_u_boot_logo(void)
+ 	return SPLASH_START(u_boot_logo);
+ }
+ 
++/*
++ * Seven vertical stripes across the display, whatever its resolution: all of
++ * it, or the 4-pixel rule that ends the header at y.
++ */
++static void show_stripes(struct udevice *dev, int y)
++{
++	static const u8 rgb[][3] = {
++		{ 0xff, 0xff, 0xff }, { 0xfc, 0xef, 0x70 }, { 0x8a, 0xdf, 0xf9 },
++		{ 0x84, 0xd4, 0x5a }, { 0xc2, 0xa6, 0xf2 }, { 0xd6, 0x4a, 0x30 },
++		{ 0x46, 0x68, 0xec },
++	};
++	struct video_priv *priv = dev_get_uclass_priv(dev);
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(rgb); i++) {
++		u32 colour = priv->bpix == VIDEO_BPP16 ?
++			(rgb[i][0] >> 3) << 11 | (rgb[i][1] >> 2) << 5 | rgb[i][2] >> 3 :
++			rgb[i][0] << 16 | rgb[i][1] << 8 | rgb[i][2];
++
++		video_fill_part(dev, priv->xsize * i / ARRAY_SIZE(rgb), y,
++				priv->xsize * (i + 1) / ARRAY_SIZE(rgb),
++				y ? y + 4 : priv->ysize, colour);
++	}
++}
++
+ static int show_splash(struct udevice *dev)
+ {
++	struct video_priv *priv = dev_get_uclass_priv(dev);
+ 	u8 *data = SPLASH_START(u_boot_logo);
++	bool header = priv->xsize >= PD_HEADER_MIN_WIDTH &&
++		      priv->ysize >= PD_HEADER_MIN_HEIGHT &&
++		      priv->bpix == VIDEO_BPP32;
++	struct udevice *cons;
+ 	int ret;
+ 
+-	ret = video_bmp_display(dev, map_to_sysmem(data), -4, 4, true);
++	show_stripes(dev, 0);
++	video_sync(dev, true);
++	mdelay(500);
++	video_clear(dev);
++	/* Beside the header the kernel keeps, or centred where there is no room */
++	ret = video_bmp_display(dev, map_to_sysmem(data),
++				header ? -13 : BMP_ALIGN_CENTER,
++				header ? 22 : BMP_ALIGN_CENTER, true);
++	if (header) {
++		priv->keep_top = PD_HEADER_HEIGHT;
++		show_stripes(dev, PD_HEADER_RULE);
++		if (!device_find_first_child_by_uclass(dev, UCLASS_VIDEO_CONSOLE, &cons))
++			vidconsole_show_header(cons);
++	}
+ 
+ 	return 0;
+ }
+diff --git a/include/video.h b/include/video.h
+index 9ea6b676463..7ead64b089e 100644
+--- a/include/video.h
++++ b/include/video.h
+@@ -103,6 +103,8 @@ enum video_format {
+  * @white_on_black: Use a black background
+  */
+ struct video_priv {
++	/* Pixels at the top that video_clear() and the text console leave alone */
++	ushort keep_top;
+ 	/* Things set up by the driver: */
+ 	ushort xsize;
+ 	ushort ysize;
+diff --git a/include/video_console.h b/include/video_console.h
+index 8f3f58f3aa9..a89a158453d 100644
+--- a/include/video_console.h
++++ b/include/video_console.h
+@@ -12,6 +12,22 @@
+ struct abuf;
+ struct video_priv;
+ 
++/*
++ * Boot header: the mascot at the right and what is known of this machine beside
++ * it. XNU's video console goes on with the same layout, see GC_HEADER_* there.
++ */
++#define PD_HEADER_MIN_WIDTH	1024
++#define PD_HEADER_MIN_HEIGHT	600
++#define PD_HEADER_HEIGHT	(20 * 16)
++#define PD_HEADER_RULE		(PD_HEADER_HEIGHT - 20)	/* y; a blank row follows it */
++#define PD_MARGIN		32	/* what text leaves free at the edges */
++#define PD_HEADER_PICTURE	320	/* from the right edge, margin included */
++#define PD_HEADER_TITLE		24	/* y of the first title */
++#define PD_HEADER_ITEMS		120	/* y of the first row of the columns */
++#define PD_HEADER_STEP		34	/* two lines of text */
++#define PD_HEADER_COLUMN	480
++#define PD_HEADER_LABEL		80
++
+ #define VID_FRAC_DIV	256
+ 
+ #define VID_TO_PIXEL(x)	((x) / VID_FRAC_DIV)
+@@ -554,6 +570,13 @@ void vidconsole_position_cursor(struct udevice *dev, unsigned col,
+  */
+ int vidconsole_clear_and_reset(struct udevice *dev);
+ 
++/**
++ * vidconsole_show_header() - Write the boot header and move the cursor below it
++ *
++ * @dev:	vidconsole device whose display has its keep_top set
++ */
++void vidconsole_show_header(struct udevice *dev);
++
+ /**
+  * vidconsole_set_cursor_pos() - set cursor position
+  *

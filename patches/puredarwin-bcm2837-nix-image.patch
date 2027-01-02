@@ -1,11 +1,169 @@
+diff --git a/image.nix b/image.nix
+index c918b2ef7..d3c0aac17 100644
+--- a/image.nix
++++ b/image.nix
+@@ -84,6 +84,11 @@
+ # a dyld shared cache over the staged system libraries, built on the build host by pd-cache-builder
+ , sharedCache ? false
+ , pdCacheBuilder ? null
++  # the cache's architecture, and packages whose libraries go into it in place of the tree's
++, sharedCacheArch ? "x86_64"
++, sharedCacheLibraries ? [ ]
++  # <prefix>otool and <prefix>install_name_tool, for another architecture than x86_64
++, sharedCacheTools ? ""
+ , nix
+ # runs the account and store-path steps, Perl is part of Darwin too so they could run in PD itself
+ , perl
+@@ -202,10 +207,20 @@ let
+   });
+   # the dyld shared cache over this tree's libraries. A generation of its own, so a switch moves the cache with
+   # the dylibs it was built from
+-  systemCache = runCommand "puredarwin-dyld-cache-0.1" { PD_CACHE_BUILDER = pdCacheBuilder; } ''
++  systemCache = runCommand "puredarwin-dyld-cache-0.1" {
++    PD_CACHE_BUILDER = pdCacheBuilder;
++    PD_CACHE_ARCH = sharedCacheArch;
++    PD_CACHE_LIBRARIES = words (map toString sharedCacheLibraries);
++    PD_OTOOL = "${sharedCacheTools}otool";
++    PD_INSTALL_NAME_TOOL = "${sharedCacheTools}install_name_tool";
++  } (''
+     . ${./nix/image/shared-cache.sh}
++  '' + (if sharedCacheArch == "x86_64" then ''
+     build_shared_cache ${systemTree} $out
+-  '';
++  '' else ''
++    cache_root ${systemTree} root
++    build_shared_cache root $out
++  ''));
+   # the system closure, NixOS-shaped: sw/ is the tree, activate makes it the running generation (the image
+   # build runs it too), channel and flavour pick the stream index pd-update reads, dyld/ is the shared cache
+   system = runCommand "puredarwin-system-0.1" { } (''
 diff --git a/nix/arm64.nix b/nix/arm64.nix
+index f9bcd0a44..a16dc2d4a 100644
 --- a/nix/arm64.nix
 +++ b/nix/arm64.nix
-@@ -2249,65 +2249,34 @@
-   kextsArm64Build = mkPureDarwinBuild ({
+@@ -2188,6 +2188,118 @@ EOF
+     framework-compat swiftRuntime swiftSupplemental swiftFoundation swiftFoundationOverlay
+     coreaudiod crashreporterd
+   ];
++  # the Raspberry Pi's desktop: the Argon session above as the tx1 runs it, composited by the CPU into the
++  # firmware framebuffer. Without Wine, the Metal and Vulkan demos and the soundfont, none of which a 1 GB
++  # board with no GPU driver can use
++  neuswcCpuEnv = pkgs.runCommand "puredarwin-neuswc-cpu-env" { meta.license = lib.licenses.mpl20; } ''
++    mkdir -p $out/etc
++    printf '%s\n' 'NEUSWC_ENV="ARGON_GFX=cpu"' 'NEUSWC_LOG=/var/log/neuswc.log' > $out/etc/neuswc.env
++  '';
++  # The libraries below as the dyld shared cache wants them. ld64 adds the split segment info it needs by itself only
++  # to what is linked under its /usr/lib name, and these get that name afterwards. Builds of their own, for the cache
++  # alone: the image keeps the ordinary ones, and nothing linked against those is rebuilt
++  sharedCacheLibrariesArm64 =
++    let
++      splitSegLd = line: pkgs.runCommand "puredarwin-ld-split-seg" { } ''
++        mkdir -p $out/bin
++        for f in ${nativeLd}/bin/*; do ln -s "$f" $out/bin/; done
++        rm $out/bin/ld
++        printf '%s\n' '#!${pkgs.runtimeShell}' ${lib.escapeShellArg line} > $out/bin/ld
++        chmod 555 $out/bin/ld
++      '';
++      always = splitSegLd ''exec ${nativeLd}/bin/ld "$@" -add_split_seg_info'';
++      # Mesa's lavapipe leaves symbols to -undefined dynamic_lookup, which ld64 allows in nothing the cache can take
++      notLavapipe = splitSegLd ''case " $* " in *libvulkan_lvp*) ;; *) set -- "$@" -add_split_seg_info ;; esac; exec ${nativeLd}/bin/ld "$@"'';
++    in
++    map (p: p.override { nativeLd = always; }) [
++      icuCoreArm64Build freetype2Arm64Build fontconfigArm64Build libdrmArm64Build pdArm64.gluBuild
++      # its cross file indents c_link_args, which makes it part of c_args, so this linker was never the one used
++      (waylandArm64Build.overrideAttrs (old: {
++        configurePhase = lib.replaceStrings [ "    c_link_args" ] [ "c_link_args" ] old.configurePhase;
++      }))
++    ] ++ [ (mesaArm64NoxBuild.override { nativeLd = notLavapipe; }) ];
++  # pdbluetoothd and btutil, which the x86 base systems carry
++  bluetoothArm64Build = pdArm64.bluetooth.override {
++    puredarwinArch = "arm64";
++    inherit arm64CrossToolchain;
++    prebuiltLibSystem = libSystemArm64Build;
++  };
++  # the firmware of the 3B's and 3B+'s radio, under the names Linux's brcmfmac and btbcm ask for, from the
++  # packages Raspberry Pi OS ships; BCM43430Wifi and BCM43430Bluetooth read it from here
++  raspberryPiRadioFirmware =
++    let
++      wifi = "https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/3bab0f823f5b53150b76aab77093adef6655b920/debian";
++      bt = "https://raw.githubusercontent.com/RPi-Distro/bluez-firmware/cdf61dc691a49ff01a124752bd04194907f0f9cd/debian";
++      get = base: path: sha256: pkgs.fetchurl { url = "${base}/${path}"; inherit sha256; };
++      files = {
++        "brcmfmac43430-sdio.bin" = get wifi "added-firmware/cypress/cyfmac43430-sdio.bin" "0717f8e798f3962230e76e9d840385ba127a38d31d6a55acd5c97cf53e4acc9d";
++        "brcmfmac43430-sdio.clm_blob" = get wifi "added-firmware/cypress/cyfmac43430-sdio.clm_blob" "3376b9c9b32d16bf762e21c7fafb665365070ae240d092498d0d1987c22022aa";
++        "brcmfmac43430-sdio.txt" = get wifi "added-firmware/brcm/brcmfmac43430-sdio.txt" "fc3949a4c32f07c18308e7e145c7615be314158e7d714a80e04e4791f16495f9";
++        "brcmfmac43455-sdio.bin" = get wifi "added-firmware/cypress/cyfmac43455-sdio-standard.bin" "d608f866582519c0a28d86db43040f4f1b98dd1d153e72e9752586546b4a36c3";
++        "brcmfmac43455-sdio.clm_blob" = get wifi "added-firmware/cypress/cyfmac43455-sdio.clm_blob" "9823842cae9fb9a5dd1e5fb31f595516ec7deee341354bef30bb3026eee29cc1";
++        "brcmfmac43455-sdio.txt" = get wifi "added-firmware/brcm/brcmfmac43455-sdio.txt" "ca709be81a78bdb6932936374f39943acbd7af07fae6151011127599a3ce9e3d";
++        "BCM43430A1.hcd" = get bt "firmware/broadcom/BCM43430A1.hcd" "c096ad4a5c3f06ed7d69eba246bf89ada9acba64a5b6f51b1e9c12f99bb1e1a7";
++        "BCM4345C0.hcd" = get bt "firmware/broadcom/BCM4345C0.hcd" "51c45e77ddad91a19e96dc8fb75295b2087c279940df2634b23baf71b6dea42c";
++      };
++      copyrights = pkgs.runCommand "raspberry-pi-radio-firmware-copyright" { } ''
++        mkdir $out
++        cp ${get wifi "copyright" "07082fd0bb65e32c73af39a2292dd6c83f169be7427d338ba1fe34f9b86c0e30"} $out/copyright.firmware-nonfree
++        cp ${get bt "copyright" "5f6acad870790f7e23150a30cab85c643f926266bf16e6a63acbde4257b957d4"} $out/copyright.bluez-firmware
++      '';
++    in
++    pkgs.runCommand "raspberry-pi-radio-firmware" {
++      meta.license = lib.licenses.unfreeRedistributableFirmware;
++      passthru.licenceSrcs = [ copyrights ];
++    } ''
++      mkdir -p $out/Library/Firmware/brcm $out/usr/share/doc/raspberry-pi-radio-firmware
++      ${lib.concatStrings (lib.mapAttrsToList (name: src: "cp ${src} $out/Library/Firmware/brcm/${name}\n") files)}
++      cp ${copyrights}/* $out/usr/share/doc/raspberry-pi-radio-firmware/
++    '';
++  # the login window decodes, scales and blurs the desktop picture before it first draws, on one core; the ordinary
++  # ones are 2560x1600, more than the 1080p these boards put out
++  raspberryPiDesktopPictures = pkgs.runCommand "raspberry-pi-desktop-pictures" {
++    nativeBuildInputs = [ pkgs.imagemagick ];
++    inherit (pdArm64.dock) meta;
++  } ''
++    pictures="System/Library/Desktop Pictures"
++    mkdir -p "$out/$pictures"
++    for picture in ${pdArm64.dock}/"$pictures"/*.jpg; do
++      magick "$picture" -resize 1920x1200 -quality 92 -strip "$out/$pictures/$(basename "$picture")"
++    done
++  '';
++  # pi-report, the boot's results on the card's FAT partition
++  raspberryPiReport = pkgs.runCommand "raspberry-pi-report" { meta.license = lib.licenses.mpl20; } ''
++    install -Dm555 ${./image/pi-report.sh} $out/usr/libexec/pi-report
++    mkdir -p $out/System/Library/LaunchDaemons
++    cat > $out/System/Library/LaunchDaemons/org.puredarwin.pi-report.plist <<'EOF'
++    <?xml version="1.0" encoding="UTF-8"?>
++    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
++    <plist version="1.0">
++    <dict>
++    	<key>Label</key>
++    	<string>org.puredarwin.pi-report</string>
++    	<key>ProgramArguments</key>
++    	<array>
++    		<string>/usr/libexec/pi-report</string>
++    	</array>
++    	<key>RunAtLoad</key>
++    	<true/>
++    	<key>Nice</key>
++    	<integer>10</integer>
++    	<key>StandardErrorPath</key>
++    	<string>/var/log/pi-report.log</string>
++    </dict>
++    </plist>
++    EOF
++  '';
++  argonDesktopBcm2837Arm64Packages = lib.filter (p: !(lib.elem p (with pdArm64; [
++    wine fluidSoundfont vulkanLoaderNox metalPdNox metalObjcPdNox mpsNox glfw spirvCross
++  ]))) argonDesktopArm64Packages ++ utilityAppArm64Builds ++ argonDesktopRootExtrasArm64
++    # what the frameworks load beyond that: OpenGL.framework re-exports Mesa, and Mesa its LLVM and libdrm
++    ++ (with imageExtraPackageSetArm64Nox; [
++      mesa llvm-drivers libdrm libgbm expat pcre2 libffi glib fribidi harfbuzz
++    ]) ++ [ sudoArm64Build neuswcCpuEnv bluetoothArm64Build raspberryPiRadioFirmware raspberryPiDesktopPictures
++      raspberryPiReport ioregArm64Build ];
+   userlandArm32Bcm2835Build = userlandBuild.override {
+     pname = "puredarwin-userland-arm32-bcm2835";
+     puredarwinArch = "armv6";
+@@ -2250,79 +2362,53 @@ EOF
      pname = "puredarwin-kexts-arm64";
      src = kextsOnlySource;
--    buildTargets = [
+     buildTargets = [
 -      "IOPCIFamily" "IOStorageFamily" "IOCDStorageFamily.kext"
 -      "IODVDStorageFamily.kext" "IOBDStorageFamily.kext" "IOVirtIOFamily.kext"
 -      "IOVirtIONet.kext" "IONetworkingFamily.kext" "IOHIDFamily.kext"
@@ -19,9 +177,16 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 -      "msdosfs.kext" "apfs.kext" "hfs.kext" "HFSEncodings.kext"
 -      "IOUSBFamily" "AppleUSBEHCI.kext" "AppleUSBOHCI.kext"
 -      "IOUSBCompositeDriver.kext"
--      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
++      "IOPCIFamily" "IOStorageFamily" "IONetworkingFamily.kext" "IOHIDFamily.kext"
++      "ext4.kext" "Ext4FileSystemDriver.kext"
++      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
++      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
++      "PDArmPlatformExpert" "BCM2837DWC2"
++      "msdosfs.kext" "IOAudioFamily.kext" "PDUSBAudio.kext" "BCM2837Audio.kext"
++      "IOUSBFamily" "IOUSBCompositeDriver.kext"
+       "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
 -      "RavynXHCIPort.kext" "IOVirtIOGPU.kext" "IOVirtIOBlock.kext"
--      "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
+       "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
 -      "IONVMEFamily.kext"
 -      "RavynHDAudio.kext" "PDE1000.kext"
 -      "PDFBSDem.kext" "PDFBSDigc.kext" "PDFBSDrge.kext" "PDFBSDre.kext" "PDFBSDawg.kext"
@@ -33,12 +198,14 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 -      "PDPowerVR.kext" "PDSun60iDisplay.kext" "PDTegraDisplay.kext" "PDTegraXUSB.kext" "PDUSBNCM.kext"
 -      # the bundle ids Inferno's s8000 kernel patcher looks up
 -      "PDStubAppleMobileFileIntegrity.kext" "PDStubAppleImage4.kext" "PDStubImage4.kext" "PDStubAppleFirmwareUpdateKext.kext" "PDStubAppleS5L8960XWatchDogTimer.kext"
--    ];
--    enableUserspace = false;
--    installUserland = false;
--    installKernel = false;
--    installKexts = true;
--    installKextNames = [
++      "IO80211Family.kext" "BCM43430Wifi.kext" "PDUSBBluetooth.kext" "BCM43430Bluetooth.kext"
++      "PDI2CFamily.kext"
+     ];
+     enableUserspace = false;
+     installUserland = false;
+     installKernel = false;
+     installKexts = true;
+     installKextNames = [
 -      "PDStubAppleMobileFileIntegrity.kext" "PDStubAppleImage4.kext" "PDStubImage4.kext" "PDStubAppleFirmwareUpdateKext.kext" "PDStubAppleS5L8960XWatchDogTimer.kext"
 -      "PDTegraSDMMC.kext" "PDSun50iSD.kext"
 -      "PDI2CFamily.kext" "PDQcomTLMM.kext" "PDQcomGeniI2C.kext" "PDGadgetFamily.kext" "PDQcomUSB.kext" "PDTegraUSB.kext" "PDI2CHID.kext"
@@ -56,70 +223,48 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
 -      "msdosfs.kext" "apfs.kext" "hfs.kext" "HFSEncodings.kext"
 -      "IOUSBFamily.kext" "AppleUSBEHCI.kext" "AppleUSBOHCI.kext"
 -      "IOUSBCompositeDriver.kext"
--      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
--      "RavynXHCIPort.kext" "IOVirtIOGPU.kext" "IOVirtIOBlock.kext"
--      "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
--      "IONVMEFamily.kext"
--      "RavynHDAudio.kext" "PDE1000.kext"
--      "PDFBSDem.kext" "PDFBSDigc.kext" "PDFBSDrge.kext" "PDFBSDre.kext" "PDFBSDawg.kext"
--      "IO80211Family.kext" "PDQwx.kext"
--    ];
-+    buildTargets = [
-+      "IOStorageFamily" "IONetworkingFamily.kext" "IOHIDFamily.kext"
-+      "ext4.kext" "Ext4FileSystemDriver.kext"
-+      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
-+      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
-+      "PDArmPlatformExpert" "BCM2837DWC2"
-+      "msdosfs.kext"
-+      "IOUSBFamily" "IOUSBCompositeDriver.kext"
-+      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
-+      "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
-+      "IO80211Family.kext" "PDI2CFamily.kext"
-+    ];
-+    enableUserspace = false;
-+    installUserland = false;
-+    installKernel = false;
-+    installKexts = true;
-+    installKextNames = [
-+      "IOStorageFamily.kext" "IONetworkingFamily.kext" "IOHIDFamily.kext"
++      "IOPCIFamily.kext" "IOStorageFamily.kext" "IONetworkingFamily.kext" "IOHIDFamily.kext"
 +      "ext4.kext" "Ext4FileSystemDriver.kext"
 +      "corecrypto.kext" "pthread.kext" "amfi.kext" "Sandbox.kext"
 +      "PDWatchdog.kext" "PDIOSurface.kext" "PDSerialHID.kext" "PDKeyStore.kext"
 +      "PDArmPlatformExpert.kext" "BCM2837DWC2.kext"
-+      "msdosfs.kext"
++      "msdosfs.kext" "IOAudioFamily.kext" "PDUSBAudio.kext" "BCM2837Audio.kext"
 +      "IOUSBFamily.kext" "IOUSBCompositeDriver.kext"
-+      "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
-+      "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
-+      "IO80211Family.kext" "PDI2CFamily.kext"
-+    ];
+       "IOUSBHIDDriver.kext" "AppleUSBMergeNub.kext"
+-      "RavynXHCIPort.kext" "IOVirtIOGPU.kext" "IOVirtIOBlock.kext"
+       "IOGraphicsFamily.kext" "IOGOPFramebuffer.kext" "PDVirtualFramebuffer.kext"
+-      "IONVMEFamily.kext"
+-      "RavynHDAudio.kext" "PDE1000.kext"
+-      "PDFBSDem.kext" "PDFBSDigc.kext" "PDFBSDrge.kext" "PDFBSDre.kext" "PDFBSDawg.kext"
+-      "IO80211Family.kext" "PDQwx.kext"
++      "IO80211Family.kext" "BCM43430Wifi.kext" "PDUSBBluetooth.kext" "BCM43430Bluetooth.kext"
++      "PDI2CFamily.kext"
+     ];
      enableIOGraphicsFamily = true;
      puredarwinArch = "arm64";
      inherit arm64CrossToolchain;
-@@ -2314,2 +2283,5 @@
 -  } // kextsOnlyArgs xnuHeadersArm64Build);
 +  } // (kextsOnlyArgs xnuHeadersArm64Build) // {
 +    extraCmakeFlags = (kextsOnlyArgs xnuHeadersArm64Build).extraCmakeFlags
 +      ++ [ "-DPD_ENABLE_BCM2837=ON" ];
 +  });
    # ARM64 minimal mirrors the x86 minimal split: native libSystem,
-@@ -2318,11 +2290,11 @@
+   # launchd/launchctl, and the CLI userland are present alongside the
+   # ARM64 kernel and kexts. Keep the kernel payload separate so this
    # composition cannot accidentally pull the x86 kernel into the ARM
    # image.
    # the minimal base system around one kernel, each board shipping the kernel its kc carries
 -  mkSplitBaseSystemArm64Minimal = { name, kernel }: pkgs.runCommand name {
--    # each part under its own licence
--    passthru.licenceComponents = [ libSystemArm64Build icuCoreArm64Build libcxxabiDylibArm64Build libcxxDylibArm64Build
--      libobjcArm64Build coreFoundationArm64Build foundationArm64Build iokitArm64Build launchdArm64Build launchctlArm64Build
--      userlandArm64Build kernel kextsArm64Build ];
 +  mkSplitBaseSystemArm64Minimal = { name, kernel, kexts ? kextsArm64Build }: pkgs.runCommand name {
-+    # each part under its own licence
-+    passthru.licenceComponents = [ libSystemArm64Build icuCoreArm64Build libcxxabiDylibArm64Build libcxxDylibArm64Build
-+      libobjcArm64Build coreFoundationArm64Build foundationArm64Build iokitArm64Build launchdArm64Build launchctlArm64Build
+     # each part under its own licence
+     passthru.licenceComponents = [ libSystemArm64Build icuCoreArm64Build libcxxabiDylibArm64Build libcxxDylibArm64Build
+       libobjcArm64Build coreFoundationArm64Build foundationArm64Build iokitArm64Build launchdArm64Build launchctlArm64Build
+-      userlandArm64Build kernel kextsArm64Build ];
 +      userlandArm64Build kernel kexts ];
    } ''
      mkdir -p "$out"
      cp -a ${libSystemArm64Build}/. "$out/"
-@@ -2357,7 +2329,7 @@
+@@ -2357,7 +2443,7 @@ EOF
      chmod -R u+w "$out"
      cp -a ${kernel}/. "$out/"
      chmod -R u+w "$out"
@@ -128,63 +273,79 @@ diff --git a/nix/arm64.nix b/nix/arm64.nix
      chmod -R u+w "$out"
    '';
  
-@@ -2396,10 +2368,16 @@
-     chmod -R u+w "$out"
-   '';
+@@ -2401,6 +2487,12 @@ EOF
+     kernel = kernelArm64VirtDebugBuild;
+   };
  
--  splitBaseSystemArm64VirtMinimal = mkSplitBaseSystemArm64Minimal {
--    name = "puredarwin-basesystem-arm64-virt-minimal-0.1";
--    kernel = kernelArm64VirtDebugBuild;
--  };
-+  splitBaseSystemArm64VirtMinimal = mkSplitBaseSystemArm64Minimal {
-+    name = "puredarwin-basesystem-arm64-virt-minimal-0.1";
-+    kernel = kernelArm64VirtDebugBuild;
-+  };
-+
 +  # The Raspberry Pi image and its boot KC must carry the same BCM2837 RELEASE kernel.
 +  splitBaseSystemArm64Bcm2837Minimal = mkSplitBaseSystemArm64Minimal {
 +    name = "puredarwin-basesystem-arm64-bcm2837-minimal-0.1";
 +    kernel = kernelArm64Bcm2837Build;
 +  };
- 
++
    # the x13s boots the kernel in its sc8280xp kc, so the root carries that one, not virt-debug
    splitBaseSystemArm64Sc8280xp = mkSplitBaseSystemArm64Minimal {
-@@ -2901,8 +2879,9 @@
-     launchdArmv6Build
+     name = "puredarwin-basesystem-arm64-sc8280xp-0.1";
+@@ -2819,6 +2911,8 @@ in
+     settingsMsmArm64Build
+     systemInformationMsmArm64Build
+     loginwindowMsmArm64Build
++    argonDesktopBcm2837Arm64Packages
++    sharedCacheLibrariesArm64
+     argonDesktopSc8280xpArm64Packages
+     pdgltriMsmArm64Build
+     a690GlArm64Bundle
+@@ -2902,6 +2996,7 @@ in
      userlandArm32Bcm2835Build
      kextsArm64Build
--    splitBaseSystemArm64VirtMinimal
--    splitBaseSystemArm64VirtMinimalRelease
-+    splitBaseSystemArm64VirtMinimal
+     splitBaseSystemArm64VirtMinimal
 +    splitBaseSystemArm64Bcm2837Minimal
-+    splitBaseSystemArm64VirtMinimalRelease
+     splitBaseSystemArm64VirtMinimalRelease
      splitBaseSystemArm64VirtUserland
      splitBaseSystemArm64Sc8280xp
-     splitBaseSystemArm64VirtWayland
 diff --git a/nix/image-contents.nix b/nix/image-contents.nix
+index d725222de..a3fc49b26 100644
 --- a/nix/image-contents.nix
 +++ b/nix/image-contents.nix
-@@ -85,7 +85,8 @@
- , kcToolsGuestBuild
+@@ -71,6 +71,9 @@
+ , argonMsmArm64Bundle ? null
+ , argonDesktopMsmArm64Bundle
+ , argonDesktopSc8280xpArm64Packages ? [ ]
++, argonDesktopBcm2837Arm64Packages
++, sharedCacheLibrariesArm64
++, arm64CrossToolchain
+ , kextsBuild
+ , lib
+ , nixPortPackages
+@@ -86,6 +89,7 @@
  , nativeLd
  , pkgs
--, splitBaseSystemArm64VirtMinimal
-+, splitBaseSystemArm64VirtMinimal
+ , splitBaseSystemArm64VirtMinimal
 +, splitBaseSystemArm64Bcm2837Minimal
  , splitBaseSystemArm64VirtMinimalRelease
  , splitBaseSystemArm64Sc8280xp
  , splitBaseSystemArm64VirtWayland
-@@ -753,4 +754,5 @@
+@@ -754,6 +758,7 @@ let
+         });
        xnuLoaderDefault = makeXnuLoaderHostBuild xnu-loader.packages.${system}.default pkgs.pkgsCross.gnu64;
        xnuLoaderArm64 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt pkgs.pkgsCross.aarch64-multiplatform;
 +      xnuLoaderArm64Bcm2837 = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64 pkgs.pkgsCross.aarch64-multiplatform;
        xnuLoaderArm64Virt4k = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-virt-4k pkgs.pkgsCross.aarch64-multiplatform;
        xnuLoaderArm64Sc8280xp = makeXnuLoaderHostBuild xnu-loader.packages.${system}.arm64-sc8280xp pkgs.pkgsCross.aarch64-multiplatform;
-@@ -1274,23 +1276,19 @@
-         # has the kernel give fbt its own symbols
+       # 32-bit UEFI on a 64-bit CPU: the firmware loads only IA32 PE images,
+@@ -776,7 +781,7 @@ let
+           inherit kernel;
+           kexts = kextsArm64Build;
+           kcTools = kc-tools.packages.${system}.default;
+-        } // lib.optionalAttrs (b.kc != "kc-arm64-bcm2837") { inherit kernelSource; }
++        } // { inherit kernelSource; }
+           // lib.optionalAttrs (b ? kcBase) { inherit (b) kcBase; } // extra);
+       kcArm64DebugBuild = boardKc "virt" kernelArm64VirtDebugBuild { };
+       kcArm64ReleaseBuild = boardKc "virt" kernelArm64VirtBuild { };
+@@ -1275,21 +1280,30 @@ let
          bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=0 hid-legacy-shim=1 msgbuf=1048576 boot-uuid=${lib.toUpper rootUUID} qwxvariant=LE_X13S pdmsm=1 pdmsmfb=1 csr-active-config=0x20 dtrace_kernel_symbol_mode=1";
        };
--      imageArm64Bcm2837Build = pkgs.callPackage ../image.nix {
+       imageArm64Bcm2837Build = pkgs.callPackage ../image.nix {
 -        baseSystem = splitBaseSystemArm64VirtMinimal;
 -        # fastfetch needs libFoundation, which the minimal base system does not
 -        # carry; the no-GL build is the one that does not also want Mesa.
@@ -192,45 +353,527 @@ diff --git a/nix/image-contents.nix b/nix/image-contents.nix
 -          zshArm64Build libiconvArm64Build toyboxArm64Build
 -          fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build
 -        ];
--        kc = kcArm64Bcm2837ReleaseBuild;
++        baseSystem = splitBaseSystemArm64Bcm2837Minimal;
++        # zsh, toybox and libiconv, plus configd and ipconfig: without those two
++        # pd-net-hotplug finds a wired interface but cannot run DHCP on it.
++        # The Argon desktop follows; launchd starts it, and it logs the first user in.
++        extraPackages = lib.unique (imageExtraPackagesArm64Configd ++ argonDesktopBcm2837Arm64Packages);
+         kc = kcArm64Bcm2837ReleaseBuild;
 -        xnuLoader = xnuLoaderArm64;
--        apfsprogs = pkgs.apfsprogs;
--        efiBinary = "BOOTAA64.EFI";
--        imageFileName = "puredarwin-rpi3.img";
--        espMB = 64;
++        xnuLoader = xnuLoaderArm64Bcm2837;
+         apfsprogs = pkgs.apfsprogs;
+         efiBinary = "BOOTAA64.EFI";
+         imageFileName = "puredarwin-rpi3.img";
+         espMB = 64;
 -        rootMB = 1024;
 -        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=1 no_interrupt_masked_debug=1";
--      };
-+      imageArm64Bcm2837Build = pkgs.callPackage ../image.nix {
-+        baseSystem = splitBaseSystemArm64Bcm2837Minimal;
-+        # Keep the bootstrap image to the Darwin command-line tools it needs.
-+        extraPackages = [ zshArm64Build libiconvArm64Build toyboxArm64Build ];
-+        kc = kcArm64Bcm2837ReleaseBuild;
-+        xnuLoader = xnuLoaderArm64Bcm2837;
-+        apfsprogs = pkgs.apfsprogs;
-+        efiBinary = "BOOTAA64.EFI";
-+        imageFileName = "puredarwin-rpi3.img";
-+        espMB = 64;
-+        rootMB = 1024;
-+        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=1 no_interrupt_masked_debug=1";
-+      };
++        # a Cortex-A53 needs seconds to bind the frameworks of every program without it
++        sharedCache = true;
++        inherit pdCacheBuilder;
++        sharedCacheArch = "arm64";
++        sharedCacheLibraries = sharedCacheLibrariesArm64;
++        sharedCacheTools = "${arm64CrossToolchain}/bin/arm64-apple-darwin20.4-";
++        rootMB = 1792;
++        # serial bit 1 is input: without it the login prompt is printed but nothing can be
++        # typed. gopconsole and the mirror put the same console on HDMI.
++        # slto_us and ml-timeout-lock-panic-scale: the 0.25 s and 0.5 s defaults are meant for Apple
++        # cores, and an emulator host can pause a CPU for longer than that while it holds a scheduler
++        # lock. A real deadlock still panics.
++        bootArgs = "-v debug=0x218 -nogzalloc_mode keepsyms=1 serial=3 gopconsole=1 serial_video_mirror=1 no_interrupt_masked_debug=1 slto_us=4000000 ml-timeout-lock-panic-scale=4 msgbuf=524288";
+       };
        imageArm64VirtMinimalReleaseBuild = pkgs.callPackage ../image.nix {
          baseSystem = splitBaseSystemArm64VirtMinimalRelease;
-         extraPackages = [ zshArm64Build libiconvArm64Build toyboxArm64Build ];
+diff --git a/nix/image/fs-ext4.sh b/nix/image/fs-ext4.sh
+index af6814f7d..0d6301e29 100644
+--- a/nix/image/fs-ext4.sh
++++ b/nix/image/fs-ext4.sh
+@@ -27,6 +27,11 @@ if [ -n "$PD_AUX_LOAD" ]; then
+   printf '\000\000\010\000' > restricted.bin
+   echo "ea_set -f restricted.bin /Library/KernelCollections/AuxiliaryKernelExtensions.kc trusted.bsdflags" >> root-debugfs.cmds
+ fi
++# with SIP on, an arm64 kernel maps a shared cache no trust cache lists only when it too carries SF_RESTRICTED
++if [ -f "$staging/System/Library/dyld/dyld_shared_cache_arm64" ]; then
++  printf '\000\000\010\000' > restricted.bin
++  echo "ea_set -f restricted.bin /System/Library/dyld/dyld_shared_cache_arm64 trusted.bsdflags" >> root-debugfs.cmds
++fi
+ debugfs -w -f root-debugfs.cmds root.img >/dev/null
+ 
+ dd if=root.img of=$img bs=512 seek=$root_start count=$root_size conv=notrunc,sparse status=none
+diff --git a/nix/image/launchd.sh b/nix/image/launchd.sh
+index 538e244b3..1e0dfc82a 100644
+--- a/nix/image/launchd.sh
++++ b/nix/image/launchd.sh
+@@ -30,7 +30,7 @@ cat > $staging/System/Library/LaunchDaemons/org.puredarwin.hostname.plist <<'EOF
+ </plist>
+ EOF
+ 
+-# the kernel log saver comes from the userland build, /etc/no-dmesg-save or pdlogsave=0 turn it off
++# the kernel log saver comes from the userland build, the copies of the boot before are kept beside its own; /etc/no-dmesg-save or pdlogsave=0 turn it off
+ cat > $staging/System/Library/LaunchDaemons/org.puredarwin.dmesg-save.plist <<'EOF'
+ <?xml version="1.0" encoding="UTF-8"?>
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+@@ -40,7 +40,9 @@ cat > $staging/System/Library/LaunchDaemons/org.puredarwin.dmesg-save.plist <<'E
+ 	<string>org.puredarwin.dmesg-save</string>
+ 	<key>ProgramArguments</key>
+ 	<array>
+-		<string>/usr/libexec/pd-dmesg-save</string>
++		<string>/bin/sh</string>
++		<string>-c</string>
++		<string>cd /var/log; for n in 0 1; do mv -f dmesg-boot.$n.txt dmesg-last.$n.txt; done 2&gt;/dev/null; exec /usr/libexec/pd-dmesg-save</string>
+ 	</array>
+ 	<key>RunAtLoad</key>
+ 	<true/>
+diff --git a/nix/image/pi-report.sh b/nix/image/pi-report.sh
+new file mode 100644
+index 000000000..2f8e77564
+--- /dev/null
++++ b/nix/image/pi-report.sh
+@@ -0,0 +1,236 @@
++#!/bin/sh
++# pi-report - the state of a Raspberry Pi's boot on the card's FAT partition, where any computer can read it: what
++# each part of the board did, the whole kernel log, and the log the boot before this one left. Run by launchd, it
++# writes when the system comes up and again after 1, 3, 7 and 15 minutes. pireport=0 in the boot-args turns it off.
++# Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
++export PATH=/bin:/sbin:/usr/bin:/usr/sbin
++
++case " $(sysctl -n kern.bootargs) " in *" pireport=0 "*) exit 0 ;; esac
++
++work=/var/run/org.puredarwin.pi-report
++esp_dir=/var/run/org.puredarwin.pi-report.esp
++keep=5
++mkdir -p "$work" "$esp_dir"
++# df only says "root_device": the kernel log has the disk's number, which other disks can shift
++root=$(dmesg | sed -n 's|.*BSD root: \(disk[0-9]*\)s.*|/dev/\1|p' | tail -1)
++[ -n "$root" ] || { echo "the root disk is not in the kernel log" >&2; exit 1; }
++number=
++
++# Everything the card gets goes through here. The report says what each part of the board did, never whose board it
++# is: no network names, addresses, serial numbers, names or models of what is plugged in, accounts or volume names.
++# The chips soldered to the board (USB vendor 0424) stay.
++hide() {
++	sed -E \
++	    -e 's/([0-9A-Fa-f]{1,2}[:-]){5}[0-9A-Fa-f]{1,2}([^0-9A-Fa-f:]|$)/(oculto)\2/g' \
++	    -e 's/(inet6? )[^ ]+/\1(oculto)/g' -e 's/(broadcast )[^ ]+/\1(oculto)/g' \
++	    -e 's/(^|[^0-9.])(10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|169\.254)(\.[0-9]{1,3}){2,3}([^0-9.]|$)/\1(oculto)\5/g' \
++	    -e 's/([Ff][EeDd][0-9A-Fa-f]{2}|2[0-9A-Fa-f]{3})(:[0-9A-Fa-f]{0,4}){3,7}/(oculto)/g' \
++	    -e 's/[^ ]+@[^ ]+\.[A-Za-z]{2,}/(oculto)/g' \
++	    -e 's/^( *[A-Za-z ]*([Ss][Ss][Ii][Dd]|[Nn]etwork|[Hh]ostname|[Nn]ame) *[:=]).*/\1 (oculto)/' \
++	    -e 's/(joined|joining|SSID|ssid) "[^"]*"/\1 (oculto)/g' \
++	    -e 's/([Ss]erial( [Nn]umber)?[ :=]+)(0x)?[0-9A-Fa-f]{8,}/\1(oculto)/g' \
++	    -e 's/("[^"]*([Ss]erial|SERIAL|[Pp]roduct|[Vv]endor|[Mm]anufacturer|UUID|GUID|uuid|guid|SSID|EDID|[Mm]ac-?[Aa]ddr|MACAddress|BD_ADDR|bd-address|[Hh]ost[Nn]ame|[Vv]olume)[^"]*" ?= ?)("[^"]*"|<[^>]*>|[0-9]+)/\1(oculto)/g' \
++	    -e 's/(\+-o )[^<]*(<class (IOUSB|PDUSB|IOHID|PDHID|IOMedia|IOBlockStorage|IOBluetooth))/\1(oculto)  \2/' \
++	    -e '/0424:/!s/(USB[A-Za-z]* |device [0-9]+: )[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}/\1(oculto)/g' \
++	    -e 's/vendor=.*( blocks=)/(oculto)\1/' -e 's/media=.*( whole=| -> disk)/media=(oculto)\1/' -e 's/media=[^(].*$/media=(oculto)/' \
++	    -e 's#/Users/[^/" ]+#/Users/(oculto)#g' -e 's#/Volumes/[^/"]+#/Volumes/(oculto)#g'
++}
++
++# the last line of the kernel log that has the text, without the time and the driver's name
++log() { grep -E "$1" "$work/KERNEL.TXT" | tail -1 | sed -e 's/^\[[^]]*\]: //' -e 's/^[A-Za-z0-9]*: //'; }
++has() { grep -Eq "$1" "$work/KERNEL.TXT"; }
++item() { printf '%-22s %-14s %s\n' "$1" "$2" "$3"; }
++
++# one device class of IOKit, how many of it are attached
++count() { grep -c "<class $1," "$work/IOREG.TXT"; }
++
++summary() {
++	model=$(grep -o 'raspberrypi,[a-z0-9-]*' "$work/IOREG.TXT" | head -1)
++	case $model in
++	raspberrypi,2-model-b*) board="Raspberry Pi 2 Model B v1.2" radio=no ;;
++	raspberrypi,3-model-b-plus) board="Raspberry Pi 3 Model B+" radio=yes ;;
++	raspberrypi,3-model-b) board="Raspberry Pi 3 Model B" radio=yes ;;
++	*) board="desconhecida ($model)" radio=yes ;;
++	esac
++	echo "PureDarwin no Raspberry Pi: relatório automático"
++	echo
++	echo "Placa:    $board"
++	echo "Sistema:  $(uname -srvm)"
++	echo "Partida:  $number, medido $(uptime | sed 's/^ *//')"
++	echo
++	echo "OK: funcionou nesta partida. PRONTO: o driver subiu, falta ouvir ou usar."
++	echo "FALHOU: o motivo está ao lado. AUSENTE: nada ligado. NÃO SE APLICA: a placa não tem."
++	echo
++
++	off=
++	case " $(sysctl -n kern.bootargs) " in
++	*" pdretry=1 "*) off=1; item "Partida" REDUZIDA "a anterior não chegou ao login: esta saiu sem rádio e som, a próxima volta a ser completa" ;;
++	*) item "Partida" OK "completa" ;;
++	esac
++
++	if has 'BCM2837SDHost: card ready'; then item "Cartão SD" OK "$(log 'BCM2837SDHost: SD clock')"
++	else item "Cartão SD" FALHOU "sem registro do driver"; fi
++
++	if [ "$(count IOGOPFramebuffer)" -gt 0 ]; then item "Tela" OK
++	else item "Tela" FALHOU "sem framebuffer"; fi
++
++	if has 'BCM2837DWC2: enumeration complete'; then item "USB" OK "$(log 'BCM2837DWC2: enumeration complete')"
++	else item "USB" FALHOU "$(log 'BCM2837DWC2:')"; fi
++	hids=$(count PDUSBHIDDevice)
++	if [ "$hids" -gt 0 ]; then item "Teclado e mouse" PRONTO "$hids interface(s) USB"
++	else item "Teclado e mouse" AUSENTE; fi
++
++	wired=
++	has 'LAN7800Ethernet: MAC' && wired=LAN7800Ethernet
++	has 'SMSC9514Ethernet: MAC' && wired=SMSC9514Ethernet
++	address=
++	wifi=$(timeout 10 wifiutil info 2>/dev/null)
++	wifi_if=$(echo "$wifi" | sed -n 's/^interface: *//p')
++	for i in $(ifconfig -l); do
++		case $i in en*) ;; *) continue ;; esac
++		[ "$i" = "$wifi_if" ] && continue
++		a=$(ipconfig getifaddr "$i" 2>/dev/null)
++		[ -n "$a" ] && address="$i com endereço IP"
++	done
++	if [ -z "$wired" ]; then item "Rede por cabo" FALHOU "o chip de rede não foi reconhecido"
++	elif [ -n "$address" ]; then item "Rede por cabo" OK "$address"
++	elif log "$wired: link" | grep -q 'link up'; then item "Rede por cabo" FALHOU "cabo ligado, sem endereço IP"
++	else item "Rede por cabo" AUSENTE "sem cabo"; fi
++
++	if [ $radio = no ]; then
++		item "Wi-Fi" "NÃO SE APLICA"
++		item "Bluetooth" "NÃO SE APLICA"
++	elif [ -n "$off" ]; then
++		item "Wi-Fi" DESLIGADO "partida reduzida"
++		item "Bluetooth" DESLIGADO "partida reduzida"
++	else
++		if has 'BCM43430Wifi: joined'; then item "Wi-Fi" OK "conectado"
++		elif [ "${networks:-0}" -gt 0 ]; then item "Wi-Fi" OK "$networks rede(s) encontrada(s)"
++		elif has 'BCM43430Wifi: network interface attached'; then item "Wi-Fi" PRONTO "$(log 'BCM43430Wifi: firmware ')"
++		else item "Wi-Fi" FALHOU "$(log 'BCM43430Wifi:')"; fi
++		if [ "${devices:-0}" -gt 0 ]; then item "Bluetooth" OK "$devices aparelho(s) encontrado(s)"
++		elif has 'BCM43430Bluetooth: up at'; then item "Bluetooth" PRONTO "$(log 'BCM43430Bluetooth: up at')"
++		else item "Bluetooth" FALHOU "$(log 'BCM43430Bluetooth:')"; fi
++	fi
++
++	if [ -n "$off" ]; then item "Som pela saída P2" DESLIGADO "partida reduzida"
++	elif has 'BCM2837PWMAudio: engine ready'; then item "Som pela saída P2" PRONTO "$(log 'BCM2837PWMAudio: engine ready')"
++	else item "Som pela saída P2" FALHOU "$(log 'BCM2837PWM')"; fi
++	if [ -n "$off" ]; then item "Som pelo HDMI" DESLIGADO "partida reduzida"
++	elif has 'BCM2837HDMIAudio: engine ready'; then item "Som pelo HDMI" PRONTO "$(log 'BCM2837HDMIAudio: engine ready')"
++	else item "Som pelo HDMI" FALHOU "$(log 'BCM2837(VCHIQ|HDMIAudio):')"; fi
++
++	for p in neuswc:Compositor loginwindow:"Janela de login" coreaudiod:"Serviço de som" pdbluetoothd:"Serviço Bluetooth"; do
++		if grep -Eq "[/ ]${p%%:*}( |$)" "$work/PROCESSO.TXT"; then item "${p#*:}" OK
++		elif [ "${p%%:*}" = pdbluetoothd ] && [ -n "$off" ]; then item "${p#*:}" DESLIGADO "partida reduzida"
++		elif [ "${p%%:*}" = pdbluetoothd ] && [ $radio = no ]; then item "${p#*:}" "NÃO SE APLICA"
++		else item "${p#*:}" FALHOU "não está rodando"; fi
++	done
++
++	n=$(ls /Library/Logs/DiagnosticReports 2>/dev/null | wc -l | tr -d ' ')
++	if [ "$n" = 0 ]; then item "Programas que caíram" OK "nenhum"
++	else item "Programas que caíram" FALHOU "$n, ver SISTEMA.TXT"; fi
++}
++
++# whether the radios hear anything: only how many, never the names, and no more scans once they did
++scan() {
++	if [ "${networks:-0}" = 0 ] && has 'BCM43430Wifi: network interface attached' && ! has 'BCM43430Wifi: joined'; then
++		networks=$(timeout 30 wifiutil scan 2>/dev/null | grep -Eic ' ([0-9a-f]{2}:){5}[0-9a-f]{2} ')
++	fi
++	if [ "${devices:-0}" = 0 ] && has 'BCM43430Bluetooth: up at'; then
++		devices=$(timeout 30 btutil scan 10 2>/dev/null | grep -Eic '([0-9a-f]{2}:){5}[0-9a-f]{2}')
++	fi
++}
++
++collect() {
++	dmesg > "$work/KERNEL.TXT" 2>&1
++	scan
++	timeout 60 ioreg -l -w0 > "$work/IOREG.TXT" 2>&1
++	# the programs only: their arguments can name files and people
++	ps axo pid,stat,time,comm > "$work/PROCESSO.TXT" 2>&1
++	{
++		for c in "sysctl hw.ncpu hw.memsize hw.cpufrequency kern.version kern.bootargs" "vm_stat" "mount" "df -h" "ifconfig -a" "timeout 10 wifiutil info" \
++		    "timeout 10 btutil status" "ls -s /Library/Logs/DiagnosticReports"; do
++			echo "== $c"
++			$c 2>&1
++		done
++		# whole: pdcrashes, which sums them up, needs a Python the image does not have
++		ls -t /Library/Logs/DiagnosticReports/* 2>/dev/null | head -5 | while read -r f; do
++			echo "== $f"
++			head -c 40000 "$f"
++			echo
++		done
++		for f in /var/log/neuswc.log /var/log/argon.log /var/log/pd-boot.log /var/log/coreaudiod.log \
++		    /var/log/pdbluetoothd.log /var/log/net-hotplug.log; do
++			[ -s "$f" ] || continue
++			echo "== $f"
++			tail -200 "$f"
++		done
++	} > "$work/SISTEMA.TXT"
++	summary > "$work/RESUMO.TXT"
++}
++
++# the login window keeps a processor busy until it is drawn: stay out of its way until its processor time stands
++# still, for 10 minutes at the most. Each look starts one program only, looking more often would slow the window down
++wait_login() {
++	last=
++	for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 \
++	    31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60; do
++		now=$(ps axo time,comm)
++		used=
++		while read -r time name; do
++			case $name in */loginwindow) used=${time%.*} ;; esac
++		done <<-EOF
++			$now
++		EOF
++		[ -n "$used" ] && [ "$used" = "$last" ] && return
++		last=$used
++		sleep 10
++	done
++	return 1
++}
++
++# mounted only while it writes: the partition also holds the kernel, and the board may lose power at any time
++save() {
++	mount -t msdos "${root}s1" "$esp_dir" || return 1
++	reports=$esp_dir/RELATORIO
++	mkdir -p "$reports"
++	if [ -z "$number" ]; then
++		number=$(ls "$reports" | sed -n 's/^BOOT\([0-9]*\)$/\1/p' | sort -n | tail -1 | sed 's/^0*//')
++		number=$((${number:-0} + 1))
++		for old in $(ls "$reports" | grep '^BOOT[0-9]*$' | sort -r | tail -n +$keep); do
++			rm -rf "$reports/$old"
++		done
++		[ -s "$work/IOREG.TXT" ] && summary > "$work/RESUMO.TXT"
++	fi
++	dir=$reports/$(printf 'BOOT%04d' "$number")
++	mkdir -p "$dir"
++	for f in "$work"/*.TXT; do
++		hide < "$f" > "$dir/${f##*/}"
++	done
++	sync
++	umount "$esp_dir"
++}
++
++# this start got as far as the login window: the loader's note, which makes the next one leave out radios and
++# sound, goes away (boot_retry_apply() in xnu-loader)
++finished() {
++	mount -t msdos "${root}s1" "$esp_dir" || return 1
++	rm -f "$esp_dir/PARTIDA.TRY"
++	sync
++	umount "$esp_dir"
++}
++
++# what the kernel log saver kept of the boot before, all of it when that one hung (launchd.sh)
++last=$(ls -t /var/log/dmesg-last.*.txt 2>/dev/null | head -1)
++[ -n "$last" ] && cp "$last" "$work/ANTERIOR.TXT"
++# the kernel log at once, in case the board stops before the rest is ready
++dmesg > "$work/KERNEL.TXT" 2>&1
++save
++# without a login window the start did not finish, and the next one is reduced
++wait_login && finished
++for wait in 0 60 120 240 480; do
++	sleep $wait
++	collect
++	save
++done
+diff --git a/nix/image/shared-cache.sh b/nix/image/shared-cache.sh
+index bccbcc85a..2dac46347 100644
+--- a/nix/image/shared-cache.sh
++++ b/nix/image/shared-cache.sh
+@@ -4,6 +4,54 @@
+ # build_shared_cache ROOT OUT: the cache for the dylibs under ROOT, written to OUT/System/Library/dyld, where dyld
+ # maps it from. The dylibs it holds stay on disk too
+ build_shared_cache() {
+-  "$PD_CACHE_BUILDER/bin/pd-cache-builder" -root "$1" -output "$2"
+-  "$PD_CACHE_BUILDER/bin/dyld_shared_cache_util" -info "$2/System/Library/dyld/dyld_shared_cache_x86_64" >/dev/null
++  local arch=${PD_CACHE_ARCH:-x86_64}
++  "$PD_CACHE_BUILDER/bin/pd-cache-builder" -arch "$arch" -root "$1" -output "$2"
++  # the kernel refuses the whole cache for one empty mapping, and every program then starts without it
++  local cache=$2/System/Library/dyld/dyld_shared_cache_$arch first count i size
++  read -r first count < <(od -An -tu4 -j16 -N8 "$cache")
++  for ((i = 0; i < count; i++)); do
++    read -r size < <(od -An -tu8 -j$((first + i * 32 + 8)) -N8 "$cache")
++    [ "$size" -gt 0 ] || { echo "mapping $i of the shared cache is empty" >&2; return 1; }
++  done
++  if [ "$arch" = x86_64 ]; then
++    "$PD_CACHE_BUILDER/bin/dyld_shared_cache_util" -info "$2/System/Library/dyld/dyld_shared_cache_$arch" >/dev/null
++  else
++    # the tool maps the file where the build host cannot; without the frameworks the cache is of no use
++    grep -q '/AppKit.framework/Versions/A/AppKit$' "$2/System/Library/dyld/dyld_shared_cache_$arch.map" ||
++      { echo "AppKit is not in the shared cache" >&2; return 1; }
++  fi
++}
++
++# cache_root TREE ROOT: the dylibs of TREE in a form the builder takes. It only looks under /usr/lib and
++# /System/Library, so what /usr/lib links to in /lib becomes a file there, with the /usr/lib name it is loaded by.
++# PD_CACHE_LIBRARIES holds packages whose libraries replace the tree's, the same code linked for the cache
++cache_root() {
++  local dir lib real id dep args
++  mkdir -p "$2/usr" "$2/System"
++  cp -a "$1/usr/lib" "$2/usr/lib"
++  cp -a "$1/System/Library" "$2/System/Library"
++  chmod -R u+w "$2"
++  for lib in "$1"/lib/*.dylib; do
++    [ -L "$lib" ] || cp -f --remove-destination "$lib" "$2/usr/lib/"
++  done
++  for dir in $PD_CACHE_LIBRARIES; do
++    for lib in "$dir"/lib/*.dylib "$dir"/usr/lib/*.dylib; do
++      if [ -f "$lib" ] && [ ! -L "$lib" ] && [ -f "$2/usr/lib/${lib##*/}" ]; then
++        cp -f --remove-destination "$lib" "$2/usr/lib/"
++      fi
++    done
++  done
++  chmod -R u+w "$2/usr/lib"
++  for lib in "$2"/usr/lib/*.dylib; do
++    [ -L "$lib" ] && continue
++    args=()
++    id=$("$PD_OTOOL" -D "$lib" | sed -n 2p)
++    case $id in @rpath/*) args+=(-id "/usr/lib/${id#@rpath/}") ;; esac
++    while read -r dep _; do
++      case $dep in
++        @rpath/*) [ -e "$2/usr/lib/${dep#@rpath/}" ] && args+=(-change "$dep" "/usr/lib/${dep#@rpath/}") ;;
++      esac
++    done < <("$PD_OTOOL" -L "$lib" | sed 1,2d)
++    [ ${#args[@]} -eq 0 ] || "$PD_INSTALL_NAME_TOOL" "${args[@]}" "$lib"
++  done
+ }
+diff --git a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
+index 6f7703a55..e5f9967bb 100644
+--- a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
++++ b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
+@@ -4,9 +4,14 @@
+ , lib
+ , kcTools
+ , kernel
++, kernelSource
+ , kexts
+ }:
+ 
++let
++  darwinKernelVersion = "25.5.0";
++  darwinKernelVersionShort = "25.5";
++in
+ stdenv.mkDerivation {
+   pname = "puredarwin-kc-arm64-bcm2837";
+   version = "0.1";
+@@ -15,28 +20,71 @@ stdenv.mkDerivation {
+ 
+   buildPhase = ''
+     runHook preBuild
+-    KERNEL_EXTS=${kernel}/System/Library/Extensions
++    # The codeless KPI bundles live in the XNU source tree, not the kernel
++    # derivation's output (see kc-arm64.nix): without them com.apple.kpi.bsd is
++    # missing and no kext in the collection resolves.
++    KERNEL_EXTS=${kernelSource}/src/Kernel/xnu/config/System.kext/PlugIns
+     KEXTS=${kexts}/System/Library/Extensions
+ 
+     KERNEL_BIN=$(ls "${kernel}"/System/Library/Kernels/kernel* | head -n1)
+ 
+     codeless=()
+-    for p in "$KERNEL_EXTS"/System.kext/PlugIns/*.kext; do
+-      codeless+=( -codeless "$p" )
++    CODELESS_DIR="$TMPDIR/puredarwin-codeless"
++    for p in "$KERNEL_EXTS"/*.kext; do
++      name=$(basename "$p")
++      mkdir -p "$CODELESS_DIR/$name"
++      sed \
++        -e 's/###KERNEL_VERSION_LONG###/${darwinKernelVersion}/g' \
++        -e 's/###KERNEL_VERSION_SHORT###/${darwinKernelVersionShort}/g' \
++        "$p/Info.plist" > "$CODELESS_DIR/$name/Info.plist"
++      codeless+=( -codeless "$CODELESS_DIR/$name" )
+     done
+ 
++    # Must equal ARM64_KC_BASE in xnu's MakeInc.def.in: arm_init looks for the
++    # collection header there, and skips every fixup when it is anywhere else.
++    # kc-builder links the kexts in the order given and only earlier ones provide
++    # symbols, so a family comes before its users: PDArmPlatformExpert carries the
++    # SDHCI driver here and needs IOStorageFamily.
+     ${kcTools}/bin/kc-builder \
++      -kc-base fffffff006000000 \
+       -kernel "$KERNEL_BIN" \
+       -kext "$KEXTS/corecrypto.kext" \
+-      -kext "$KEXTS/PDArmPlatformExpert.kext" \
++      -kext "$KEXTS/pthread.kext" \
++      -kext "$KEXTS/amfi.kext" \
++      -kext "$KEXTS/Sandbox.kext" \
+       -kext "$KEXTS/IOStorageFamily.kext" \
++      -kext "$KEXTS/PDArmPlatformExpert.kext" \
+       -kext "$KEXTS/ext4.kext" \
+       -kext "$KEXTS/Ext4FileSystemDriver.kext" \
++      -kext "$KEXTS/msdosfs.kext" \
++      -kext "$KEXTS/IONetworkingFamily.kext" \
++      -kext "$KEXTS/IOUSBFamily.kext" \
++      -kext "$KEXTS/IOHIDFamily.kext" \
++      -kext "$KEXTS/IOUSBCompositeDriver.kext" \
++      -kext "$KEXTS/IOUSBHIDDriver.kext" \
++      -kext "$KEXTS/AppleUSBMergeNub.kext" \
++      -kext "$KEXTS/BCM2837DWC2.kext" \
++      -kext "$KEXTS/IO80211Family.kext" \
++      -kext "$KEXTS/BCM43430Wifi.kext" \
++      -kext "$KEXTS/PDUSBBluetooth.kext" \
++      -kext "$KEXTS/BCM43430Bluetooth.kext" \
+       -kext "$KEXTS/IOPCIFamily.kext" \
+       -kext "$KEXTS/IOGraphicsFamily.kext" \
+       -kext "$KEXTS/IOGOPFramebuffer.kext" \
++      -kext "$KEXTS/PDIOSurface.kext" \
++      -kext "$KEXTS/PDSerialHID.kext" \
++      -kext "$KEXTS/IOAudioFamily.kext" \
++      -kext "$KEXTS/PDUSBAudio.kext" \
++      -kext "$KEXTS/BCM2837Audio.kext" \
++      -kext "$KEXTS/PDKeyStore.kext" \
+       "''${codeless[@]}" \
+-      -o kernel
++      -o kernel 2>&1 | tee kc-builder.log
++    # kc-builder only warns: the slot of an unresolved class then points into code,
++    # and loading the kext panics in OSMetaClass::postModLoad
++    if grep 'BIND UNRESOLVED.*10gMetaClassE' kc-builder.log; then
++      echo "a kext in the collection has an unresolved superclass" >&2
++      exit 1
++    fi
+     # a collection whose kexts outgrow the window below the kernel overwrites the kernel at boot
+     ${python3}/bin/python3 ${./kc-check.py} kernel
+     runHook postBuild
+diff --git a/nix/pkgs/toolchain/pd-cache-builder.nix b/nix/pkgs/toolchain/pd-cache-builder.nix
+index cc253c417..b797ac676 100644
+--- a/nix/pkgs/toolchain/pd-cache-builder.nix
++++ b/nix/pkgs/toolchain/pd-cache-builder.nix
+@@ -32,6 +32,17 @@ llvmPackages.libcxxStdenv.mkDerivation {
+   inherit src;
+   sourceRoot = "${src.name}/tools/dyld-cache-builder";
+ 
++  # Every dylib's read-only data goes to other regions here, so this one is empty. XNU refuses a
++  # whole cache with a zero-length mapping (ubc_cs_is_range_codesigned), so leave such a mapping out.
++  postPatch = ''
++    chmod -R u+w ../../src/Libraries/dyld4/upstream/cache_builder
++    substituteInPlace ../../src/Libraries/dyld4/upstream/cache_builder/SubCache.cpp \
++      --replace-fail "if ( !region.needsSharedCacheMapping() )" \
++        "if ( !region.needsSharedCacheMapping() || region.subCacheFileSize.rawValue() == 0 )" \
++      --replace-fail "        if ( region.needsSharedCacheMapping() )" \
++        "        if ( region.needsSharedCacheMapping() && region.subCacheFileSize.rawValue() != 0 )"
++  '';
++
+   nativeBuildInputs = [ cmake ninja ];
+   buildInputs = [ openssl sqlite libblocksruntime ];
+ 
 diff --git a/nix/system/arm64.nix b/nix/system/arm64.nix
+index 23234a8da..74303fdfa 100644
 --- a/nix/system/arm64.nix
 +++ b/nix/system/arm64.nix
-@@ -337,7 +337,8 @@
-     libSystemArmv6Build
+@@ -266,6 +266,7 @@ let
+     settingsMsmArm64Build
+     systemInformationMsmArm64Build
+     loginwindowMsmArm64Build
++    argonDesktopBcm2837Arm64Packages sharedCacheLibrariesArm64
+     argonDesktopSc8280xpArm64Packages
+     pdgltriMsmArm64Build
+     a690GlArm64Bundle
+@@ -338,6 +339,7 @@ let
      userlandArm32Bcm2835Build
      kextsArm64Build
--    splitBaseSystemArm64VirtMinimal
-+    splitBaseSystemArm64VirtMinimal
+     splitBaseSystemArm64VirtMinimal
 +    splitBaseSystemArm64Bcm2837Minimal
      splitBaseSystemArm64VirtMinimalRelease
      splitBaseSystemArm64VirtUserland
      splitBaseSystemArm64Sc8280xp
-@@ -400,7 +401,7 @@
+@@ -363,7 +365,7 @@ let
+   ];
+ in
+ { inherit a690CtsArm64Bundle a690GlArm64Bundle a690VkArm64Bundle airjitdArm64Build appkitMsmArm64Build
+-    argonDesktopMsmArm64Bundle argonDesktopSc8280xpArm64Packages argonMsmArm64Bundle arm64 asmjitTestArm64Build
++    argonDesktopMsmArm64Bundle argonDesktopBcm2837Arm64Packages sharedCacheLibrariesArm64 argonDesktopSc8280xpArm64Packages argonMsmArm64Bundle arm64 asmjitTestArm64Build
+     atspi2CoreArm64Build autoconfArm64Build automakeArm64Build bisonArm64Build bmakeArm64Build cairoArm64Build
+     cairoGobjectArm64Build calculatorMsmArm64Build carbonArm64Build clangCrossArm64Build cmakeArm64Build
+     cocoaMsmArm64Build compilerRtArm64Build compilerRtArmv6Build coreFoundationArm64Build coreServicesArm64Build
+@@ -400,7 +402,7 @@ in
      pdgltriPanfrostArm64Build elftransX86Arm64Build pdpolyglotArm64Build pdsurfaceArm64Build pdvkspinArm64Build pdvktriArm64Build
      pkgconfArm64Build puredarwingopArm64Build pvrVulkanArm64 pvrVulkanIpdArm64 pythonArm64Build
      quartzcoreMsmArm64Build securityArm64Build settingsMsmArm64Build splitBaseSystemArm64Sc8280xp
@@ -240,9 +883,19 @@ diff --git a/nix/system/arm64.nix b/nix/system/arm64.nix
      sun50iDhcpArm64Bundle sun50iGlRootArm64Bundle swayArm64Build systemConfigurationArm64Build
      systemInformationMsmArm64Build terminalMsmArm64Build toyboxArm64Build tx1DesktopArm64Bundle tx1GlRootArm64Bundle
 diff --git a/nix/system/images.nix b/nix/system/images.nix
+index 8f074c6d9..a17f90ebf 100644
 --- a/nix/system/images.nix
 +++ b/nix/system/images.nix
-@@ -58,7 +58,7 @@
+@@ -5,7 +5,7 @@ s:
+ let
+   inherit (s) a690CtsArm64Bundle a690GlArm64Bundle a690VkArm64Bundle activityBuild airjitdArm64Build akffTestBuild
+     appFrameworksBuild appkitBuild appkitMsmArm64Build applicationservicesBuild argonDesktopMsmArm64Bundle
+-    argonDesktopSc8280xpArm64Packages argonGfxTestBuild argonMsmArm64Bundle arm64 arm64CrossToolchain
++    argonDesktopBcm2837Arm64Packages sharedCacheLibrariesArm64 argonDesktopSc8280xpArm64Packages argonGfxTestBuild argonMsmArm64Bundle arm64 arm64CrossToolchain
+     asmjitTestArm64Build asmjitTestBuild atspi2CoreArm64Build audiotoolboxBuild autoconfArm64Build automakeArm64Build
+     bisonArm64Build bmakeArm64Build cabextractBuild cairoArm64Build cairoGobjectArm64Build calculatorBuild
+     calculatorMsmArm64Build carbonBuild certificatesBundleBuild cgFfTestsBuild clangCrossArm64Build clangCrossBuild
+@@ -58,7 +58,7 @@ let
      pdvkspinArm64Build pdvktriArm64Build pkgconfArm64Build pkgs protocolBufferBuild puredarwingopArm64Build
      pvrVulkanArm64 pvrVulkanIpdArm64 pythonArm64Build quartzcoreBuild quartzcoreMsmArm64Build riscv64CrossToolchain
      screenshotBuild securityArm64Build settingsBuild sharedMimeInfoBuild splitBaseSystemArm64Sc8280xp
@@ -251,30 +904,170 @@ diff --git a/nix/system/images.nix b/nix/system/images.nix
      splitBaseSystemArm64VirtWayland sqliteArm64Build sqliteBuild startupNotificationArm64Build sudoArm64Build
      sun50iDhcpArm64Bundle sun50iGlRootArm64Bundle swayArm64Build swiftRuntimeArm64Build swiftRuntimeBuild
      swiftToolchain symptomReporterBuild system systemConfigurationArm64Build systemInformationBuild
-@@ -104,7 +104,7 @@
+@@ -104,7 +104,7 @@ let
      inherit pdCacheBuilder;
      elftransArm64Build = arm64.pdArm64.elftrans;
      inherit
 -      utilityAppBuilds nixPortPackages darwinCrossToolchain exoBuild llvmCrossBuild mesaVenusWaylandBuild garconBuild imageExtraPackagesArm64 imageExtraPackagesArm64Nox imageExtraPackagesArm64Configd imageExtraPackagesArm64Sc8280xp imageExtraPackagesArm64VirtFull sudoArm64Build iographicsBuild asmjitTestArm64Build elftransX86Arm64Build pdpolyglotArm64Build isDarwin kc-tools kernelArm64Build kernelArm64VirtBuild kernelArm64VirtDebugBuild kernelArm64VirtAmpBuild kernelArm64T8010Build kernelArm64T8010DebugBuild kernelArm64S8000Build kernelArm64S8000DebugBuild kernelArm64T8103Build kernelArm64T8103DebugBuild kernelArm64Bcm2837Build kernelArm64Bcm2837DebugBuild kernelArm64Sun50iBuild kernelArm64Sun50iDebugBuild kernelArm64Sc8280xpBuild kernelArm64Sc8280xpDebugBuild kernelArm64Sdm670Build kernelArm64X1e80100DebugBuild kernelArm64Virt4kDebugBuild compilerRtArmv6Build kernelBuild kernelDebugBuild kernelDsymBuild kernelSource kextsArm64Build drmMsmArm64Build a690GlArm64Bundle a690VkArm64Bundle vulkanCtsArm64Build a690CtsArm64Bundle argonMsmArm64Bundle argonDesktopMsmArm64Bundle argonDesktopSc8280xpArm64Packages drmPanfrostArm64Build kextsBuild drmNouveauArm64Build nouveauFirmwareGm20b tegra210XusbFirmware tx1GlRootArm64Bundle tx1DesktopArm64Bundle pdadbdArm64Build lib libiconvArm64Build libxfce4uiBuild libxfce4utilBuild libxfce4windowingBuild migcomDarwinBuild mkPureDarwinBuild clangCrossBuild dsymutilBuild kcToolsGuestBuild nativeLd pkgs splitBaseSystemArm64VirtMinimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64Sc8280xp splitBaseSystemArm64VirtUserland splitBaseSystemArm64VirtWayland system fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build panfrostprobeArm64Build sun50iGlRootArm64Bundle sun50iDhcpArm64Bundle toyboxArm64Build thunarBuild xfce4AppfinderBuild xfce4PanelBuild xfce4SessionBuild xfce4SettingsBuild xfce4TerminalBuild xfconfBuild xfdesktopBuild xfwm4Build xnu-loader xnuHeadersBuild xnuHeadersArm64Build xxdBuild zshArm64Build;
-+      utilityAppBuilds nixPortPackages darwinCrossToolchain exoBuild llvmCrossBuild mesaVenusWaylandBuild garconBuild imageExtraPackagesArm64 imageExtraPackagesArm64Nox imageExtraPackagesArm64Configd imageExtraPackagesArm64Sc8280xp imageExtraPackagesArm64VirtFull sudoArm64Build iographicsBuild asmjitTestArm64Build elftransX86Arm64Build pdpolyglotArm64Build isDarwin kc-tools kernelArm64Build kernelArm64VirtBuild kernelArm64VirtDebugBuild kernelArm64VirtAmpBuild kernelArm64T8010Build kernelArm64T8010DebugBuild kernelArm64S8000Build kernelArm64S8000DebugBuild kernelArm64T8103Build kernelArm64T8103DebugBuild kernelArm64Bcm2837Build kernelArm64Bcm2837DebugBuild kernelArm64Sun50iBuild kernelArm64Sun50iDebugBuild kernelArm64Sc8280xpBuild kernelArm64Sc8280xpDebugBuild kernelArm64Sdm670Build kernelArm64X1e80100DebugBuild kernelArm64Virt4kDebugBuild compilerRtArmv6Build kernelBuild kernelDebugBuild kernelDsymBuild kernelSource kextsArm64Build drmMsmArm64Build a690GlArm64Bundle a690VkArm64Bundle vulkanCtsArm64Build a690CtsArm64Bundle argonMsmArm64Bundle argonDesktopMsmArm64Bundle argonDesktopSc8280xpArm64Packages drmPanfrostArm64Build kextsBuild drmNouveauArm64Build nouveauFirmwareGm20b tegra210XusbFirmware tx1GlRootArm64Bundle tx1DesktopArm64Bundle pdadbdArm64Build lib libiconvArm64Build libxfce4uiBuild libxfce4utilBuild libxfce4windowingBuild migcomDarwinBuild mkPureDarwinBuild clangCrossBuild dsymutilBuild kcToolsGuestBuild nativeLd pkgs splitBaseSystemArm64VirtMinimal splitBaseSystemArm64Bcm2837Minimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64Sc8280xp splitBaseSystemArm64VirtUserland splitBaseSystemArm64VirtWayland system fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build panfrostprobeArm64Build sun50iGlRootArm64Bundle sun50iDhcpArm64Bundle toyboxArm64Build thunarBuild xfce4AppfinderBuild xfce4PanelBuild xfce4SessionBuild xfce4SettingsBuild xfce4TerminalBuild xfconfBuild xfdesktopBuild xfwm4Build xnu-loader xnuHeadersBuild xnuHeadersArm64Build xxdBuild zshArm64Build;
++      utilityAppBuilds nixPortPackages darwinCrossToolchain exoBuild llvmCrossBuild mesaVenusWaylandBuild garconBuild imageExtraPackagesArm64 imageExtraPackagesArm64Nox imageExtraPackagesArm64Configd imageExtraPackagesArm64Sc8280xp imageExtraPackagesArm64VirtFull sudoArm64Build iographicsBuild asmjitTestArm64Build elftransX86Arm64Build pdpolyglotArm64Build isDarwin kc-tools kernelArm64Build kernelArm64VirtBuild kernelArm64VirtDebugBuild kernelArm64VirtAmpBuild kernelArm64T8010Build kernelArm64T8010DebugBuild kernelArm64S8000Build kernelArm64S8000DebugBuild kernelArm64T8103Build kernelArm64T8103DebugBuild kernelArm64Bcm2837Build kernelArm64Bcm2837DebugBuild kernelArm64Sun50iBuild kernelArm64Sun50iDebugBuild kernelArm64Sc8280xpBuild kernelArm64Sc8280xpDebugBuild kernelArm64Sdm670Build kernelArm64X1e80100DebugBuild kernelArm64Virt4kDebugBuild compilerRtArmv6Build kernelBuild kernelDebugBuild kernelDsymBuild kernelSource kextsArm64Build drmMsmArm64Build a690GlArm64Bundle a690VkArm64Bundle vulkanCtsArm64Build a690CtsArm64Bundle argonMsmArm64Bundle argonDesktopMsmArm64Bundle argonDesktopBcm2837Arm64Packages sharedCacheLibrariesArm64 arm64CrossToolchain argonDesktopSc8280xpArm64Packages drmPanfrostArm64Build kextsBuild drmNouveauArm64Build nouveauFirmwareGm20b tegra210XusbFirmware tx1GlRootArm64Bundle tx1DesktopArm64Bundle pdadbdArm64Build lib libiconvArm64Build libxfce4uiBuild libxfce4utilBuild libxfce4windowingBuild migcomDarwinBuild mkPureDarwinBuild clangCrossBuild dsymutilBuild kcToolsGuestBuild nativeLd pkgs splitBaseSystemArm64VirtMinimal splitBaseSystemArm64Bcm2837Minimal splitBaseSystemArm64VirtMinimalRelease splitBaseSystemArm64Sc8280xp splitBaseSystemArm64VirtUserland splitBaseSystemArm64VirtWayland system fastfetchNoGLArm64Build foundationArm64Build vmprobeArm64Build panfrostprobeArm64Build sun50iGlRootArm64Bundle sun50iDhcpArm64Bundle toyboxArm64Build thunarBuild xfce4AppfinderBuild xfce4PanelBuild xfce4SessionBuild xfce4SettingsBuild xfce4TerminalBuild xfconfBuild xfdesktopBuild xfwm4Build xnu-loader xnuHeadersBuild xnuHeadersArm64Build xxdBuild zshArm64Build;
    };
    inherit (imageContents)
      fullBuild
-diff --git a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
---- a/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
-+++ b/nix/pkgs/toolchain/kc-arm64-bcm2837.nix
-@@ -32,7 +32,13 @@
-       -kext "$KEXTS/IOStorageFamily.kext" \
-       -kext "$KEXTS/ext4.kext" \
-       -kext "$KEXTS/Ext4FileSystemDriver.kext" \
--      -kext "$KEXTS/IOPCIFamily.kext" \
-+      -kext "$KEXTS/IONetworkingFamily.kext" \
-+      -kext "$KEXTS/IOUSBFamily.kext" \
-+      -kext "$KEXTS/IOHIDFamily.kext" \
-+      -kext "$KEXTS/IOUSBCompositeDriver.kext" \
-+      -kext "$KEXTS/IOUSBHIDDriver.kext" \
-+      -kext "$KEXTS/AppleUSBMergeNub.kext" \
-+      -kext "$KEXTS/BCM2837DWC2.kext" \
-       -kext "$KEXTS/IOGraphicsFamily.kext" \
-       -kext "$KEXTS/IOGOPFramebuffer.kext" \
-       "''${codeless[@]}" \
+diff --git a/src/Userspace/Argon/argon-session/argon-session b/src/Userspace/Argon/argon-session/argon-session
+index abb838007..65d8fa302 100644
+--- a/src/Userspace/Argon/argon-session/argon-session
++++ b/src/Userspace/Argon/argon-session/argon-session
+@@ -46,21 +46,22 @@ export XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP
+ WAYLAND_DISPLAY=wayland-0
+ export WAYLAND_DISPLAY
+ 
+-# a busy host can take many seconds to start the compositor, the wait ends early if it exits
++# a busy host can take many seconds to start the compositor: the wait ends as soon as it is up or exits, 3 minutes
++# at the most
+ attempt=0
+ while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
+     if ! kill -0 "$compositor" 2>/dev/null; then
+         wait "$compositor"
+         exit 1
+     fi
+-    if [ "$attempt" -ge 60 ]; then
++    if [ "$attempt" -ge 1800 ]; then
+         echo "argon-session: timed out waiting for $WAYLAND_DISPLAY" >&2
+         kill "$compositor" 2>/dev/null
+         wait "$compositor"
+         exit 1
+     fi
+     attempt=$((attempt + 1))
+-    sleep 1
++    sleep 0.1
+ done
+ 
+ # neuswc opens the first free X display, with its own pid in the display's lock file. DISPLAY tells X11
+@@ -92,12 +93,25 @@ installer="/Applications/Install PureDarwin.app/Contents/MacOS/Installer"
+ # with local accounts the screen asks who is there, the compositor stays up across logins
+ loginwindow=/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow
+ if [ -z "$installer" ] && [ -s /var/db/dslocal/nodes/Default/users.passwd ] && [ -x "$loginwindow" ]; then
+-    while kill -0 $compositor 2>/dev/null; do
+-        "$loginwindow"
+-        echo "argon-session: loginwindow exited with status $?" >&2
+-        sleep 1
+-    done
+-    exit 0
++    (
++        trap 'kill $login 2>/dev/null; exit' TERM
++        while kill -0 $compositor 2>/dev/null; do
++            "$loginwindow" &
++            login=$!
++            wait $login
++            echo "argon-session: loginwindow exited with status $?" >&2
++            sleep 1
++        done
++    ) &
++    logins=$!
++    # a client does not notice that the compositor crashed and would wait before a dead screen for ever. End it
++    # and pass the status on, so launchd starts both again; the next loginwindow ends the session of this one
++    wait $compositor
++    status=$?
++    kill $logins 2>/dev/null
++    wait $logins
++    [ $status -eq 0 ] || echo "argon-session: the compositor exited with status $status" >&2
++    exit $status
+ fi
+ 
+ # desktop services come back if they crash or are killed, as launchd brings back macOS's Dock,
+diff --git a/src/Frameworks/WindowServer/rpc_wayland.c b/src/Frameworks/WindowServer/rpc_wayland.c
+index a2fed029c..7e628b07d 100644
+--- a/src/Frameworks/WindowServer/rpc_wayland.c
++++ b/src/Frameworks/WindowServer/rpc_wayland.c
+@@ -2334,6 +2334,9 @@ static struct {
+     uint32_t key;
+     struct mach_event event;
+     struct timespec next;
++    // the question to the compositor whether the key is still down, and the answers left to wait for
++    struct wl_callback *asked;
++    int answers;
+ } keyRepeat = { 25, 600, 0 };
+ 
+ static void timespecAddMs(struct timespec *t, long ms) {
+@@ -2363,33 +2366,65 @@ static void keyRepeatTrack(const struct mach_event *event, uint32_t key, int pre
+     timespecAddMs(&keyRepeat.next, keyRepeat.delay);
+ }
+ 
+-// milliseconds until the held key repeats, -1 when none is held
+-static int keyRepeatTimeout(void) {
++// milliseconds until the held key repeats, 0 when it is due
++static int keyRepeatLeft(void) {
+     struct timespec now;
+ 
+-    if (keyRepeat.key == 0)
+-        return -1;
+-
+     clock_gettime(CLOCK_MONOTONIC, &now);
+     long ms = (keyRepeat.next.tv_sec - now.tv_sec) * 1000 +
+               (keyRepeat.next.tv_nsec - now.tv_nsec) / 1000000;
+     return ms < 0 ? 0 : (int)ms;
+ }
+ 
++// how long the dispatch thread may sleep, -1 when no key is held or the compositor's answer wakes it
++static int keyRepeatTimeout(void) {
++    return keyRepeat.key == 0 || keyRepeat.asked != NULL ? -1 : keyRepeatLeft();
++}
++
+ static void keyRepeatFire(void) {
+-    if (keyRepeat.key == 0 || keyRepeatTimeout() > 0)
++    // the key may be up by now, or another one down that isn't due yet
++    if (keyRepeat.key == 0 || keyRepeatLeft() > 0)
+         return;
+ 
+     queuePush(&keyRepeat.event);
+     timespecAddMs(&keyRepeat.next, 1000 / keyRepeat.rate);
+ 
+     // after a stall, carry on from now and skip the backlog
+-    if (keyRepeatTimeout() == 0) {
++    if (keyRepeatLeft() == 0) {
+         clock_gettime(CLOCK_MONOTONIC, &keyRepeat.next);
+         timespecAddMs(&keyRepeat.next, 1000 / keyRepeat.rate);
+     }
+ }
+ 
++static void keyRepeatAsk(void);
++
++static void keyRepeatAnswered(void *data, struct wl_callback *callback, uint32_t serial) {
++    wl_callback_destroy(callback);
++    keyRepeat.asked = NULL;
++    if (--keyRepeat.answers > 0)
++        keyRepeatAsk();
++    else
++        keyRepeatFire();
++}
++
++static const struct wl_callback_listener keyRepeatListener = { .done = keyRepeatAnswered };
++
++static void keyRepeatAsk(void) {
++    keyRepeat.asked = wl_display_sync(ws.display);
++    if (keyRepeat.asked != NULL)
++        wl_callback_add_listener(keyRepeat.asked, &keyRepeatListener, NULL);
++}
++
++// a compositor busy drawing passes the release on late, and a tapped key would repeat as if held.
++// So a due repeat asks it first: by the second answer it has read the keyboard after the due time,
++// and a release it found arrives ahead of that answer
++static void keyRepeatDue(void) {
++    if (keyRepeat.key == 0 || keyRepeat.asked != NULL || keyRepeatLeft() > 0)
++        return;
++    keyRepeat.answers = 2;
++    keyRepeatAsk();
++}
++
+ static void keyboardKeymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
+                            int fd, uint32_t size) {
+     if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) {
+@@ -2750,7 +2785,7 @@ static void *dispatchThreadMain(void *unused) {
+                     wl_display_get_error(ws.display));
+             break;
+         }
+-        keyRepeatFire();
++        keyRepeatDue();
+     }
+     ws.dispatchRunning = 0;
+ 

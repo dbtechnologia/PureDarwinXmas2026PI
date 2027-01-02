@@ -1,5 +1,0 @@
-root
-darwin
-exec /bin/which cat
-exec /bin/which nonexistent-cmd-xyz
-exec /bin/env

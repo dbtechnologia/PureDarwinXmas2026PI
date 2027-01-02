@@ -1,0 +1,65 @@
+--- a/hw/usb/hcd-dwc2.c
++++ b/hw/usb/hcd-dwc2.c
+@@ -564,6 +564,15 @@
+     return fr;
+ }
+ 
++/* Nobody answers at the address: the core halts the channel after its retries */
++static void dwc2_no_answer(DWC2State *s, uint32_t index)
++{
++    s->packet[index >> 3].needs_service = false;
++    s->hreg1[index] &= ~HCCHAR_CHENA;
++    s->hreg1[index + 2] |= HCINTMSK_CHHLTD | HCINTMSK_XACTERR;
++    dwc2_update_hc_irq(s, index);
++}
++
+ static void dwc2_work_bh(void *opaque)
+ {
+     DWC2State *s = opaque;
+@@ -587,9 +596,13 @@
+         p = &s->packet[chan];
+         if (p->needs_service) {
+             dev = dwc2_find_device(s, p->devadr);
+-            ep = usb_ep_get(dev, p->pid, p->epnum);
+             trace_usb_dwc2_work_bh_service(s->next_chan, chan, dev, p->epnum);
+-            dwc2_handle_packet(s, p->devadr, dev, ep, p->index, true);
++            if (dev == NULL) {
++                dwc2_no_answer(s, p->index);
++            } else {
++                ep = usb_ep_get(dev, p->pid, p->epnum);
++                dwc2_handle_packet(s, p->devadr, dev, ep, p->index, true);
++            }
+             found = true;
+         }
+         if (++chan == DWC2_NB_CHAN) {
+@@ -632,6 +645,7 @@
+ 
+     trace_usb_dwc2_enable_chan(index >> 3, dev, &p->packet, epnum);
+     if (dev == NULL) {
++        dwc2_no_answer(s, index);
+         return;
+     }
+ 
+@@ -1042,6 +1056,22 @@
+     *mmio = val;
+ 
+     if (disflg) {
++        DWC2Packet *p = &s->packet[index >> 3];
++
++        /*
++         * A halted channel moves no more packets. Left pending, a NAKed one
++         * was sent again up to 250 us later, with the registers of whatever
++         * transfer the guest was setting up on the channel by then.
++         */
++        p->needs_service = false;
++        if (p->async == DWC2_ASYNC_INFLIGHT) {
++            p->async = DWC2_ASYNC_NONE;
++            if (usb_packet_is_inflight(&p->packet)) {
++                usb_cancel_packet(&p->packet);
++                usb_packet_cleanup(&p->packet);
++            }
++        }
++
+         /* set ChHltd in HCINT */
+         s->hreg1[(index & ~7) + 2] |= HCINTMSK_CHHLTD;
+         iflg = 1;

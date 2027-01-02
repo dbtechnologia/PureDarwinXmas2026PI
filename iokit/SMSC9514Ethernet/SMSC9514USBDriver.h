@@ -1,19 +1,11 @@
 /*
- * SMSC9514USBDriver -- SMSC9514Ethernet on an IOUSBFamily-published device
- * (DAR-353 stage 3).
+ * SMSC9514USBDriver -- SMSC9514Ethernet on an IOUSBFamily-published device.
  *
- * With usb-apple-hub=1, Apple's AppleUSBHub enumerates the LAN9514 and
- * publishes its Ethernet function as an ordinary IOUSBDevice (0424:ec00).
- * This driver matches that device, the way a vendor's USB Ethernet driver
- * would on a Mac, configures it through the family, and starts
- * SMSC9514Ethernet on top of SMSC9514FamilyTransport - an SMSCUSBTransport
- * that talks through the device's pipes instead of BCM2837DWC2's own
- * channel API (SMSC9514USBTransport, the legacy hand-wired path).
- *
- * Because the device is family-owned, this driver is also what makes the
- * Ethernet survive a DAR-352 controller recovery: AppleUSBHub removes and
- * re-enumerates the device, IOKit terminates this instance with it, and a
- * new one matches the new device (DAR-352's "SMSC9514 re-bind" item).
+ * BCM2837DWC2 enumerates the LAN9514 of a Pi 2B or 3B and publishes its
+ * Ethernet function as an ordinary IOUSBDevice (0424:ec00). This driver matches
+ * it, configures it, and starts SMSC9514Ethernet on SMSC9514FamilyTransport.
+ * After a controller recovery the device is published again and a new instance
+ * matches it.
  */
 
 #ifndef _SMSC9514_USB_DRIVER_H
@@ -43,7 +35,7 @@ public:
 	bool init(IOUSBDevice *device, IOUSBPipe *bulkIn, IOUSBPipe *bulkOut,
 	    uint32_t rxBufferSize = kRxBufferSize, uint32_t txBufferSize = kTxBufferSize,
 	    bool smscFraming = true);
-	// Abort the outstanding read and wait for its completion. Must run
+	// Refuse further transfers and wait for the ones in progress. Must run
 	// before the pipes go away.
 	void shutdown(void);
 
@@ -61,8 +53,7 @@ public:
 private:
 
 	static void readComplete(void *target, void *parameter, IOReturn status,
-	    UInt32 bufferSizeRemaining);
-	void queueRead(void);       // with fLock held
+	    UInt32 actualLength);
 
 	IOUSBDevice              *fDevice;
 	IOUSBPipe                *fBulkIn;
@@ -72,13 +63,11 @@ private:
 	bool                      fSmscFraming;
 	IOBufferMemoryDescriptor *fRxMD;
 	IOBufferMemoryDescriptor *fTxMD;
-	IOLock                   *fLock;       // fRx* state, shared with readComplete()
+	IOLock                   *fLock;       // fRx* state and fRxMD
 	IOLock                   *fTxLock;     // fTxMD
-	bool                      fRxQueued;   // a Read is outstanding
-	bool                      fRxDone;     // it completed; fRxLen bytes wait in fRxMD
-	uint32_t                  fRxLen;
+	uint8_t                  *fRxData;     // the transfer collected so far
+	uint32_t                  fRxLen;      // bytes in fRxData
 	bool                      fStopping;
-	bool                      fRxStalled;  // set by readComplete(), cleared by bulkIn()
 	uint32_t                  fRxErrors;
 	// DAR-465: bulk OUT stall/timeout events and failed sends, for
 	// sampled logging.

@@ -1,13 +1,10 @@
 /*
- * SMSC9514USBDriver / SMSC9514FamilyTransport (DAR-353 stage 3). See the
- * header for why this exists next to the legacy SMSC9514USBTransport.
+ * SMSC9514USBDriver / SMSC9514FamilyTransport (DAR-353 stage 3).
  *
- * Register access is the same vendor-request protocol the legacy transport
- * uses and real silicon confirmed (SMSC9514USBTransport.cpp: bRequest 0xA0
- * write / 0xA1 read, wValue 0, wIndex = register offset, 4 little-endian
- * bytes; Linux smsc95xx_write_reg()/smsc95xx_read_reg()). Only the path
- * to the wire changes: IOUSBDevice::DeviceRequest() and IOUSBPipe instead
- * of BCM2837DWC2::controlRequest()/transfer().
+ * Register access is a vendor request: bRequest 0xA0 write / 0xA1 read,
+ * wValue 0, wIndex = register offset, 4 little-endian bytes (Linux
+ * smsc95xx_write_reg()/smsc95xx_read_reg()), sent with
+ * IOUSBDevice::DeviceRequest(); frames go through IOUSBPipe.
  */
 
 #include "SMSC9514USBDriver.h"
@@ -32,8 +29,8 @@ SMSC9514FamilyTransport::SMSC9514FamilyTransport()
 	: fDevice(NULL), fBulkIn(NULL), fBulkOut(NULL),
 	  fRxBufferSize(kRxBufferSize), fTxBufferSize(kTxBufferSize), fSmscFraming(true),
 	  fRxMD(NULL), fTxMD(NULL),
-	  fLock(NULL), fTxLock(NULL), fRxQueued(false), fRxDone(false), fRxLen(0),
-	  fStopping(false), fRxStalled(false), fRxErrors(0),
+	  fLock(NULL), fTxLock(NULL), fRxData(NULL), fRxLen(0),
+	  fStopping(false), fRxErrors(0),
 	  fTxStallEvents(0), fTxFailures(0), fTxZlps(0)
 {
 }
@@ -42,6 +39,9 @@ SMSC9514FamilyTransport::~SMSC9514FamilyTransport()
 {
 	OSSafeReleaseNULL(fRxMD);
 	OSSafeReleaseNULL(fTxMD);
+	if (fRxData != NULL) {
+		IOFree(fRxData, fRxBufferSize);
+	}
 	if (fLock != NULL) {
 		IOLockFree(fLock);
 	}
@@ -68,7 +68,8 @@ SMSC9514FamilyTransport::init(IOUSBDevice *device, IOUSBPipe *bulkIn, IOUSBPipe 
 	fTxLock = IOLockAlloc();
 	fRxMD = IOBufferMemoryDescriptor::withCapacity(fRxBufferSize, kIODirectionIn);
 	fTxMD = IOBufferMemoryDescriptor::withCapacity(fTxBufferSize, kIODirectionOut);
-	if (fLock == NULL || fTxLock == NULL || fRxMD == NULL || fTxMD == NULL ||
+	fRxData = (uint8_t *)IOMalloc(fRxBufferSize);
+	if (fLock == NULL || fTxLock == NULL || fRxData == NULL || fRxMD == NULL || fTxMD == NULL ||
 	    fRxMD->prepare() != kIOReturnSuccess || fTxMD->prepare() != kIOReturnSuccess) {
 		return false;
 	}
@@ -78,28 +79,16 @@ SMSC9514FamilyTransport::init(IOUSBDevice *device, IOUSBPipe *bulkIn, IOUSBPipe 
 void
 SMSC9514FamilyTransport::shutdown(void)
 {
+	if (fLock == NULL || fTxLock == NULL) {
+		return;		// init() failed
+	}
+	// Transfers are synchronous and bounded, and run under these locks: once
+	// each has been held here, none is in progress and none will start.
 	IOLockLock(fLock);
+	IOLockLock(fTxLock);
 	fStopping = true;
-	bool queued = fRxQueued;
+	IOLockUnlock(fTxLock);
 	IOLockUnlock(fLock);
-	if (queued && fBulkIn != NULL) {
-		// Returns the outstanding Read with kIOReturnAborted.
-		fBulkIn->Abort();
-	}
-	// Wait for readComplete() to have run, so it never touches a freed
-	// transport. Bounded: an aborted read completes promptly.
-	for (int i = 0; i < 500; i++) {
-		IOLockLock(fLock);
-		queued = fRxQueued;
-		IOLockUnlock(fLock);
-		if (!queued) {
-			break;
-		}
-		IOSleep(10);
-	}
-	if (queued) {
-		IOLog("SMSC9514FamilyTransport: bulk IN read still outstanding after 5 s\n");
-	}
 }
 
 bool
@@ -157,84 +146,70 @@ SMSC9514FamilyTransport::writeRegister(uint32_t offset, uint32_t value)
 }
 
 /*
- * RX. SMSC9514Ethernet polls bulkIn() from its own timer and expects an
- * immediate answer - 0 when nothing arrived. The family model is instead a
- * read that stays outstanding until the device has data, completed from the
- * USB workloop; AppleUSBCDCECMData keeps its bulk IN reads queued exactly
- * that way (AppleUSBCDCECMData.cpp:473, re-queued from its completion).
- * This joins the two: one Read is always outstanding, readComplete() parks
- * its result, and the next bulkIn() hands it over and queues the next Read.
+ * RX. The Ethernet drivers poll bulkIn() from a timer and expect an immediate
+ * answer. PureDarwin's IOUSBController is synchronous: Read() moves the data
+ * and runs the completion on the calling thread before it returns, passing the
+ * bytes moved (Apple's passes the bytes left). So this asks once, with the
+ * short bound.
  */
-void
-SMSC9514FamilyTransport::queueRead(void)
-{
-	if (fRxQueued || fRxDone || fStopping || fBulkIn == NULL) {
-		return;
-	}
-	IOUSBCompletion completion;
-	completion.target = this;
-	completion.action = &SMSC9514FamilyTransport::readComplete;
-	completion.parameter = NULL;
-	fRxQueued = true;
-	// No timeouts: an idle link simply leaves the read outstanding.
-	IOReturn ret = fBulkIn->Read(fRxMD, 0, 0, fRxBufferSize, &completion);
-	if (ret != kIOReturnSuccess) {
-		fRxQueued = false;
-		if (fRxErrors++ < 10) {
-			IOLog("SMSC9514FamilyTransport: bulk IN Read failed to queue (%#x)\n", ret);
-		}
-	}
-}
+struct SMSCReadResult {
+	UInt32 actual;
+};
 
 void
 SMSC9514FamilyTransport::readComplete(void *target, void *parameter, IOReturn status,
-    UInt32 bufferSizeRemaining)
+    UInt32 actualLength)
 {
-#pragma unused (parameter)
-	SMSC9514FamilyTransport *me = (SMSC9514FamilyTransport *)target;
-	IOLockLock(me->fLock);
-	me->fRxQueued = false;
-	if (status == kIOReturnSuccess) {
-		me->fRxLen = me->fRxBufferSize - bufferSizeRemaining;
-		me->fRxDone = (me->fRxLen != 0);
-	} else if (status != kIOReturnAborted) {
-		if (me->fRxErrors++ < 10) {
-			IOLog("SMSC9514FamilyTransport: bulk IN read failed (%#x)\n", status);
-		}
-		// Cleared by the next bulkIn(), not here: ClearPipeStall(true)
-		// sends a synchronous CLEAR_FEATURE, which the family refuses on
-		// the USB workloop this completion runs on. AppleUSBCDCECMData
-		// likewise clears from its submitting thread (clearPipeStall()
-		// from USBTransmitPacket(), AppleUSBCDCECMData.cpp:2317-2318).
-		if (status == kIOUSBPipeStalled) {
-			me->fRxStalled = true;
-		}
-	}
-	IOLockUnlock(me->fLock);
+#pragma unused (parameter, status)
+	((SMSCReadResult *)target)->actual = actualLength;
 }
 
 uint32_t
 SMSC9514FamilyTransport::bulkIn(void *buf, uint32_t maxLen)
 {
+	static const UInt32 kRxPollTimeoutMS = 4;
+
 	if (buf == NULL || maxLen == 0) {
 		return 0;
 	}
+	IOLockLock(fLock);
+	if (fStopping || fBulkIn == NULL) {
+		IOLockUnlock(fLock);
+		return 0;
+	}
+	SMSCReadResult result = { 0 };
+	IOUSBCompletion completion;
+	completion.target = &result;
+	completion.action = &SMSC9514FamilyTransport::readComplete;
+	completion.parameter = NULL;
+	IOReturn ret = fBulkIn->Read(fRxMD, kRxPollTimeoutMS, kRxPollTimeoutMS,
+	    fRxBufferSize - fRxLen, &completion);
+	uint32_t moved = result.actual;
+	if (moved > fRxBufferSize - fRxLen) {
+		moved = fRxBufferSize - fRxLen;
+	}
+	bcopy(fRxMD->getBytesNoCopy(), fRxData + fRxLen, moved);
+	fRxLen += moved;
+
+	if (ret == kIOReturnTimeout && fRxLen < fRxBufferSize) {
+		// The device NAKed: nothing waiting, or a pause inside a transfer.
+		// Keep what arrived, the next poll carries on from there.
+		IOLockUnlock(fLock);
+		return 0;
+	}
 	uint32_t len = 0;
-	IOLockLock(fLock);
-	bool stalled = fRxStalled;
-	fRxStalled = false;
-	IOLockUnlock(fLock);
-	if (stalled && fBulkIn != NULL) {
-		fBulkIn->ClearPipeStall(true);
-	}
-	IOLockLock(fLock);
-	if (fRxDone) {
+	if (ret == kIOReturnSuccess || ret == kIOReturnTimeout) {
 		len = (fRxLen < maxLen) ? fRxLen : maxLen;
-		bcopy(fRxMD->getBytesNoCopy(), buf, len);
-		fRxDone = false;
-		fRxLen = 0;
+		bcopy(fRxData, buf, len);
+	} else {
+		if (fRxErrors++ < 10) {
+			IOLog("SMSC9514FamilyTransport: bulk IN read failed (%#x)\n", ret);
+		}
+		if (ret == kIOUSBPipeStalled) {
+			fBulkIn->ClearPipeStall(true);
+		}
 	}
-	queueRead();
+	fRxLen = 0;
 	IOLockUnlock(fLock);
 	return len;
 }
@@ -246,6 +221,10 @@ SMSC9514FamilyTransport::bulkOut(const void *buf, uint32_t len)
 		return 0;
 	}
 	IOLockLock(fTxLock);
+	if (fStopping) {
+		IOLockUnlock(fTxLock);
+		return 0;
+	}
 	bcopy(buf, fTxMD->getBytesNoCopy(), len);
 	IOReturn ret = fBulkOut->Write(fTxMD, kTxNoDataTimeoutMS, kTxCompletionTimeoutMS, len);
 	/*
@@ -259,8 +238,7 @@ SMSC9514FamilyTransport::bulkOut(const void *buf, uint32_t len)
 	 *
 	 * DAR-465: a TIMED-OUT Write is cleared but not retried. The UIM fails
 	 * a bulk OUT with kIOUSBTransactionTimeout after 5 s without progress
-	 * (kDataOutTimeoutMS, BCM2837USBHostController.cpp:191, applied at
-	 * :908-921); kIOReturnTimeout
+	 * (kDataOutTimeoutMS in BCM2837USBController.cpp); kIOReturnTimeout
 	 * is kept because a real Pi returned it once (2026-09-25). Either way
 	 * part of the frame may already be in the LAN9514's TX FIFO. Re-sending
 	 * the frame whole on top of that misframes the TX stream, so return
@@ -448,7 +426,7 @@ SMSC9514USBDriver::start(IOService *provider)
 	}
 
 	fEthernet = new SMSC9514Ethernet;
-	if (fEthernet == NULL || !fEthernet->init(NULL, fTransport) ||
+	if (fEthernet == NULL || !fEthernet->init(NULL, fTransport, fBulkIn->GetMaxPacketSize()) ||
 	    !fEthernet->attach(this)) {
 		IOLog("SMSC9514USBDriver: SMSC9514Ethernet init/attach failed\n");
 		OSSafeReleaseNULL(fEthernet);

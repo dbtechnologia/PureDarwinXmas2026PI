@@ -1,0 +1,2683 @@
+Desktop: light on processors without a GPU, no function removed
+
+The compositor blurs on cells of 4 x 4 pixels and keeps the blurred picture until something below it changes.
+AppKit handles input that waits before it draws, keeps one repeat of a held key at most, and gives back what each
+event used. The password dialogs redraw the field typed into, and take Command-V. The menu bar, the Dock and Disks
+work when something changed. The shell waits for its children in the kernel. See docs/implementation-audit.md, 9.17.
+
+diff --git a/nix/pkgs/base/zsh.nix b/nix/pkgs/base/zsh.nix
+index a31afdc6f..969d6c9b4 100644
+--- a/nix/pkgs/base/zsh.nix
++++ b/nix/pkgs/base/zsh.nix
+@@ -87,7 +87,12 @@ void wait_for_processes(void);
+ /* Array describing the state of each signal: an element contains *' \
+       --replace-fail '    ret = sigsuspend(&set);' \
+                      '    if (sig == SIGCHLD) {
+-	zsleep(10000);
++	/* sleep until a child has ended or stopped, and leave it for wait_for_processes().
++	 * Looking again every 10 ms kept each waiting shell of the session busy */
++	siginfo_t info;
++
++	if (waitid(P_ALL, 0, &info, WEXITED | WSTOPPED | WNOWAIT) < 0 && errno != EINTR)
++	    zsleep(10000);
+ 	wait_for_processes();
+ 	return -1;
+     }
+diff --git a/src/Frameworks/AppKit/NSApplication.m b/src/Frameworks/AppKit/NSApplication.m
+index ee2744d50..4c7d5513b 100644
+--- a/src/Frameworks/AppKit/NSApplication.m
++++ b/src/Frameworks/AppKit/NSApplication.m
+@@ -189,6 +189,7 @@ static NSDictionary *pdMenuLastPublished;
+ static NSUInteger pdMenuLastWindowCount;
+ static NSTimeInterval pdMenuNextAttempt;
+ static NSTimeInterval pdMenuNextValidate;
++static NSTimeInterval pdLastDisplay;
+ static BOOL pdMenuLoggedWaitingForMenu;
+ static BOOL pdMenuLoggedWaitingForServer;
+ 
+@@ -349,6 +350,8 @@ static NSTimeInterval buttonTime(const struct mach_event *event) {
+ #endif
+ 
+     while(1) {
++        // the events, their strings and every window looked up were kept until the program ended: a pool per message
++        @autoreleasepool {
+         ReceiveMessage msg = {0};
+         /* The window server runs in this process rather than behind a Mach
+          * port, so the events come from its Wayland connection. Blocks until
+@@ -469,11 +472,11 @@ static NSTimeInterval buttonTime(const struct mach_event *event) {
+                                                   location:NSMakePoint(me.x, me.y)
+                                              modifierFlags:me.mods
+                                                     window:window
+-                                                characters:[[NSString alloc] initWithUTF8String:me.chars]
+-                               charactersIgnoringModifiers:[[NSString alloc] initWithUTF8String:me.charsIg]
++                                                characters:[NSString stringWithUTF8String:me.chars]
++                               charactersIgnoringModifiers:[NSString stringWithUTF8String:me.charsIg]
+                                                  isARepeat:me.repeat
+                                                    keyCode:me.keycode];
+-                                    [_display postEvent:e atStart:NO];
++                                    [_display _postKey:e];
+                                     break;
+                                 }
+                                 case NSMouseMoved:
+@@ -730,6 +733,7 @@ static NSTimeInterval buttonTime(const struct mach_event *event) {
+             if([self _wakeUp] < 0)
+                 NSLog(@"Error waking runloop - write: %s", strerror(errno));
+         }
++        }
+     }
+ }
+ 
+@@ -2387,7 +2391,7 @@ static void dumpViewTree(NSView *view,int depth){
+    if (_mainMenu != nil && [_modalStack count] == 0 && now >= pdMenuNextValidate) {
+     [_mainMenu update];
+     NSTimeInterval spent = [NSDate timeIntervalSinceReferenceDate] - now;
+-    pdMenuNextValidate = now + MIN(MAX(0.25, spent * 8), 30.0);
++    pdMenuNextValidate = now + MIN(MAX(0.25, spent * 25), 30.0);
+    }
+    if (pdMenuNeedsPublish && now >= pdMenuNextAttempt) {
+     pdMenuNextAttempt = now + 0.5;
+@@ -2407,7 +2411,11 @@ static void dumpViewTree(NSView *view,int depth){
+     [[NSApp windows] makeObjectsPerformSelector:@selector(_makeSureIsOnAScreen)];
+ 
+     [self _checkForAppActivation];
+-     [self _displayAllWindowsIfNeeded];
++     // typing or scrolling that is already waiting comes first and is drawn together, at least 20 times a second
++     if(now-pdLastDisplay>=0.05 || ![_display _hasInputMatchingMask:mask]){
++      [self _displayAllWindowsIfNeeded];
++      pdLastDisplay=[NSDate timeIntervalSinceReferenceDate];
++     }
+ 
+      // the run loop wait ends on main-queue work and blocks from other threads,
+      // only a menu publish that is still to be retried bounds it
+diff --git a/src/Frameworks/AppKit/NSDisplay.h b/src/Frameworks/AppKit/NSDisplay.h
+index 0b5fa30c5..dfda89863 100755
+--- a/src/Frameworks/AppKit/NSDisplay.h
++++ b/src/Frameworks/AppKit/NSDisplay.h
+@@ -67,6 +67,8 @@ SOFTWARE. */
+ 
+ - (void)postEvent:(NSEvent *)event atStart:(BOOL)atStart;
+ - (void)_postMouseMotion:(NSEvent *)event;
++- (void)_postKey:(NSEvent *)event;
++- (BOOL)_hasInputMatchingMask:(NSEventMask)mask;
+ 
+ - (BOOL)containsAndRemovePeriodicEvents;
+ 
+diff --git a/src/Frameworks/AppKit/NSDisplay.m b/src/Frameworks/AppKit/NSDisplay.m
+index 403357e33..948eb954a 100755
+--- a/src/Frameworks/AppKit/NSDisplay.m
++++ b/src/Frameworks/AppKit/NSDisplay.m
+@@ -394,6 +394,38 @@ static NSUInteger lastModifierFlags;
+    [self postEvent:event atStart:NO];
+ }
+ 
++// a held key repeats on time whether or not the window keeps up: one repeat waits at most, or the letters
++// would go on after the key is up
++-(void)_postKey:(NSEvent *)event {
++   if([event type]==NSKeyDown && [event isARepeat]){
++    BOOL waiting=NO;
++
++    pthread_mutex_lock(&_eventQueueLock);
++    NSEvent *last=[_eventQueue lastObject];
++    if([last type]==NSKeyDown && [last isARepeat] && [last keyCode]==[event keyCode] &&
++       [last windowNumber]==[event windowNumber])
++     waiting=YES;
++    pthread_mutex_unlock(&_eventQueueLock);
++    if(waiting)
++     return;
++   }
++   [self postEvent:event atStart:NO];
++}
++
++// input that waits and that this call would return: what it changes can be drawn with what is not drawn yet
++-(BOOL)_hasInputMatchingMask:(NSEventMask)mask {
++   BOOL result=NO;
++
++   pthread_mutex_lock(&_eventQueueLock);
++   for(NSEvent *queued in _eventQueue)
++    if(NSEventMaskFromType([queued type])&mask&(NSKeyDownMask|NSKeyUpMask|NSScrollWheelMask|NSMouseMovedMask|NSLeftMouseDraggedMask)){
++     result=YES;
++     break;
++    }
++   pthread_mutex_unlock(&_eventQueueLock);
++   return result;
++}
++
+ -(BOOL)containsAndRemovePeriodicEvents {
+    BOOL result=NO;
+ 
+@@ -534,8 +566,19 @@ static NSUInteger lastModifierFlags;
+    return 15.0;
+ }
+ 
++// seconds, from the Mouse pane, for every program. Read again on a click: Settings can change it at any time
+ -(CGFloat)doubleClickInterval {
+-   return 1.0;
++   CGFloat seconds = 1.0;
++   CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
++   CFPropertyListRef value = CFPreferencesCopyValue(CFSTR("com.apple.mouse.doubleClickThreshold"),
++       kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
++
++   if(value != NULL) {
++      if([(id)value respondsToSelector:@selector(doubleValue)] && [(id)value doubleValue] >= 0.1 && [(id)value doubleValue] <= 5)
++         seconds = [(id)value doubleValue];
++      CFRelease(value);
++   }
++   return seconds;
+ }
+ 
+ 
+diff --git a/src/ThirdParty/neuswc/libswc/compositor.c b/src/ThirdParty/neuswc/libswc/compositor.c
+index 63f3058d1..be86b3584 100644
+--- a/src/ThirdParty/neuswc/libswc/compositor.c
++++ b/src/ThirdParty/neuswc/libswc/compositor.c
+@@ -365,10 +365,24 @@ view_buffer_is_opaque(struct compositor_view *view)
+ 	struct wld_buffer *buffer = view->base.buffer;
+ 	uint32_t x1, y1, width, height;
+ 
+-	if (view->buffer_opaque_valid) {
++	const uint32_t shape[6] = {
++		buffer ? buffer->width : 0, buffer ? buffer->height : 0, buffer ? buffer->format : 0,
++		geom->width, geom->height, (uint32_t)view->buffer_offset_x << 16 ^ (uint32_t)view->buffer_offset_y,
++	};
++	pixman_region32_t look;
++	pixman_box32_t *box;
++	int boxes;
++
++	if (view->buffer_opaque_valid && memcmp(shape, view->buffer_opaque_shape, sizeof(shape)) == 0 &&
++	    !pixman_region32_not_empty(&view->buffer_opaque_check)) {
+ 		return view->buffer_opaque;
+ 	}
+ 
++	// an opaque window stays opaque where nothing was drawn: a letter typed does not have the whole window read
++	bool part = view->buffer_opaque_valid && view->buffer_opaque &&
++	            memcmp(shape, view->buffer_opaque_shape, sizeof(shape)) == 0;
++
++	memcpy(view->buffer_opaque_shape, shape, sizeof(shape));
+ 	view->buffer_opaque_valid = true;
+ 	view->buffer_opaque = false;
+ 	if (!buffer || buffer->format != WLD_FORMAT_ARGB8888) {
+@@ -397,21 +411,23 @@ view_buffer_is_opaque(struct compositor_view *view)
+ 	}
+ 
+ 	view->buffer_opaque = true;
+-	for (uint32_t y = 0; y < height && view->buffer_opaque; ++y) {
+-		const uint8_t *row = (const uint8_t *)buffer->map +
+-		                     (size_t)(y1 + y) * buffer->pitch +
+-		                     (size_t)x1 * 4;
+-
+-		for (uint32_t x = 0; x < width; ++x) {
+-			uint32_t pixel;
+-
+-			memcpy(&pixel, row + (size_t)x * 4, sizeof(pixel));
+-			if ((pixel >> 24) != 0xff) {
++	pixman_region32_init_rect(&look, (int)x1, (int)y1, width, height);
++	if (part)
++		pixman_region32_intersect(&look, &look, &view->buffer_opaque_check);
++	pixman_region32_clear(&view->buffer_opaque_check);
++	box = pixman_region32_rectangles(&look, &boxes);
++	for (; boxes > 0 && view->buffer_opaque; boxes--, box++) {
++		for (int32_t y = box->y1; y < box->y2 && view->buffer_opaque; ++y) {
++			const uint32_t *row = (const uint32_t *)((const uint8_t *)buffer->map + (size_t)y * buffer->pitch);
++			uint32_t all = 0xff000000;
++
++			for (int32_t x = box->x1; x < box->x2; ++x)
++				all &= row[x];
++			if (all != 0xff000000)
+ 				view->buffer_opaque = false;
+-				break;
+-			}
+ 		}
+ 	}
++	pixman_region32_fini(&look);
+ 	wld_unmap(buffer);
+ 
+ 	return view->buffer_opaque;
+@@ -494,6 +510,17 @@ repaint_shadow(struct target *target, struct compositor_view *view, pixman_regio
+ 	pixman_region32_fini(&shadow);
+ }
+ 
++// where a view has its background blurred, on the screen and within the view
++static void
++blur_wanted(struct compositor_view *view, pixman_region32_t *blur)
++{
++	const struct swc_rectangle *geom = &view->base.geometry;
++
++	pixman_region32_copy(blur, &view->surface->state.blur);
++	pixman_region32_translate(blur, geom->x - view->buffer_offset_x, geom->y - view->buffer_offset_y);
++	pixman_region32_intersect_rect(blur, blur, geom->x, geom->y, geom->width, geom->height);
++}
++
+ static void
+ repaint_view(struct target *target, struct compositor_view *view,
+              pixman_region32_t *damage)
+@@ -551,7 +578,11 @@ repaint_view(struct target *target, struct compositor_view *view,
+ 		pixman_region32_translate(&blur, geom->x - view->buffer_offset_x, geom->y - view->buffer_offset_y);
+ 		pixman_region32_intersect(&blur, &blur, &view_damage);
+ 		pixman_region32_translate(&blur, -target_geom->x, -target_geom->y);
+-		wld_blur_region(swc.backend->renderer, &blur, BLUR_RADIUS);
++		// what changed is the view itself or something above it: the picture behind is still there
++		if (!wld_blur_restore(swc.backend->renderer, &blur, &view->blurred)) {
++			wld_blur_region_keep(swc.backend->renderer, &blur, BLUR_RADIUS, &view->blurred);
++			blur_wanted(view, &view->blurred_for);
++		}
+ 		pixman_region32_fini(&blur);
+ 	}
+ 
+@@ -804,7 +835,9 @@ renderer_attach(struct compositor_view *view, struct wld_buffer *client_buffer)
+ 	}
+ 
+ 	view->buffer = buffer;
+-	view->buffer_opaque_valid = false;
++	// the next of a client's buffers shows the same but for its damage, so only no buffer at all starts over
++	if (!client_buffer)
++		view->buffer_opaque_valid = false;
+ 
+ 	return 0;
+ }
+@@ -1641,6 +1674,8 @@ compositor_create_view(struct surface *surface)
+ 	view->buffer = NULL;
+ 	view->buffer_opaque_valid = false;
+ 	view->buffer_opaque = false;
++	pixman_region32_init(&view->buffer_opaque_check);
++	memset(view->buffer_opaque_shape, 0, sizeof(view->buffer_opaque_shape));
+ 	view->window = NULL;
+ 	view->parent = NULL;
+ 	view->buffer_offset_x = 0;
+@@ -1670,6 +1705,8 @@ compositor_create_view(struct surface *surface)
+ 	decor_view_initialize(view);
+ 	view->decor.damaged = false;
+ 	pixman_region32_init(&view->clip);
++	memset(&view->blurred, 0, sizeof(view->blurred));
++	pixman_region32_init(&view->blurred_for);
+ 	wl_signal_init(&view->destroy_signal);
+ 	view->surface_destroy_listener.notify = &handle_view_surface_destroy;
+ 	wl_resource_add_destroy_listener(surface->resource, &view->surface_destroy_listener);
+@@ -1701,6 +1738,9 @@ compositor_view_destroy(struct compositor_view *view)
+ 	view_finalize(&view->base);
+ 	decor_view_finalize(view);
+ 	pixman_region32_fini(&view->clip);
++	wld_blur_cache_drop(&view->blurred);
++	pixman_region32_fini(&view->blurred_for);
++	pixman_region32_fini(&view->buffer_opaque_check);
+ 	wl_list_remove(&view->link);
+ 	free(view);
+ }
+@@ -1892,13 +1932,28 @@ calculate_damage(void)
+ 	struct compositor_view *view;
+ 	struct swc_rectangle *geom;
+ 	pixman_region32_t surface_opaque, *surface_damage;
++	pixman_region32_t below, *own;
++	size_t count = 0, at;
+ 
+ 	pixman_region32_clear(&compositor.opaque);
+ 	pixman_region32_init(&surface_opaque);
+ 
++	// what each view adds to the damage; what is there already, from views that moved, showed or hid, may be at
++	// any depth and counts as below everything
++	wl_list_for_each(view, &compositor.views, link) count++;
++	own = calloc(count ? count : 1, sizeof(*own));
++	for (at = 0; own && at < count; at++)
++		pixman_region32_init(&own[at]);
++	at = 0;
++	pixman_region32_init(&below);
++	pixman_region32_copy(&below, &compositor.damage);
++
+ 	/* Go through views top-down to calculate clipping regions. */
+ 	wl_list_for_each(view, &compositor.views, link)
+ 	{
++		pixman_region32_t *added = own ? &own[at] : NULL;
++
++		at++;
+ 		if (!view->visible) {
+ 			continue;
+ 		}
+@@ -1935,7 +1990,11 @@ calculate_damage(void)
+ 		surface_damage = &view->surface->state.damage;
+ 
+ 		if (pixman_region32_not_empty(surface_damage)) {
+-			view->buffer_opaque_valid = false;
++			// a buffer that was not opaque is looked at again as a whole
++			if (view->buffer_opaque)
++				pixman_region32_union(&view->buffer_opaque_check, &view->buffer_opaque_check, surface_damage);
++			else
++				view->buffer_opaque_valid = false;
+ 			renderer_flush_view(view);
+ 
+ 			/* Translate surface damage to global coordinates. */
+@@ -1946,6 +2005,8 @@ calculate_damage(void)
+ 			/* Add the surface damage to the compositor damage. */
+ 			pixman_region32_union(&compositor.damage, &compositor.damage,
+ 			                      surface_damage);
++			if (added)
++				pixman_region32_union(added, added, surface_damage);
+ 			pixman_region32_clear(surface_damage);
+ 		}
+ 
+@@ -1961,6 +2022,8 @@ calculate_damage(void)
+ 
+ 			pixman_region32_union(&compositor.damage, &compositor.damage,
+ 			                      &border_region);
++			if (added)
++				pixman_region32_union(added, added, &border_region);
+ 
+ 			pixman_region32_fini(&border_region);
+ 
+@@ -1972,25 +2035,37 @@ calculate_damage(void)
+ 		pixman_region32_fini(&view_region);
+ 	}
+ 
+-	// damage touching a blurred area repaints all of it, the blur reads the whole area below
+-	wl_list_for_each(view, &compositor.views, link)
++	// A change below a blurred area repaints all of it, the blur reads the whole area. What the view itself or
++	// one above it changed is drawn over the blurred picture that was kept, so a menu's highlight or a caret
++	// costs its own few pixels. From the bottom up, as a blurred area is itself below the next one
++	wl_list_for_each_reverse(view, &compositor.views, link)
+ 	{
+ 		pixman_region32_t blur, touched;
+ 
+-		if (!view->visible || !pixman_region32_not_empty(&view->surface->state.blur))
+-			continue;
+-		geom = &view->base.geometry;
+-		pixman_region32_init(&blur);
+-		pixman_region32_copy(&blur, &view->surface->state.blur);
+-		pixman_region32_translate(&blur, geom->x - view->buffer_offset_x, geom->y - view->buffer_offset_y);
+-		pixman_region32_intersect_rect(&blur, &blur, geom->x, geom->y, geom->width, geom->height);
+-		pixman_region32_init(&touched);
+-		pixman_region32_intersect(&touched, &blur, &compositor.damage);
+-		if (pixman_region32_not_empty(&touched))
+-			pixman_region32_union(&compositor.damage, &compositor.damage, &blur);
+-		pixman_region32_fini(&touched);
+-		pixman_region32_fini(&blur);
++		at--;
++		if (view->visible && pixman_region32_not_empty(&view->surface->state.blur)) {
++			pixman_region32_init(&blur);
++			pixman_region32_init(&touched);
++			blur_wanted(view, &blur);
++			if (own && view->blurred.pixels && pixman_region32_equal(&blur, &view->blurred_for))
++				pixman_region32_intersect(&touched, &blur, &below);
++			else
++				pixman_region32_intersect(&touched, &blur, &compositor.damage);
++			if (pixman_region32_not_empty(&touched)) {
++				wld_blur_cache_drop(&view->blurred);
++				pixman_region32_union(&compositor.damage, &compositor.damage, &blur);
++				pixman_region32_union(&below, &below, &blur);
++			}
++			pixman_region32_fini(&touched);
++			pixman_region32_fini(&blur);
++		}
++		if (own)
++			pixman_region32_union(&below, &below, &own[at]);
+ 	}
++	for (at = 0; own && at < count; at++)
++		pixman_region32_fini(&own[at]);
++	free(own);
++	pixman_region32_fini(&below);
+ 
+ 	pixman_region32_fini(&surface_opaque);
+ }
+diff --git a/src/ThirdParty/neuswc/libswc/compositor.h b/src/ThirdParty/neuswc/libswc/compositor.h
+index fd8877687..e77270fbd 100644
+--- a/src/ThirdParty/neuswc/libswc/compositor.h
++++ b/src/ThirdParty/neuswc/libswc/compositor.h
+@@ -27,6 +27,7 @@
+ #include "view.h"
+ 
+ #include <pixman.h>
++#include <wld/wld.h>
+ #include <stdbool.h>
+ #include <wayland-server.h>
+ 
+@@ -82,6 +83,9 @@ struct compositor_view {
+ 	struct wld_buffer *buffer;
+ 	bool buffer_opaque_valid;
+ 	bool buffer_opaque;
++	// what of an opaque buffer was drawn since it was looked at, and the shape it had then
++	pixman_region32_t buffer_opaque_check;
++	uint32_t buffer_opaque_shape[6];
+ 	struct window *window;
+ 	struct compositor_view *parent;
+ 	int32_t buffer_offset_x;
+@@ -112,6 +116,11 @@ struct compositor_view {
+ 	 * surface. */
+ 	pixman_region32_t clip;
+ 
++	// the blurred picture behind the view and the region it was asked for, in target coordinates. It is drawn
++	// again only when something below the view changed
++	struct wld_blur_cache blurred;
++	pixman_region32_t blurred_for;
++
+ 	struct {
+ 		uint32_t outwidth;
+ 		uint32_t outcolor;
+diff --git a/src/ThirdParty/neuswc/libswc/seat-darwin.c b/src/ThirdParty/neuswc/libswc/seat-darwin.c
+index 5ab49c71a..a3516b30b 100644
+--- a/src/ThirdParty/neuswc/libswc/seat-darwin.c
++++ b/src/ThirdParty/neuswc/libswc/seat-darwin.c
+@@ -42,6 +42,8 @@
+ #include <stdlib.h>
+ #include <time.h>
+ #include <sys/resource.h>
++#include <sys/stat.h>
++#include <sys/sysctl.h>
+ #include <mach/mach.h>
+ #include <string.h>
+ #include <unistd.h>
+@@ -515,6 +517,140 @@ dispatch_run_loop(void *data)
+ }
+ 
+ #ifdef __PUREDARWIN__
++/*
++ * Display sleep: after DISPLAY_SLEEP= minutes without input (the Argon conf,
++ * Settings writes it, absent is never) the kernel's kern.pd_soc.display_blank
++ * turns the picture off. The input that wakes it goes to no program. Where the
++ * kernel has no such switch nothing happens.
++ */
++#define DISPLAY_CONF "/Library/Preferences/org.puredarwin.argon.conf"
++
++static struct {
++	struct wl_event_source *timer;
++	struct wl_event_source *asked; /* the menu bar's Turn Off Display */
++	uint32_t last_input;
++	uint32_t asked_at;
++	bool off;
++	bool swallowed_keys[256];
++	uint8_t swallowed_buttons;
++} display_sleep;
++
++static uint32_t
++display_sleep_minutes(void)
++{
++	static struct timespec mtime;
++	static uint32_t minutes;
++	struct stat st;
++	char line[256];
++	FILE *conf;
++
++	if (stat(DISPLAY_CONF, &st) != 0) {
++		return minutes = 0;
++	}
++	if (st.st_mtimespec.tv_sec == mtime.tv_sec &&
++	    st.st_mtimespec.tv_nsec == mtime.tv_nsec) {
++		return minutes;
++	}
++	mtime = st.st_mtimespec;
++	minutes = 0;
++	conf = fopen(DISPLAY_CONF, "r");
++	if (conf) {
++		while (fgets(line, sizeof(line), conf)) {
++			if (strncmp(line, "DISPLAY_SLEEP=", 14) == 0) {
++				long value = strtol(line + 14, NULL, 10);
++				minutes = value > 0 && value <= 1440 ? (uint32_t)value : 0;
++			}
++		}
++		fclose(conf);
++	}
++	return minutes;
++}
++
++static bool
++display_set_off(bool off)
++{
++	int value = off;
++
++	if (sysctlbyname("kern.pd_soc.display_blank", NULL, NULL, &value,
++	                 sizeof(value)) != 0) {
++		return false;
++	}
++	display_sleep.off = off;
++	return true;
++}
++
++static int
++display_sleep_check(void *data)
++{
++	uint32_t limit = display_sleep_minutes() * 60000;
++	uint32_t idle = get_time() - display_sleep.last_input;
++	uint32_t next = 30000; /* how soon a new setting counts */
++
++	(void)data;
++	if (limit && !display_sleep.off) {
++		if (idle >= limit) {
++			display_set_off(true);
++		} else if (limit - idle < next) {
++			next = limit - idle;
++		}
++	}
++	wl_event_source_timer_update(display_sleep.timer, (int)next);
++	return 0;
++}
++
++static int
++display_off_asked(int fd, uint32_t mask, void *data)
++{
++	int token;
++
++	(void)mask;
++	(void)data;
++	while (read(fd, &token, sizeof(token)) == sizeof(token))
++		;
++	/* the hand is still on the mouse that chose it */
++	display_sleep.asked_at = get_time();
++	display_set_off(true);
++	return 0;
++}
++
++/* whether input turns the picture on: not in the second after it was asked off */
++static bool
++display_wakes(void)
++{
++	if (display_sleep.asked_at &&
++	    get_time() - display_sleep.asked_at < 1000) {
++		return false;
++	}
++	display_sleep.asked_at = 0;
++	return display_sleep.off;
++}
++
++static void
++display_input(void)
++{
++	display_sleep.last_input = get_time();
++	publish_last_input();
++}
++
++/* true when the event only turned the picture on, or ends one that did */
++static bool
++display_swallows_key(uint8_t usage, bool down)
++{
++	display_input();
++	if (display_wakes()) {
++		display_set_off(false);
++		display_sleep.swallowed_keys[usage] = down;
++		return true;
++	}
++	if (display_sleep.swallowed_keys[usage]) {
++		if (!down) {
++			display_sleep.swallowed_keys[usage] = false;
++		}
++		return true;
++	}
++	return false;
++}
++
+ static void
+ drain_hid(struct seat *seat)
+ {
+@@ -526,6 +662,9 @@ drain_hid(struct seat *seat)
+ 	           sizeof(keyboard_event)) {
+ 		uint16_t key = hid_to_evdev[keyboard_event.usage];
+ 
++		if (display_swallows_key(keyboard_event.usage, keyboard_event.down)) {
++			continue;
++		}
+ 		if (key) {
+ 			accessibility_handle_key(get_time(), key,
+ 			                         keyboard_event.down
+@@ -537,9 +676,20 @@ drain_hid(struct seat *seat)
+ 	       read(seat->mouse_fd, &mouse_event, sizeof(mouse_event)) ==
+ 	           sizeof(mouse_event)) {
+ 		uint32_t time = get_time();
+-		uint8_t changed = mouse_event.buttons ^ seat->mouse_buttons;
++		uint8_t changed;
+ 		unsigned bit;
+ 
++		display_input();
++		if (display_wakes()) {
++			display_set_off(false);
++			display_sleep.swallowed_buttons =
++			    mouse_event.buttons & ~seat->mouse_buttons;
++			mouse_event.wheel = 0;
++		}
++		display_sleep.swallowed_buttons &= mouse_event.buttons;
++		mouse_event.buttons &= ~display_sleep.swallowed_buttons;
++		changed = mouse_event.buttons ^ seat->mouse_buttons;
++
+ 		if (mouse_event.flags & PD_HID_MOUSE_ABSOLUTE) {
+ 			pixman_box32_t *box = pixman_region32_extents(&seat->base.pointer->region);
+ 			uint16_t abs_x;
+@@ -725,6 +875,25 @@ seat_create(struct wl_display *display, const char *seat_name)
+ 	 * timeout disarms timers on Darwin. */
+ 	wl_event_source_timer_update(seat->run_loop_source, 1);
+ 	watch_layout(seat);
++#ifdef __PUREDARWIN__
++	display_sleep.last_input = get_time();
++	display_sleep.timer =
++	    wl_event_loop_add_timer(swc.event_loop, display_sleep_check, NULL);
++	if (display_sleep.timer) {
++		wl_event_source_timer_update(display_sleep.timer, 30000);
++	}
++	{
++		int fd = -1, token;
++
++		if (notify_register_file_descriptor("org.puredarwin.display.off", &fd, 0,
++		                                    &token) == 0) {
++			fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
++			display_sleep.asked =
++			    wl_event_loop_add_fd(swc.event_loop, fd, WL_EVENT_READABLE,
++			                         display_off_asked, NULL);
++		}
++	}
++#endif
+ 	return &seat->base;
+ 
+ error6:
+@@ -763,6 +932,21 @@ error0:
+ void
+ seat_destroy(struct swc_seat *seat_base)
+ {
++#ifdef __PUREDARWIN__
++	/* the login window after this session has to be visible */
++	if (display_sleep.off) {
++		display_set_off(false);
++	}
++	if (display_sleep.timer) {
++		wl_event_source_remove(display_sleep.timer);
++		display_sleep.timer = NULL;
++	}
++	if (display_sleep.asked) {
++		wl_event_source_remove(display_sleep.asked);
++		display_sleep.asked = NULL;
++	}
++#endif
++
+ 	struct seat *seat = wl_container_of(seat_base, seat, base);
+ 
+ 	wl_event_source_remove(seat->run_loop_source);
+diff --git a/src/ThirdParty/neuwld/renderer.c b/src/ThirdParty/neuwld/renderer.c
+index ee697a4bb..047c64992 100644
+--- a/src/ThirdParty/neuwld/renderer.c
++++ b/src/ThirdParty/neuwld/renderer.c
+@@ -204,102 +204,279 @@ unmap_src:
+ }
+ 
+ 
+-/* one horizontal box pass of the given radius over a w x h block of 32-bit pixels, in place via tmp */
++/* the blurred pixels of a region, as blur_cpu left them in the target */
+ static void
+-box_pass_h(uint32_t *px, uint32_t *tmp, int w, int h, int stride, int r)
++blur_cache_keep(struct wld_blur_cache *cache, struct wld_buffer *t, pixman_region32_t *region)
+ {
+-	for (int y = 0; y < h; y++) {
+-		uint32_t *row = px + (size_t)y * stride;
+-		uint32_t sum[4] = { 0, 0, 0, 0 };
+-		int n = 2 * r + 1;
++	pixman_region32_t inside;
++	pixman_box32_t *b, *e;
++	int n;
+ 
+-		for (int i = -r; i <= r; i++) {
+-			uint32_t p = row[i < 0 ? 0 : i >= w ? w - 1 : i];
++	pixman_region32_init(&inside);
++	pixman_region32_intersect_rect(&inside, region, 0, 0, t->width, t->height);
++	e = pixman_region32_extents(&inside);
++	cache->x = e->x1, cache->y = e->y1, cache->width = e->x2 - e->x1;
++	cache->pixels = pixman_region32_not_empty(&inside) ? malloc((size_t)cache->width * (e->y2 - e->y1) * 4) : NULL;
++	if (cache->pixels) {
++		b = pixman_region32_rectangles(&inside, &n);
++		for (int i = 0; i < n; i++)
++			for (int y = b[i].y1; y < b[i].y2; y++)
++				memcpy(cache->pixels + (size_t)(y - cache->y) * cache->width + (b[i].x1 - cache->x),
++				       (uint8_t *)t->map + (size_t)y * t->pitch + (size_t)b[i].x1 * 4, (size_t)(b[i].x2 - b[i].x1) * 4);
++		pixman_region32_init(&cache->region);
++		pixman_region32_copy(&cache->region, &inside);
++	}
++	pixman_region32_fini(&inside);
++}
+ 
+-			for (int c = 0; c < 4; c++)
+-				sum[c] += (p >> (8 * c)) & 0xff;
+-		}
+-		for (int x = 0; x < w; x++) {
+-			uint32_t in = row[x + r + 1 >= w ? w - 1 : x + r + 1];
+-			uint32_t out = row[x - r < 0 ? 0 : x - r];
++EXPORT
++void
++wld_blur_cache_drop(struct wld_blur_cache *cache)
++{
++	if (!cache->pixels)
++		return;
++	free(cache->pixels);
++	cache->pixels = NULL;
++	pixman_region32_fini(&cache->region);
++}
+ 
+-			tmp[x] = (sum[0] / n) | (sum[1] / n) << 8 | (sum[2] / n) << 16 | (sum[3] / n) << 24;
+-			for (int c = 0; c < 4; c++)
+-				sum[c] += ((in >> (8 * c)) & 0xff) - ((out >> (8 * c)) & 0xff);
++EXPORT
++bool
++wld_blur_restore(struct wld_renderer *renderer, pixman_region32_t *region, struct wld_blur_cache *cache)
++{
++	struct wld_buffer *t = renderer->target;
++	pixman_region32_t missing;
++	pixman_box32_t *b;
++	bool whole;
++	int n;
++
++	if (!cache->pixels || !t)
++		return false;
++	pixman_region32_init(&missing);
++	pixman_region32_intersect_rect(&missing, region, 0, 0, t->width, t->height);
++	pixman_region32_subtract(&missing, &missing, &cache->region);
++	whole = !pixman_region32_not_empty(&missing);
++	pixman_region32_fini(&missing);
++	if (!whole)
++		return false;
++	renderer->impl->flush(renderer);
++	if (!wld_map(t))
++		return false;
++	b = pixman_region32_rectangles(region, &n);
++	for (int i = 0; i < n; i++) {
++		int x0 = b[i].x1 < 0 ? 0 : b[i].x1, x1 = b[i].x2 > (int)t->width ? (int)t->width : b[i].x2;
++		int y0 = b[i].y1 < 0 ? 0 : b[i].y1, y1 = b[i].y2 > (int)t->height ? (int)t->height : b[i].y2;
++
++		for (int y = y0; y < y1 && x0 < x1; y++)
++			memcpy((uint8_t *)t->map + (size_t)y * t->pitch + (size_t)x0 * 4,
++			       cache->pixels + (size_t)(y - cache->y) * cache->width + (x0 - cache->x), (size_t)(x1 - x0) * 4);
++	}
++	wld_unmap(t);
++	return true;
++}
++
++typedef uint32_t blur_v4 __attribute__((vector_size(16)));
++typedef uint8_t blur_b4 __attribute__((vector_size(4)));
++
++/* one box pass over n values of four channels, step apart, r to each side; line holds n + 2 r + 1 of them */
++static void
++box_line(uint16_t *px, size_t step, uint16_t *line, int n, int r, uint32_t recip)
++{
++	uint32_t sum[4] = { 0, 0, 0, 0 };
++
++	for (int i = -r; i <= n + r; i++)
++		memcpy(line + (size_t)(i + r) * 4, px + (size_t)(i < 0 ? 0 : i >= n ? n - 1 : i) * step, 8);
++	for (int i = 0; i <= 2 * r; i++)
++		for (int c = 0; c < 4; c++)
++			sum[c] += line[(size_t)i * 4 + c];
++	for (int i = 0; i < n; i++) {
++		uint16_t *out = px + (size_t)i * step;
++		const uint16_t *old = line + (size_t)i * 4, *next = line + (size_t)(i + 2 * r + 1) * 4;
++
++		for (int c = 0; c < 4; c++) {
++			out[c] = (uint16_t)(sum[c] * recip >> 16);
++			sum[c] += next[c] - (uint32_t)old[c];
+ 		}
+-		memcpy(row, tmp, (size_t)w * 4);
+ 	}
+ }
+ 
+-/* vertical pass, done as a horizontal pass on a transposed copy */
++/* the same down the columns, all of them at once: the rows leaving the box are kept in ring */
+ static void
+-box_pass_v(uint32_t *px, uint32_t *tmp, uint32_t *col, int w, int h, int stride, int r)
++box_columns(uint16_t *px, uint16_t *ring, uint32_t *sum, int w, int h, int r, uint32_t recip)
+ {
+-	for (int x = 0; x < w; x++) {
+-		for (int y = 0; y < h; y++)
+-			col[y] = px[(size_t)y * stride + x];
+-		box_pass_h(col, tmp, h, 1, h, r);
++	size_t row = (size_t)w * 4;
++	int size = r + 1;
++
++	memset(sum, 0, row * sizeof(*sum));
++	for (int i = -r; i <= r; i++) {
++		const uint16_t *in = px + (size_t)(i < 0 ? 0 : i >= h ? h - 1 : i) * row;
++
++		for (size_t x = 0; x < row; x++)
++			sum[x] += in[x];
++	}
++	/* what the pass overwrites is still wanted r rows later; the last row stays as it was for the edge */
++	uint16_t *last = ring + (size_t)size * row, *first = last + row;
++
++	memcpy(last, px + (size_t)(h - 1) * row, row * 2);
++	memcpy(first, px, row * 2);
++	for (int y = 0; y < h; y++) {
++		uint16_t *out = px + (size_t)y * row, *keep = ring + (size_t)(y % size) * row;
++		const uint16_t *in = y + r + 1 >= h ? last : px + (size_t)(y + r + 1) * row;
++		const uint16_t *old;
++
++		memcpy(keep, out, row * 2);
++		old = y - r <= 0 ? first : ring + (size_t)((y - r) % size) * row;
++		for (size_t x = 0; x < row; x++) {
++			out[x] = (uint16_t)(sum[x] * recip >> 16);
++			sum[x] += in[x] - (uint32_t)old[x];
++		}
++	}
++}
++
++#define BLUR_CELL 4
++
++/* the CPU's blur: three box passes each way approximate a gaussian. They run on cells of 4 x 4 pixels with four bits
++ * more than a pixel has, and the picture between the cells is interpolated: a blur of this width leaves nothing
++ * finer to lose, and it takes a small part of the time, which counts on processors without a GPU. The cells lie on
++ * a grid of the whole target, so nothing shimmers as the region moves */
++static bool
++blur_cpu(struct wld_buffer *t, pixman_region32_t *region, uint32_t radius, struct wld_blur_cache *cache)
++{
++	const int cell = BLUR_CELL;
++	pixman_box32_t *e = pixman_region32_extents(region);
++	int width = (int)t->width, height = (int)t->height;
++	int cx0 = (e->x1 - (int)radius) / cell, cy0 = (e->y1 - (int)radius) / cell;
++	int cx1 = (e->x2 + (int)radius + cell - 1) / cell, cy1 = (e->y2 + (int)radius + cell - 1) / cell;
++	int r = ((int)radius / 3 + 1) / cell;
++	uint32_t recip, *sum;
++	uint16_t *small, *line, *ring;
++	bool done = false;
++	int w, h;
++
++	r = r < 1 ? 1 : r;
++	recip = (65536 + r) / (2 * r + 1);
++	cx0 = cx0 < 0 ? 0 : cx0, cy0 = cy0 < 0 ? 0 : cy0;
++	cx1 = cx1 > (width + cell - 1) / cell ? (width + cell - 1) / cell : cx1;
++	cy1 = cy1 > (height + cell - 1) / cell ? (height + cell - 1) / cell : cy1;
++	w = cx1 - cx0, h = cy1 - cy0;
++	if (w <= 0 || h <= 0)
++		return true;
++	small = malloc((size_t)w * h * 8);
++	line = malloc(((size_t)w + 2 * r + 1) * 8);
++	ring = malloc((size_t)w * 8 * (r + 3));
++	sum = malloc((size_t)w * 4 * sizeof(*sum));
++	if (!small || !line || !ring || !sum)
++		goto out;
++
++	/* sums of 16 pixels, 12 bits a channel; at the right and bottom edge the last pixels count again */
++	for (int y = 0; y < h; y++) {
++		memset(sum, 0, (size_t)w * 4 * sizeof(*sum));
++		for (int k = 0; k < cell; k++) {
++			int sy = (cy0 + y) * cell + k;
++			const uint8_t *src = (const uint8_t *)t->map + (size_t)(sy < height ? sy : height - 1) * t->pitch;
++
++			for (int x = 0; x < w; x++) {
++				int sx = (cx0 + x) * cell;
++				uint32_t even = 0, odd = 0, p;
++
++				/* two channels at a time, four pixels fit their 16 bits */
++				for (int i = 0; i < cell; i++) {
++					memcpy(&p, src + (size_t)(sx + i < width ? sx + i : width - 1) * 4, 4);
++					even += p & 0xff00ff;
++					odd += p >> 8 & 0xff00ff;
++				}
++				sum[x * 4] += even & 0xffff;
++				sum[x * 4 + 1] += odd & 0xffff;
++				sum[x * 4 + 2] += even >> 16;
++				sum[x * 4 + 3] += odd >> 16;
++			}
++		}
++		for (int x = 0; x < w * 4; x++)
++			small[(size_t)y * w * 4 + x] = (uint16_t)sum[x];
++	}
++	for (int k = 0; k < 3; k++) {
+ 		for (int y = 0; y < h; y++)
+-			px[(size_t)y * stride + x] = col[y];
++			box_line(small + (size_t)y * w * 4, 4, line, w, r, recip);
++		box_columns(small, ring, sum, w, h, r, recip);
++	}
++
++	int n;
++	pixman_box32_t *b = pixman_region32_rectangles(region, &n);
++
++	for (int i = 0; i < n; i++) {
++		int bx0 = b[i].x1 < 0 ? 0 : b[i].x1, bx1 = b[i].x2 > width ? width : b[i].x2;
++		int by0 = b[i].y1 < 0 ? 0 : b[i].y1, by1 = b[i].y2 > height ? height : b[i].y2;
++
++		for (int y = by0; y < by1 && bx0 < bx1; y++) {
++			/* in eighths of a cell, from the middle of one cell to the middle of the next */
++			int fy = y * 2 + 1 - cell + cell * 2 * (1 - cy0), row = fy / (cell * 2) - 1, wy = fy % (cell * 2);
++			const uint16_t *up = small + (size_t)(row < 0 ? 0 : row >= h ? h - 1 : row) * w * 4;
++			const uint16_t *down = small + (size_t)(row + 1 < 0 ? 0 : row + 1 >= h ? h - 1 : row + 1) * w * 4;
++			uint32_t *out = (uint32_t *)((uint8_t *)t->map + (size_t)y * t->pitch);
++			int have = -2;
++			blur_v4 left = { 0 }, right = { 0 };
++
++			for (int x = bx0; x < bx1; x++) {
++				int fx = x * 2 + 1 - cell + cell * 2 * (1 - cx0), col = fx / (cell * 2) - 1, wx = fx % (cell * 2);
++
++				if (col != have) {
++					const uint16_t *a = up + (size_t)(col < 0 ? 0 : col >= w ? w - 1 : col) * 4;
++					const uint16_t *d = down + (a - up);
++					int next = col + 1 >= w ? w - 1 : col + 1;
++					const uint16_t *a1 = up + (size_t)next * 4, *d1 = down + (size_t)next * 4;
++					uint32_t u = (uint32_t)(cell * 2 - wy), v = (uint32_t)wy;
++
++					left = (blur_v4){ a[0] * u + d[0] * v, a[1] * u + d[1] * v, a[2] * u + d[2] * v, a[3] * u + d[3] * v };
++					right = (blur_v4){ a1[0] * u + d1[0] * v, a1[1] * u + d1[1] * v, a1[2] * u + d1[2] * v, a1[3] * u + d1[3] * v };
++					have = col;
++				}
++				/* 4 bits of the sum of a cell, 3 of each weight */
++				blur_b4 pixel = __builtin_convertvector((left * (uint32_t)(cell * 2 - wx) + right * (uint32_t)wx) >> 10, blur_b4);
++				memcpy(out + x, &pixel, 4);
++			}
++		}
+ 	}
++	done = true;
++	if (cache)
++		blur_cache_keep(cache, t, region);
++out:
++	free(small);
++	free(line);
++	free(ring);
++	free(sum);
++	return done;
+ }
+ 
+-/* the CPU fallback: three box passes each way approximate a gaussian, on the region's extents
+- * padded by the radius, then only pixels inside the region are written back */
++/* blurs what is already in the target inside region. With a cache, which only the CPU fills, the result is kept for
++ * wld_blur_restore */
+ EXPORT
+ void
+-wld_blur_region(struct wld_renderer *renderer, pixman_region32_t *region, uint32_t radius)
++wld_blur_region_keep(struct wld_renderer *renderer, pixman_region32_t *region, uint32_t radius,
++                     struct wld_blur_cache *cache)
+ {
+ 	struct wld_buffer *t = renderer->target;
+-	pixman_box32_t *e;
+-	int x0, y0, x1, y1, w, h, r;
+-	uint32_t *block, *tmp, *col;
+ 
++	if (cache)
++		wld_blur_cache_drop(cache);
+ 	if (!t || !pixman_region32_not_empty(region) || radius == 0)
+ 		return;
+ 	if (renderer->impl->blur_region) {
+ 		renderer->impl->blur_region(renderer, region, radius);
+ 		return;
+ 	}
+-
+ 	renderer->impl->flush(renderer);
+ 	if (!wld_map(t))
+ 		return;
+-	r = (int)radius / 3 > 0 ? (int)radius / 3 : 1;
+-	e = pixman_region32_extents(region);
+-	x0 = e->x1 - (int)radius, y0 = e->y1 - (int)radius;
+-	x1 = e->x2 + (int)radius, y1 = e->y2 + (int)radius;
+-	x0 = x0 < 0 ? 0 : x0, y0 = y0 < 0 ? 0 : y0;
+-	x1 = x1 > (int)t->width ? (int)t->width : x1, y1 = y1 > (int)t->height ? (int)t->height : y1;
+-	w = x1 - x0, h = y1 - y0;
+-	block = w > 0 && h > 0 ? malloc((size_t)w * h * 4) : NULL;
+-	tmp = malloc((size_t)(w > h ? w : h) * 4);
+-	col = malloc((size_t)h * 4);
+-	if (block && tmp && col) {
+-		for (int y = 0; y < h; y++)
+-			memcpy(block + (size_t)y * w, (uint8_t *)t->map + (size_t)(y0 + y) * t->pitch + (size_t)x0 * 4, (size_t)w * 4);
+-		for (int k = 0; k < 3; k++) {
+-			box_pass_h(block, tmp, w, h, w, r);
+-			box_pass_v(block, tmp, col, w, h, w, r);
+-		}
+-		int n;
+-		pixman_box32_t *b = pixman_region32_rectangles(region, &n);
+-
+-		for (int i = 0; i < n; i++) {
+-			int bx0 = b[i].x1 < x0 ? x0 : b[i].x1, bx1 = b[i].x2 > x1 ? x1 : b[i].x2;
+-			int by0 = b[i].y1 < y0 ? y0 : b[i].y1, by1 = b[i].y2 > y1 ? y1 : b[i].y2;
+-
+-			for (int y = by0; y < by1 && bx1 > bx0; y++)
+-				memcpy((uint8_t *)t->map + (size_t)y * t->pitch + (size_t)bx0 * 4,
+-				       block + (size_t)(y - y0) * w + (bx0 - x0), (size_t)(bx1 - bx0) * 4);
+-		}
+-	}
+-	free(block);
+-	free(tmp);
+-	free(col);
++	blur_cpu(t, region, radius, cache);
+ 	wld_unmap(t);
+ }
+ 
++EXPORT
++void
++wld_blur_region(struct wld_renderer *renderer, pixman_region32_t *region, uint32_t radius)
++{
++	wld_blur_region_keep(renderer, region, radius, NULL);
++}
+ 
+ // mixes two pixels, w of 256 parts from b
+ static inline uint32_t
+diff --git a/src/ThirdParty/neuwld/wld.h b/src/ThirdParty/neuwld/wld.h
+index 0f73a0428..b56d9def0 100644
+--- a/src/ThirdParty/neuwld/wld.h
++++ b/src/ThirdParty/neuwld/wld.h
+@@ -262,6 +262,22 @@ void wld_blend_region(struct wld_renderer *renderer,
+ void wld_blur_region(struct wld_renderer *renderer,
+                      pixman_region32_t *region, uint32_t radius);
+ 
++/* what a blur left in the target, to put back without blurring again while nothing below it changed.
++ * All zero to begin with; pixels is NULL when there is none, which it always is with a renderer that blurs on a GPU */
++struct wld_blur_cache {
++	uint32_t *pixels;
++	int32_t x, y, width;
++	pixman_region32_t region;
++};
++
++void wld_blur_region_keep(struct wld_renderer *renderer, pixman_region32_t *region, uint32_t radius,
++                          struct wld_blur_cache *cache);
++
++/* false, and nothing drawn, when the cache does not hold all of region */
++bool wld_blur_restore(struct wld_renderer *renderer, pixman_region32_t *region, struct wld_blur_cache *cache);
++
++void wld_blur_cache_drop(struct wld_blur_cache *cache);
++
+ /* draws buffer magnified: target pixel x, y shows buffer pixel (x + offset_x) / scale, (y + offset_y) / scale.
+  * Pixels stay sharp, only a target pixel that straddles two of them mixes both. The buffer may be one this
+  * renderer drew into. False when the renderer cannot do it, nothing is drawn then */
+diff --git a/src/Userspace/Argon/Activity/de.lproj/Localizable.strings b/src/Userspace/Argon/Activity/de.lproj/Localizable.strings
+index 149fbaced..9299c98a5 100644
+--- a/src/Userspace/Argon/Activity/de.lproj/Localizable.strings
++++ b/src/Userspace/Argon/Activity/de.lproj/Localizable.strings
+@@ -163,3 +163,32 @@
+ /* No comment provided by engineer. */
+ "launchd will start %@ again if its job keeps it alive." = "launchd startet %@ neu, wenn sein Job ihn am Leben hält.";
+ 
++/* No comment provided by engineer. */
++"Close" = "Schließen";
++
++/* No comment provided by engineer. */
++"Copy" = "Kopieren";
++
++/* No comment provided by engineer. */
++"Edit" = "Bearbeiten";
++
++/* No comment provided by engineer. */
++"Every %d s" = "Alle %d s";
++
++/* No comment provided by engineer. */
++"Every Core" = "Alle Kerne";
++
++/* No comment provided by engineer. */
++"File" = "Ablage";
++
++/* No comment provided by engineer. */
++"Find…" = "Suchen…";
++
++/* No comment provided by engineer. */
++"Show in Files" = "In Dateien zeigen";
++
++/* No comment provided by engineer. */
++"Sort By" = "Sortieren nach";
++
++/* No comment provided by engineer. */
++"Update Frequency" = "Aktualisierung";
+diff --git a/src/Userspace/Argon/Activity/en.lproj/Localizable.strings b/src/Userspace/Argon/Activity/en.lproj/Localizable.strings
+index ab5cc295e..486174517 100644
+--- a/src/Userspace/Argon/Activity/en.lproj/Localizable.strings
++++ b/src/Userspace/Argon/Activity/en.lproj/Localizable.strings
+@@ -163,3 +163,32 @@
+ /* No comment provided by engineer. */
+ "launchd will start %@ again if its job keeps it alive." = "launchd will start %@ again if its job keeps it alive.";
+ 
++/* No comment provided by engineer. */
++"Close" = "Close";
++
++/* No comment provided by engineer. */
++"Copy" = "Copy";
++
++/* No comment provided by engineer. */
++"Edit" = "Edit";
++
++/* No comment provided by engineer. */
++"Every %d s" = "Every %d s";
++
++/* No comment provided by engineer. */
++"Every Core" = "Every Core";
++
++/* No comment provided by engineer. */
++"File" = "File";
++
++/* No comment provided by engineer. */
++"Find…" = "Find…";
++
++/* No comment provided by engineer. */
++"Show in Files" = "Show in Files";
++
++/* No comment provided by engineer. */
++"Sort By" = "Sort By";
++
++/* No comment provided by engineer. */
++"Update Frequency" = "Update Frequency";
+diff --git a/src/Userspace/Argon/Activity/main.m b/src/Userspace/Argon/Activity/main.m
+index f00854daf..971daefd9 100644
+--- a/src/Userspace/Argon/Activity/main.m
++++ b/src/Userspace/Argon/Activity/main.m
+@@ -106,6 +106,12 @@ enum { ColName, ColCPU, ColTime, ColThreads, ColPID, ColUser, ColMem };
+ - (IBAction)showCPU:(id)sender;
+ - (IBAction)showMemory:(id)sender;
+ - (IBAction)toggleMine:(id)sender;
++- (IBAction)copy:(id)sender;
++- (IBAction)showInFiles:(id)sender;
++- (IBAction)find:(id)sender;
++- (IBAction)setInterval:(id)sender;
++- (IBAction)sortBy:(id)sender;
++- (IBAction)showAllCores:(id)sender;
+ - (void)refresh:(NSTimer *)timer;
+ - (void)drawPartsIn:(NSRect)r;
+ - (void)noteDrawn;
+@@ -1113,10 +1119,113 @@ static void stackArea(CoreSample *samples, unsigned stride, unsigned core, NSRec
+     [self setNeedsDisplay:YES];
+ }
+ 
++- (IBAction)copy:(id)sender
++{
++    NSPasteboard *board = [NSPasteboard generalPasteboard];
++
++    if (_selected == nil)
++        return;
++    [board declareTypes:@[ NSStringPboardType ] owner:nil];
++    [board setString:[NSString stringWithFormat:@"%@\t%d\t%@\t%@", _selected->name, _selected->pid, _selected->user, _selected->path ?: @""]
++             forType:NSStringPboardType];
++}
++
++- (IBAction)showInFiles:(id)sender
++{
++    NSString *path = _selected != nil ? _selected->path : nil;
++    NSRange app = path != nil ? [path rangeOfString:@".app/"] : NSMakeRange(NSNotFound, 0);
++
++    if (app.location != NSNotFound)
++        path = [path substringToIndex:app.location + 4];
++    if (path != nil)
++        [[NSWorkspace sharedWorkspace] selectFile:path inFileViewerRootedAtPath:@""];
++}
++
++- (IBAction)find:(id)sender
++{
++    [[self window] makeFirstResponder:_search];
++}
++
++// seconds between refreshes, the item's tag
++- (IBAction)setInterval:(id)sender
++{
++    [_timer invalidate];
++    [_timer release];
++    _timer = [[NSTimer scheduledTimerWithTimeInterval:[sender tag] target:self selector:@selector(refresh:) userInfo:nil repeats:YES] retain];
++}
++
++- (IBAction)sortBy:(id)sender
++{
++    int col = (int)[sender tag];
++
++    _ascending = col == _sortCol ? !_ascending : (col == ColName || col == ColUser);
++    _sortCol = col;
++    [self sortRows];
++    [self setNeedsDisplay:YES];
++}
++
++- (IBAction)showAllCores:(id)sender
++{
++    _coreFilter = -1;
++    [self refresh:nil];
++}
++
++// a right click selects the process, then offers what can be done with it
++- (NSMenu *)menuForEvent:(NSEvent *)event
++{
++    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
++    NSRect t = [self tableRect];
++    NSInteger i = (NSInteger)floor((p.y - NSMinY(t) - HEAD_H + _scroll) / ROW_H);
++    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
++
++    if (p.y < NSMinY(t) + HEAD_H || p.y > NSMaxY(t) || i < 0 || i >= (NSInteger)[_rows count])
++        return nil;
++    _selected = _rows[i];
++    [self setNeedsDisplay:YES];
++    PDAddItem(menu, NSLocalizedString(@"Inspect", @""), @selector(inspectProcess:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Show in Files", @""), @selector(showInFiles:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Copy", @""), @selector(copy:), @"", 0);
++    [menu addItem:[NSMenuItem separatorItem]];
++    PDAddItem(menu, NSLocalizedString(@"Quit Process…", @""), @selector(quitProcess:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Force Quit Process…", @""), @selector(forceQuitProcess:), @"", 0);
++    for (NSMenuItem *item in [menu itemArray])
++        [item setTarget:self];
++    return menu;
++}
++
++- (void)keyDown:(NSEvent *)event
++{
++    unichar c = [[event charactersIgnoringModifiers] length] > 0 ? [[event charactersIgnoringModifiers] characterAtIndex:0] : 0;
++    NSInteger i = _selected != nil ? (NSInteger)[_rows indexOfObjectIdenticalTo:_selected] : -1;
++    CGFloat h = NSHeight([self tableRect]) - HEAD_H;
++
++    if ((c != NSUpArrowFunctionKey && c != NSDownArrowFunctionKey) || [_rows count] == 0) {
++        [super keyDown:event];
++        return;
++    }
++    if (i == NSNotFound)
++        i = -1;
++    i = MIN(MAX(i + (c == NSDownArrowFunctionKey ? 1 : -1), 0), (NSInteger)[_rows count] - 1);
++    _selected = _rows[i];
++    _scroll = MIN(MAX(_scroll, (i + 1) * ROW_H - h), i * ROW_H);
++    [self setNeedsDisplay:YES];
++}
++
+ - (BOOL)validateMenuItem:(NSMenuItem *)item
+ {
+     SEL a = [item action];
+ 
++    if (a == @selector(copy:))
++        return _selected != nil;
++    if (a == @selector(showInFiles:))
++        return _selected != nil && _selected->path != nil;
++    if (a == @selector(showAllCores:))
++        return _coreFilter >= 0;
++    if (a == @selector(sortBy:))
++        [item setState:[item tag] == _sortCol ? NSOnState : NSOffState];
++    if (a == @selector(setInterval:))
++        [item setState:[item tag] == (NSInteger)[_timer timeInterval] ? NSOnState : NSOffState];
++
+     if (a == @selector(quitProcess:) || a == @selector(forceQuitProcess:) || a == @selector(inspectProcess:))
+         return _selected != nil;
+     if (a == @selector(toggleMine:))
+@@ -1142,13 +1251,35 @@ static void stackArea(CoreSample *samples, unsigned stride, unsigned core, NSRec
+ {
+     NSMenu *windowMenu;
+     NSMenu *main = PDStandardMenus(NSLocalizedString(@"Activity", @""), &windowMenu);
++    NSMenu *file = PDAddMenu(main, NSLocalizedString(@"File", @""));
++    NSMenu *edit = PDAddMenu(main, NSLocalizedString(@"Edit", @""));
+     NSMenu *view = PDAddMenu(main, NSLocalizedString(@"View", @""));
+     NSMenu *proc = PDAddMenu(main, NSLocalizedString(@"Process", @""));
+ 
++    NSMenu *sort = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Sort By", @"")] autorelease];
++    NSMenu *every = [[[NSMenu alloc] initWithTitle:NSLocalizedString(@"Update Frequency", @"")] autorelease];
++    NSArray *columns = @[ NSLocalizedString(@"Process Name", @""), NSLocalizedString(@"% CPU", @""), NSLocalizedString(@"CPU Time", @""),
++                          NSLocalizedString(@"Threads", @""), NSLocalizedString(@"PID", @""), NSLocalizedString(@"User", @""), NSLocalizedString(@"Memory", @"") ];
++
++    // in the order of the Col values
++    for (NSUInteger i = 0; i < [columns count]; i++)
++        [PDAddItem(sort, columns[i], @selector(sortBy:), @"", 0) setTag:i];
++    for (NSNumber *n in @[ @1, @2, @5, @10 ])
++        [PDAddItem(every, [NSString stringWithFormat:NSLocalizedString(@"Every %d s", @""), [n intValue]], @selector(setInterval:), @"", 0) setTag:[n intValue]];
++    PDAddItem(file, NSLocalizedString(@"Show in Files", @""), @selector(showInFiles:), @"r", 0);
++    [file addItem:[NSMenuItem separatorItem]];
++    PDAddItem(file, NSLocalizedString(@"Close", @""), @selector(performClose:), @"w", 0);
++    PDAddItem(edit, NSLocalizedString(@"Copy", @""), @selector(copy:), @"c", 0);
++    [edit addItem:[NSMenuItem separatorItem]];
++    PDAddItem(edit, NSLocalizedString(@"Find…", @""), @selector(find:), @"f", 0);
+     PDAddItem(view, NSLocalizedString(@"CPU", @""), @selector(showCPU:), @"1", 0);
+     PDAddItem(view, NSLocalizedString(@"Memory", @""), @selector(showMemory:), @"2", 0);
+     [view addItem:[NSMenuItem separatorItem]];
+     PDAddItem(view, NSLocalizedString(@"My Processes Only", @""), @selector(toggleMine:), @"", 0);
++    PDAddItem(view, NSLocalizedString(@"Every Core", @""), @selector(showAllCores:), @"", 0);
++    [view addItem:[NSMenuItem separatorItem]];
++    [PDAddItem(view, NSLocalizedString(@"Sort By", @""), NULL, @"", 0) setSubmenu:sort];
++    [PDAddItem(view, NSLocalizedString(@"Update Frequency", @""), NULL, @"", 0) setSubmenu:every];
+     PDAddItem(proc, NSLocalizedString(@"Quit Process…", @""), @selector(quitProcess:), @"q", NSCommandKeyMask | NSAlternateKeyMask);
+     PDAddItem(proc, NSLocalizedString(@"Force Quit Process…", @""), @selector(forceQuitProcess:), @"", 0);
+     [proc addItem:[NSMenuItem separatorItem]];
+diff --git a/src/Userspace/Argon/Dock/main.m b/src/Userspace/Argon/Dock/main.m
+index 00db33491..7fb2a00a2 100644
+--- a/src/Userspace/Argon/Dock/main.m
++++ b/src/Userspace/Argon/Dock/main.m
+@@ -839,9 +839,31 @@ static BOOL magnify = YES;
+ 
+     if (timer != nil && _prefsToken != 0 && notify_check(_prefsToken, &prefsChanged) == NOTIFY_STATUS_OK && prefsChanged)
+         [self checkPrefs];
++    // a look a second: with the same programs as before there is nothing to update
++    static uint64_t seen;
++    static int looks;
++    uint64_t sum = 14695981039346656037ull;
++
+     if (sysctl(mib, 3, NULL, &len, NULL, 0) == 0 && (procs = malloc(len + 16 * sizeof(*procs))) != NULL) {
+         len += 16 * sizeof(*procs);
+         if (sysctl(mib, 3, procs, &len, NULL, 0) == 0) {
++            for (size_t i = 0; i < len / sizeof(*procs); i++) {
++                struct { int pid, gone; char name[MAXCOMLEN + 1]; } one;
++
++                memset(&one, 0, sizeof(one));
++                one.pid = procs[i].kp_proc.p_pid;
++                one.gone = procs[i].kp_proc.p_stat == SZOMB;
++                strlcpy(one.name, procs[i].kp_proc.p_comm, sizeof(one.name));
++                for (size_t k = 0; k < sizeof(one); k++)
++                    sum = (sum ^ ((unsigned char *)&one)[k]) * 1099511628211ull;
++            }
++            // a program may give itself another name later, so everything is still read now and then
++            if (timer != nil && sum == seen && ++looks < 15) {
++                free(procs);
++                return;
++            }
++            seen = sum;
++            looks = 0;
+             for (size_t i = 0; i < len / sizeof(*procs); i++) {
+                 // an exited app that nobody has reaped yet is not running
+                 if (procs[i].kp_proc.p_stat == SZOMB)
+diff --git a/src/Userspace/Argon/Logs/de.lproj/Localizable.strings b/src/Userspace/Argon/Logs/de.lproj/Localizable.strings
+index f400b8c89..001199e19 100644
+--- a/src/Userspace/Argon/Logs/de.lproj/Localizable.strings
++++ b/src/Userspace/Argon/Logs/de.lproj/Localizable.strings
+@@ -76,3 +76,32 @@
+ /* No comment provided by engineer. */
+ "kernel buffer and /var/log" = "Kernelpuffer und /var/log";
+ 
++/* No comment provided by engineer. */
++"Cancel" = "Abbrechen";
++
++/* No comment provided by engineer. */
++"Close" = "Schließen";
++
++/* No comment provided by engineer. */
++"File" = "Ablage";
++
++/* No comment provided by engineer. */
++"Go to the Newest" = "Zur neuesten Meldung";
++
++/* No comment provided by engineer. */
++"OK" = "OK";
++
++/* No comment provided by engineer. */
++"Open in Text Editor" = "Im Texteditor öffnen";
++
++/* No comment provided by engineer. */
++"Save As…" = "Sichern unter…";
++
++/* No comment provided by engineer. */
++"Select All" = "Alles auswählen";
++
++/* No comment provided by engineer. */
++"Show in Files" = "In Dateien zeigen";
++
++/* No comment provided by engineer. */
++"The messages could not be saved" = "Die Meldungen konnten nicht gesichert werden";
+diff --git a/src/Userspace/Argon/Logs/en.lproj/Localizable.strings b/src/Userspace/Argon/Logs/en.lproj/Localizable.strings
+index 0edda469d..6e259e133 100644
+--- a/src/Userspace/Argon/Logs/en.lproj/Localizable.strings
++++ b/src/Userspace/Argon/Logs/en.lproj/Localizable.strings
+@@ -76,3 +76,32 @@
+ /* No comment provided by engineer. */
+ "kernel buffer and /var/log" = "kernel buffer and /var/log";
+ 
++/* No comment provided by engineer. */
++"Cancel" = "Cancel";
++
++/* No comment provided by engineer. */
++"Close" = "Close";
++
++/* No comment provided by engineer. */
++"File" = "File";
++
++/* No comment provided by engineer. */
++"Go to the Newest" = "Go to the Newest";
++
++/* No comment provided by engineer. */
++"OK" = "OK";
++
++/* No comment provided by engineer. */
++"Open in Text Editor" = "Open in Text Editor";
++
++/* No comment provided by engineer. */
++"Save As…" = "Save As…";
++
++/* No comment provided by engineer. */
++"Select All" = "Select All";
++
++/* No comment provided by engineer. */
++"Show in Files" = "Show in Files";
++
++/* No comment provided by engineer. */
++"The messages could not be saved" = "The messages could not be saved";
+diff --git a/src/Userspace/Argon/Logs/main.m b/src/Userspace/Argon/Logs/main.m
+index 20f7ac593..0031430be 100644
+--- a/src/Userspace/Argon/Logs/main.m
++++ b/src/Userspace/Argon/Logs/main.m
+@@ -87,7 +87,16 @@ enum { LevelInfo, LevelWarn, LevelError };
+     // lines per sidebar key, kept as lines come and go so the sidebar never walks every line
+     NSCountedSet *_counts;
+     NSRect _dirty;
+-}
++    // the ends of the selected run of messages, nil for none
++    LogLine *_anchor;
++    LogLine *_lead;
++}
++- (IBAction)copy:(id)sender;
++- (IBAction)selectAll:(id)sender;
++- (IBAction)saveAs:(id)sender;
++- (IBAction)openSource:(id)sender;
++- (IBAction)showInFiles:(id)sender;
++- (IBAction)goToEnd:(id)sender;
+ - (IBAction)togglePause:(id)sender;
+ - (IBAction)clear:(id)sender;
+ - (IBAction)toggleProblems:(id)sender;
+@@ -162,6 +171,8 @@ static int levelOf(NSString *msg)
+     [_buttons release];
+     [_filter release];
+     [_kernelSeen release];
++    [_anchor release];
++    [_lead release];
+     [super dealloc];
+ }
+ 
+@@ -518,6 +529,8 @@ static int levelOf(NSString *msg)
+     // straight to the first row in view, and only rows in the area being drawn
+     NSUInteger first = (NSUInteger)MAX(0, floor((_scroll - 4) / LINE_H));
+ 
++    NSRange picked = [self selection];
++
+     y += first * LINE_H;
+     for (NSUInteger i = first; i < [_shown count] && y <= NSMaxY(t); i++) {
+         LogLine *l = _shown[i];
+@@ -537,6 +550,10 @@ static int levelOf(NSString *msg)
+                 [PDAlpha(accent, .12 * (1 - (now - l->added) / 1.2)) setFill];
+                 NSRectFillUsingOperation(row, NSCompositeSourceOver);
+             }
++            if (NSLocationInRange(i, picked)) {
++                [PDAlpha(accent, .24) setFill];
++                NSRectFillUsingOperation(row, NSCompositeSourceOver);
++            }
+             NSDictionary *ma = l->level == LevelError ? err : l->level == LevelWarn ? warn : ms;
+ 
+             [l->time drawAtPoint:NSMakePoint(x, y + 2) withAttributes:tm];
+@@ -618,8 +635,11 @@ static int levelOf(NSString *msg)
+         [[self window] performWindowDragWithEvent:event];
+         return;
+     }
+-    if (p.x >= SIDE_W)
++    [[self window] makeFirstResponder:self];
++    if (p.x >= SIDE_W) {
++        [self pickAt:p extend:([event modifierFlags] & NSShiftKeyMask) != 0];
+         return;
++    }
+     for (LogSource *s in _sources) {
+         if (s->group != nil && ![s->group isEqualToString:group]) {
+             group = s->group;
+@@ -635,6 +655,163 @@ static int levelOf(NSString *msg)
+     }
+ }
+ 
++// the selected messages, by their place among the shown ones
++- (NSRange)selection
++{
++    NSUInteger a, b;
++
++    if (_anchor == nil || _lead == nil)
++        return NSMakeRange(0, 0);
++    a = [_shown indexOfObjectIdenticalTo:_anchor];
++    b = [_shown indexOfObjectIdenticalTo:_lead];
++    if (a == NSNotFound || b == NSNotFound)
++        return NSMakeRange(0, 0);
++    return NSMakeRange(MIN(a, b), MAX(a, b) - MIN(a, b) + 1);
++}
++
++- (void)selectFrom:(LogLine *)from to:(LogLine *)to
++{
++    [from retain];
++    [to retain];
++    [_anchor release];
++    [_lead release];
++    _anchor = from;
++    _lead = to;
++    [self setNeedsDisplayInRect:[self tailRect]];
++}
++
++- (void)pickAt:(NSPoint)p extend:(BOOL)extend
++{
++    NSRect t = [self tailRect];
++    NSInteger i = (NSInteger)floor((p.y - NSMinY(t) - 4 + _scroll) / LINE_H);
++    LogLine *l = i >= 0 && i < (NSInteger)[_shown count] ? _shown[i] : nil;
++
++    if (extend && l == nil)
++        return;
++    [self selectFrom:extend && _anchor != nil ? _anchor : l to:l];
++}
++
++- (void)mouseDragged:(NSEvent *)event
++{
++    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
++
++    if (p.x >= SIDE_W && _anchor != nil && NSPointInRect(p, [self tailRect]))
++        [self pickAt:p extend:YES];
++}
++
++// a right click keeps a selection it lands in, picks the message otherwise
++- (NSMenu *)menuForEvent:(NSEvent *)event
++{
++    NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil];
++    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
++
++    if (p.y < PD_TOOLBAR_H)
++        return nil;
++    if (p.x >= SIDE_W) {
++        NSInteger i = (NSInteger)floor((p.y - NSMinY([self tailRect]) - 4 + _scroll) / LINE_H);
++
++        if (i < 0 || !NSLocationInRange(i, [self selection]))
++            [self pickAt:p extend:NO];
++        PDAddItem(menu, NSLocalizedString(@"Copy", @""), @selector(copy:), @"", 0);
++        PDAddItem(menu, NSLocalizedString(@"Select All", @""), @selector(selectAll:), @"", 0);
++        [menu addItem:[NSMenuItem separatorItem]];
++    } else {
++        [self mouseDown:event];
++    }
++    PDAddItem(menu, NSLocalizedString(@"Save As…", @""), @selector(saveAs:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Open in Text Editor", @""), @selector(openSource:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Show in Files", @""), @selector(showInFiles:), @"", 0);
++    [menu addItem:[NSMenuItem separatorItem]];
++    PDAddItem(menu, NSLocalizedString(@"Pause", @""), @selector(togglePause:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Clear", @""), @selector(clear:), @"", 0);
++    PDAddItem(menu, NSLocalizedString(@"Errors and Warnings Only", @""), @selector(toggleProblems:), @"", 0);
++    for (NSMenuItem *item in [menu itemArray])
++        [item setTarget:self];
++    return menu;
++}
++
++- (NSString *)textOf:(NSRange)range
++{
++    NSMutableString *text = [NSMutableString string];
++
++    for (NSUInteger i = range.location; i < NSMaxRange(range); i++) {
++        LogLine *l = _shown[i];
++        [text appendFormat:@"%@ %@: %@\n", l->time, l->proc, l->msg];
++    }
++    return text;
++}
++
++- (IBAction)copy:(id)sender
++{
++    NSRange range = [self selection];
++    NSPasteboard *board = [NSPasteboard generalPasteboard];
++
++    if (range.length == 0)
++        return;
++    [board declareTypes:@[ NSStringPboardType ] owner:nil];
++    [board setString:[self textOf:range] forType:NSStringPboardType];
++}
++
++- (IBAction)selectAll:(id)sender
++{
++    if ([_shown count] > 0)
++        [self selectFrom:_shown[0] to:[_shown lastObject]];
++}
++
++- (IBAction)saveAs:(id)sender
++{
++    NSSavePanel *panel = [NSSavePanel savePanel];
++    NSRange range = [self selection];
++    NSError *error = nil;
++
++    // what is selected, everything in view when that is nothing or a single message
++    NSString *text = [self textOf:range.length > 1 ? range : NSMakeRange(0, [_shown count])];
++    [panel setRequiredFileType:@"txt"];
++    if ([panel runModal] != NSOKButton || [panel filename] == nil)
++        return;
++    if (![text writeToFile:[panel filename] atomically:YES encoding:NSUTF8StringEncoding error:&error])
++        [PDSheet showInView:self icon:@"logs" title:NSLocalizedString(@"The messages could not be saved", @"")
++                    message:[error localizedDescription] ?: @"" field:nil mono:nil
++                    buttons:@[ NSLocalizedString(@"OK", @"") ] styles:@[ @"go" ] done:nil];
++}
++
++// the file behind the selected source, or behind the selected message
++- (NSString *)sourcePath
++{
++    NSString *key = _selected;
++    NSString *crash = @"/Library/Logs/DiagnosticReports";
++
++    if (_lead != nil && ![_selected hasPrefix:@"/"])
++        key = _lead->source;
++    if ([key isEqualToString:@"crash"]) {
++        NSRange r = _lead != nil ? [_lead->msg rangeOfString:crash] : NSMakeRange(NSNotFound, 0);
++        return r.location != NSNotFound ? [_lead->msg substringFromIndex:r.location] : crash;
++    }
++    return [key hasPrefix:@"/"] ? key : nil;
++}
++
++- (IBAction)openSource:(id)sender
++{
++    NSString *path = [self sourcePath];
++
++    if (path != nil)
++        [[NSWorkspace sharedWorkspace] openFile:path withApplication:@"Text Editor"];
++}
++
++- (IBAction)showInFiles:(id)sender
++{
++    NSString *path = [self sourcePath];
++
++    if (path != nil)
++        [[NSWorkspace sharedWorkspace] selectFile:path inFileViewerRootedAtPath:@""];
++}
++
++- (IBAction)goToEnd:(id)sender
++{
++    _follow = YES;
++    [self filterLines];
++}
++
+ - (void)scrollWheel:(NSEvent *)event
+ {
+     CGFloat max = MAX(0, [_shown count] * LINE_H + 8 - NSHeight([self tailRect]));
+@@ -674,6 +851,16 @@ static int levelOf(NSString *msg)
+ 
+ - (BOOL)validateMenuItem:(NSMenuItem *)item
+ {
++    if ([item action] == @selector(copy:))
++        return [self selection].length > 0;
++    if ([item action] == @selector(selectAll:) || [item action] == @selector(saveAs:))
++        return [_shown count] > 0;
++    if ([item action] == @selector(showInFiles:))
++        return [self sourcePath] != nil;
++    if ([item action] == @selector(openSource:)) {
++        BOOL dir = NO;
++        return [[NSFileManager defaultManager] fileExistsAtPath:[self sourcePath] ?: @"" isDirectory:&dir] && !dir;
++    }
+     if ([item action] == @selector(togglePause:))
+         [item setTitle:_paused ? NSLocalizedString(@"Resume", @"") : NSLocalizedString(@"Pause", @"")];
+     if ([item action] == @selector(toggleProblems:))
+@@ -695,13 +882,23 @@ static int levelOf(NSString *msg)
+ {
+     NSMenu *windowMenu;
+     NSMenu *main = PDStandardMenus(NSLocalizedString(@"Logs", @""), &windowMenu);
++    NSMenu *file = PDAddMenu(main, NSLocalizedString(@"File", @""));
+     NSMenu *edit = PDAddMenu(main, NSLocalizedString(@"Edit", @""));
+     NSMenu *view = PDAddMenu(main, NSLocalizedString(@"View", @""));
+ 
++    PDAddItem(file, NSLocalizedString(@"Save As…", @""), @selector(saveAs:), @"s", 0);
++    [file addItem:[NSMenuItem separatorItem]];
++    PDAddItem(file, NSLocalizedString(@"Open in Text Editor", @""), @selector(openSource:), @"o", 0);
++    PDAddItem(file, NSLocalizedString(@"Show in Files", @""), @selector(showInFiles:), @"r", 0);
++    [file addItem:[NSMenuItem separatorItem]];
++    PDAddItem(file, NSLocalizedString(@"Close", @""), @selector(performClose:), @"w", 0);
+     PDAddItem(edit, NSLocalizedString(@"Copy", @""), @selector(copy:), @"c", 0);
++    PDAddItem(edit, NSLocalizedString(@"Select All", @""), @selector(selectAll:), @"a", 0);
++    [edit addItem:[NSMenuItem separatorItem]];
+     PDAddItem(edit, NSLocalizedString(@"Find…", @""), @selector(find:), @"f", 0);
+     PDAddItem(view, NSLocalizedString(@"Pause", @""), @selector(togglePause:), @"p", 0);
+     PDAddItem(view, NSLocalizedString(@"Clear", @""), @selector(clear:), @"k", 0);
++    PDAddItem(view, NSLocalizedString(@"Go to the Newest", @""), @selector(goToEnd:), @"e", 0);
+     [view addItem:[NSMenuItem separatorItem]];
+     PDAddItem(view, NSLocalizedString(@"Errors and Warnings Only", @""), @selector(toggleProblems:), @"", 0);
+     [PDAddItem(main, NSLocalizedString(@"Window", @""), NULL, @"", 0) setSubmenu:windowMenu];
+diff --git a/src/Userspace/Argon/MenuBar/MenuBarView.h b/src/Userspace/Argon/MenuBar/MenuBarView.h
+index 94e4224c5..ff32ef5d3 100644
+--- a/src/Userspace/Argon/MenuBar/MenuBarView.h
++++ b/src/Userspace/Argon/MenuBar/MenuBarView.h
+@@ -24,6 +24,8 @@
+ @interface MenuBarView : NSView {
+     id<MenuBarViewDelegate> _delegate;
+     NSDictionary *_menuData;
++    NSString *_clock;
++    int _radio;
+     NSMutableArray *_titleRects;
+     NSImage *_beak;
+     NSArray *_status;
+diff --git a/src/Userspace/Argon/MenuBar/MenuBarView.m b/src/Userspace/Argon/MenuBar/MenuBarView.m
+index 5b3fe100a..aa0961b7a 100644
+--- a/src/Userspace/Argon/MenuBar/MenuBarView.m
++++ b/src/Userspace/Argon/MenuBar/MenuBarView.m
+@@ -21,6 +21,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <stdint.h>
++#include <sys/sysctl.h>
+ // libSystem exports notify(3), the sdk ships no header
+ #define NOTIFY_STATUS_OK 0
+ uint32_t notify_post(const char *name);
+@@ -474,7 +475,7 @@ static NSImage *loadImage(NSString *name)
+     _status = [status retain];
+     _open = NoMenu;
+     _openAppItem = -1;
+-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wifiChanged:) name:PDWiFiChangedNotification object:nil];
++    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(radioChanged:) name:PDWiFiChangedNotification object:nil];
+     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wifiChanged:) name:CalendarChangedNotification object:nil];
+     [PDWiFi shared];
+     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wifiChanged:) name:SoundChangedNotification object:nil];
+@@ -484,6 +485,17 @@ static NSImage *loadImage(NSString *name)
+     return self;
+ }
+ 
++// every scan of every program reports a change, the glyph has eight looks
++- (void)radioChanged:(NSNotification *)note
++{
++    PDWiFi *wifi = [PDWiFi shared];
++    int now = 1 | (wifi.hardware ? 2 : 0) | (wifi.powered ? 4 : 0) | (wifi.current ? ([wifi.current bars] + 1) << 3 : 0);
++
++    if (now != _radio)
++        [self setNeedsDisplay:YES];
++    _radio = now;
++}
++
+ - (void)wifiChanged:(NSNotification *)note
+ {
+     [self setNeedsDisplay:YES];
+@@ -634,19 +646,32 @@ static NSSize statusImageSize(NSDictionary *item)
+     [self setNeedsDisplay:YES];
+ }
+ 
++// the bar is drawn again when the clock shows something else, not six times a minute for the same picture:
++// everything behind it is blurred again with it. The battery and the network report their own changes
+ - (void)tick:(NSTimer *)timer
+ {
+-    [self setNeedsDisplay:YES];
++    NSString *was = [[_clock copy] autorelease];
++
++    [_clock release];
++    _clock = nil;
++    if (![[self clockText] isEqualToString:was])
++        [self setNeedsDisplay:YES];
+ }
+ 
+ - (NSFont *)fontBold:(BOOL)bold
+ {
+-    NSFont *font = [NSFont menuBarFontOfSize:FontSize];
++    // looked up once, every title of every draw asks
++    static NSFont *fonts[2];
+ 
+-    if (bold)
+-        // semibold, as boldSystemFontOfSize: is
+-        font = [[NSFontManager sharedFontManager] fontWithFamily:[font familyName] traits:0 weight:8 size:[font pointSize]];
+-    return font;
++    if (fonts[bold ? 1 : 0] == nil) {
++        NSFont *font = [NSFont menuBarFontOfSize:FontSize];
++
++        if (bold)
++            // semibold, as boldSystemFontOfSize: is
++            font = [[NSFontManager sharedFontManager] fontWithFamily:[font familyName] traits:0 weight:8 size:[font pointSize]];
++        fonts[bold ? 1 : 0] = [font retain];
++    }
++    return fonts[bold ? 1 : 0];
+ }
+ 
+ - (NSArray *)topItems
+@@ -691,6 +716,13 @@ static NSSize statusImageSize(NSDictionary *item)
+ 
+ // Settings' Date & Time switches, read on every tick so a change shows within the minute
+ - (NSString *)clockText
++{
++    if (_clock == nil)
++        _clock = [[self readClock] copy];
++    return _clock;
++}
++
++- (NSString *)readClock
+ {
+     static NSDateFormatter *dayFormat, *timeFormat;
+     static NSString *current;
+@@ -883,9 +915,15 @@ static NSSize statusImageSize(NSDictionary *item)
+ // every installed app once, Finder from CoreServices with them
+ - (NSArray *)lookoutApplications
+ {
++    // three directory trees, walked once for a search and not for each of its letters
++    static NSArray *known;
++    static NSTimeInterval readAt;
+     NSFileManager *fm = [NSFileManager defaultManager];
+     NSMutableArray *apps = [NSMutableArray array];
+ 
++    if (known != nil && [NSDate timeIntervalSinceReferenceDate] - readAt < 30)
++        return known;
++
+     for (NSString *root in @[ @"/Applications", @"/System/Applications", @"/System/Library/CoreServices" ]) {
+         NSDirectoryEnumerator *enumerator = [fm enumeratorAtPath:root];
+         NSString *relative;
+@@ -904,7 +942,10 @@ static NSSize statusImageSize(NSDictionary *item)
+             [apps addObject:@{ @"name": name, @"path": [root stringByAppendingPathComponent:relative] }];
+         }
+     }
+-    return apps;
++    [known release];
++    known = [apps retain];
++    readAt = [NSDate timeIntervalSinceReferenceDate];
++    return known;
+ }
+ 
+ - (void)searchLookout:(id)sender
+@@ -1134,9 +1175,14 @@ static NSSize statusImageSize(NSDictionary *item)
+     [menu addItem:[NSMenuItem separatorItem]];
+     item = [menu addItemWithTitle:@"Terminal" action:@selector(openTerminal:) keyEquivalent:@""];
+     [item setTarget:self];
++    item = [menu addItemWithTitle:NSLocalizedString(@"Force Quit\u2026", @"") action:@selector(openActivity:) keyEquivalent:@""];
++    [item setTarget:self];
+     [menu addItem:[NSMenuItem separatorItem]];
+-    // no sleep state yet, Restart and Shut Down go through loginwindow, which needs the session's key
+-    [[menu addItemWithTitle:NSLocalizedString(@"Sleep", @"") action:NULL keyEquivalent:@""] setEnabled:NO];
++    // these processors have no sleep state, the picture can go off, where the kernel has a switch for it.
++    // Restart and Shut Down go through loginwindow, which needs the session's key
++    item = [menu addItemWithTitle:NSLocalizedString(@"Turn Off Display", @"") action:@selector(displayOff:) keyEquivalent:@""];
++    [item setTarget:self];
++    [item setEnabled:sysctlbyname("kern.pd_soc.display_blank", NULL, &(size_t){ 0 }, NULL, 0) == 0];
+     item = [menu addItemWithTitle:NSLocalizedString(@"Restart\u2026", @"") action:@selector(restart:) keyEquivalent:@""];
+     [item setTarget:self];
+     [item setEnabled:powerKey() != 0];
+@@ -1195,6 +1241,17 @@ static void askLoginWindow(const char *name)
+     [[NSWorkspace sharedWorkspace] launchApplication:@"/Applications/Settings.app"];
+ }
+ 
++- (void)openActivity:(id)sender
++{
++    [[NSWorkspace sharedWorkspace] launchApplication:@"/Applications/Utilities/Activity.app"];
++}
++
++// the compositor does it, it also knows what turns the picture on again
++- (void)displayOff:(id)sender
++{
++    notify_post("org.puredarwin.display.off");
++}
++
+ - (void)openTerminal:(id)sender
+ {
+     [[NSWorkspace sharedWorkspace] launchApplication:@"/Applications/Utilities/Terminal.app"];
+diff --git a/src/Userspace/Argon/MenuBar/de.lproj/Localizable.strings b/src/Userspace/Argon/MenuBar/de.lproj/Localizable.strings
+index 2eb7cf430..187719c05 100644
+--- a/src/Userspace/Argon/MenuBar/de.lproj/Localizable.strings
++++ b/src/Userspace/Argon/MenuBar/de.lproj/Localizable.strings
+@@ -98,7 +98,10 @@
+ "Settings\U2026" = "Einstellungen\U2026";
+ 
+ /* No comment provided by engineer. */
+-"Sleep" = "Ruhezustand";
++"Turn Off Display" = "Display ausschalten";
++
++/* No comment provided by engineer. */
++"Force Quit\U2026" = "Sofort beenden…";
+ 
+ /* No comment provided by engineer. */
+ "Restart\U2026" = "Neustart\U2026";
+diff --git a/src/Userspace/Argon/MenuBar/en.lproj/Localizable.strings b/src/Userspace/Argon/MenuBar/en.lproj/Localizable.strings
+index dbf7c6dd7..b8e4c1fea 100644
+--- a/src/Userspace/Argon/MenuBar/en.lproj/Localizable.strings
++++ b/src/Userspace/Argon/MenuBar/en.lproj/Localizable.strings
+@@ -98,7 +98,10 @@
+ "Settings\U2026" = "Settings\U2026";
+ 
+ /* No comment provided by engineer. */
+-"Sleep" = "Sleep";
++"Turn Off Display" = "Turn Off Display";
++
++/* No comment provided by engineer. */
++"Force Quit\U2026" = "Force Quit…";
+ 
+ /* No comment provided by engineer. */
+ "Restart\U2026" = "Restart\U2026";
+diff --git a/src/Userspace/Argon/MenuBar/main.m b/src/Userspace/Argon/MenuBar/main.m
+index fbe54b9ae..046b3efc4 100644
+--- a/src/Userspace/Argon/MenuBar/main.m
++++ b/src/Userspace/Argon/MenuBar/main.m
+@@ -64,7 +64,6 @@ uint32_t notify_register_dispatch(const char *name, int *out_token, dispatch_que
+     NSWindow *_window;
+     MenuBarView *_view;
+     NSTimer *_clock;
+-    int _lookoutToken;
+ }
+ @end
+ 
+@@ -180,25 +179,14 @@ static void pushAccessibility(void)
+     // the compositor posts it for Control-F2 once keyboard navigation is on
+     notify_register_dispatch("org.puredarwin.MenuBar.keyboard", &token, dispatch_get_main_queue(), ^(int t) { [_view toggleKeys]; });
+ 
+-    // the compositor posts this for Command-Space. notify_check reads shared memory, so a tenth of a
+-    // second costs next to nothing
+-    // the first notify_check after registering always reports a post, so it is read once here, or Lookout
+-    // would open at every login
+-    if (notify_register_check("org.puredarwin.lookout.toggle", &_lookoutToken) == NOTIFY_STATUS_OK) {
+-        int first = 0;
+-
+-        notify_check(_lookoutToken, &first);
+-        [NSTimer scheduledTimerWithTimeInterval:0.1 target:self selector:@selector(checkLookoutShortcut:)
+-                                       userInfo:nil repeats:YES];
+-    }
+-}
+-
+-- (void)checkLookoutShortcut:(NSTimer *)timer
+-{
+-    int posted = 0;
+-
+-    if (notify_check(_lookoutToken, &posted) == NOTIFY_STATUS_OK && posted)
+-        [_view toggleLookout];
++    // the compositor posts this for Command-Space. A registration left over from before reports its last post at
++    // once, which would open Lookout at every login: what comes before the first look does not count
++    __block BOOL ready = NO;
++    notify_register_dispatch("org.puredarwin.lookout.toggle", &token, dispatch_get_main_queue(), ^(int t) {
++        if (ready)
++            [_view toggleLookout];
++    });
++    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ ready = YES; });
+ }
+ 
+ static pid_t clientPID(NSString *client)
+diff --git a/src/Userspace/Argon/Settings/AccountSheet.m b/src/Userspace/Argon/Settings/AccountSheet.m
+index 4a8ac7f3a..4f70ca3d3 100644
+--- a/src/Userspace/Argon/Settings/AccountSheet.m
++++ b/src/Userspace/Argon/Settings/AccountSheet.m
+@@ -61,6 +61,8 @@ static NSArray *wrapped(NSString *text, NSDictionary *a, CGFloat width)
+     NSInteger _focus, _choice;
+     BOOL _checked, _busy, _destructive;
+     NSRect _checkRect, _okRect, _cancelRect;
++    BOOL _dark;
++    NSArray *_lines;
+     AccountSubmit _submit;
+     void (^_done)(void);
+ }
+@@ -81,17 +83,20 @@ static NSArray *wrapped(NSString *text, NSDictionary *a, CGFloat width)
+ 
+ - (NSColor *)fg
+ {
+-    return uiDark() ? rgba(0xee, 0xee, 0xee, 1) : rgba(0x1b, 0x1b, 0x1b, 1);
++    return _dark ? rgba(0xee, 0xee, 0xee, 1) : rgba(0x1b, 0x1b, 0x1b, 1);
+ }
+ 
+ - (NSColor *)muted
+ {
+-    return uiDark() ? rgba(0x9a, 0x93, 0x95, 1) : rgba(0x6e, 0x6e, 0x6e, 1);
++    return _dark ? rgba(0x9a, 0x93, 0x95, 1) : rgba(0x6e, 0x6e, 0x6e, 1);
+ }
+ 
+ - (NSArray *)messageLines
+ {
+-    return _message ? wrapped(_message, uiText(@"Inter-Regular", 12, [self muted]), SHEET_W - 82 - 22) : @[];
++    // measured once, the message never changes
++    if (_lines == nil)
++        _lines = [(_message ? wrapped(_message, uiText(@"Inter-Regular", 12, [self muted]), SHEET_W - 82 - 22) : @[]) retain];
++    return _lines;
+ }
+ 
+ - (CGFloat)headerHeight
+@@ -135,10 +140,10 @@ static NSArray *wrapped(NSString *text, NSDictionary *a, CGFloat width)
+     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6];
+     NSDictionary *a = uiText(@"Inter-Regular", 12.5, [self fg]);
+ 
+-    [(uiDark() ? rgba(0x1f, 0x1d, 0x1f, 1) : [NSColor whiteColor]) setFill];
++    [(_dark ? rgba(0x1f, 0x1d, 0x1f, 1) : [NSColor whiteColor]) setFill];
+     [p fill];
+     [p setLineWidth:f ? 2 : 1];
+-    [(f ? [_accent colorWithAlphaComponent:0.7] : rgba(0, 0, 0, uiDark() ? 0.5 : 0.18)) setStroke];
++    [(f ? [_accent colorWithAlphaComponent:0.7] : rgba(0, 0, 0, _dark ? 0.5 : 0.18)) setStroke];
+     [p stroke];
+     [t drawAtPoint:NSMakePoint(NSMinX(r) + 8, NSMinY(r) + 5) withAttributes:a];
+     if (f) {
+@@ -153,10 +158,10 @@ static NSArray *wrapped(NSString *text, NSDictionary *a, CGFloat width)
+ {
+     NSBezierPath *p = round ? [NSBezierPath bezierPathWithOvalInRect:box] : [NSBezierPath bezierPathWithRoundedRect:box xRadius:3.5 yRadius:3.5];
+ 
+-    [(on ? _accent : (uiDark() ? rgba(0x1f, 0x1d, 0x1f, 1) : [NSColor whiteColor])) setFill];
++    [(on ? _accent : (_dark ? rgba(0x1f, 0x1d, 0x1f, 1) : [NSColor whiteColor])) setFill];
+     [p fill];
+     if (!on) {
+-        [rgba(0, 0, 0, uiDark() ? 0.5 : 0.25) setStroke];
++        [rgba(0, 0, 0, _dark ? 0.5 : 0.25) setStroke];
+         [p stroke];
+     } else if (round) {
+         [[NSColor whiteColor] setFill];
+@@ -179,7 +184,7 @@ static NSArray *wrapped(NSString *text, NSDictionary *a, CGFloat width)
+     NSSize sz = [t sizeWithAttributes:a];
+     NSRect r = NSMakeRect(right - MAX(80, sz.width + 28), y, MAX(80, sz.width + 28), 26);
+     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6];
+-    NSColor *fill = go ? (_destructive ? rgba(0xd9, 0x4f, 0x45, 1) : _accent) : (uiDark() ? rgba(0x3a, 0x35, 0x37, 1) : [NSColor whiteColor]);
++    NSColor *fill = go ? (_destructive ? rgba(0xd9, 0x4f, 0x45, 1) : _accent) : (_dark ? rgba(0x3a, 0x35, 0x37, 1) : [NSColor whiteColor]);
+ 
+     [(en ? fill : [fill colorWithAlphaComponent:0.45]) setFill];
+     [p fill];
+@@ -205,14 +210,41 @@ static NSArray *wrapped(NSString *text, NSDictionary *a, CGFloat width)
+     [body fill];
+ }
+ 
++- (void)drawField:(NSUInteger)i in:(NSRect)r
++{
++    NSString *v = _values[i];
++    NSString *shown = [_secure[i] boolValue] ? [@"" stringByPaddingToLength:[v length] withString:@"•" startingAtIndex:0] : v;
++
++    [self field:r text:shown focused:(NSInteger)i == _focus];
++}
++
++- (void)redrawField
++{
++    if (_focus < (NSInteger)[_fieldRects count])
++        [self setNeedsDisplayInRect:NSInsetRect([_fieldRects[_focus] rectValue], -2, -2)];
++    else
++        [self setNeedsDisplay:YES];
++}
++
+ - (void)drawRect:(NSRect)dirty
+ {
+     NSRect b = [self bounds];
++    // read once for a whole picture, not for every colour of every letter typed
++    if (NSContainsRect(dirty, b))
++        _dark = uiDark();
+     NSDictionary *label = uiText(@"Inter-Regular", 12, [self fg]);
+     CGFloat y = 34;
+ 
+-    [(uiDark() ? rgba(0x2c, 0x29, 0x2b, 1) : rgba(0xf6, 0xf2, 0xef, 1)) setFill];
+-    NSRectFill(b);
++    [(_dark ? rgba(0x2c, 0x29, 0x2b, 1) : rgba(0xf6, 0xf2, 0xef, 1)) setFill];
++    NSRectFill(dirty);
++    // a letter typed only touches its field
++    for (NSValue *field in _fieldRects) {
++        if (!NSIsEmptyRect(dirty) && NSContainsRect(NSInsetRect([field rectValue], -2.5, -2.5), dirty)) {
++            NSUInteger i = [_fieldRects indexOfObjectIdenticalTo:field];
++            [self drawField:i in:[field rectValue]];
++            return;
++        }
++    }
+     [self drawBadge:NSMakeRect(22, 34, 46, 46)];
+     [_title drawAtPoint:NSMakePoint(82, y) withAttributes:uiText(@"Inter-SemiBold", 13, [self fg])];
+     y += 20;
+@@ -224,13 +256,11 @@ static NSArray *wrapped(NSString *text, NSDictionary *a, CGFloat width)
+ 
+     [_fieldRects removeAllObjects];
+     for (NSUInteger i = 0; i < [_labels count]; i++) {
+-        NSString *v = _values[i];
+-        NSString *shown = [_secure[i] boolValue] ? [@"" stringByPaddingToLength:[v length] withString:@"•" startingAtIndex:0] : v;
+         NSRect r = NSMakeRect(FIELD_X, y, SHEET_W - FIELD_X - 22, 26);
+         NSSize ls = [_labels[i] sizeWithAttributes:label];
+ 
+         [_labels[i] drawAtPoint:NSMakePoint(FIELD_X - 12 - ls.width, y + 5) withAttributes:label];
+-        [self field:r text:shown focused:(NSInteger)i == _focus];
++        [self drawField:i in:r];
+         [_fieldRects addObject:[NSValue valueWithRect:r]];
+         y += 36;
+     }
+@@ -379,7 +409,7 @@ static NSArray *wrapped(NSString *text, NSDictionary *a, CGFloat width)
+     unichar c = [k length] ? [k characterAtIndex:0] : 0;
+     NSMutableString *f = _focus < (NSInteger)[_values count] ? _values[_focus] : nil;
+ 
+-    if (_busy)
++    if (_busy || ([e modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)))
+         return;
+     if (c == '\r' || c == '\n' || c == 3)
+         [self go];
+@@ -390,16 +420,45 @@ static NSArray *wrapped(NSString *text, NSDictionary *a, CGFloat width)
+     else if (c == 0x7f || c == 8) {
+         if ([f length])
+             [f deleteCharactersInRange:NSMakeRange([f length] - 1, 1)];
+-    } else if (f != nil && c >= 0x20 && c < 0xF700 && [f length] < 128)
+-        [f appendString:k];
++        [self redrawField];
++        return;
++    } else if (f != nil && c >= 0x20 && c < 0xF700) {
++        if ([f length] < 128)
++            [f appendString:k];
++        [self redrawField];
++        return;
++    }
+     [self setNeedsDisplay:YES];
+ }
+ 
++// Command-V and the Edit menu's Paste, the first line of what was copied
++- (void)paste:(id)sender
++{
++    NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSStringPboardType];
++    NSMutableString *f = _focus < (NSInteger)[_values count] ? _values[_focus] : nil;
++
++    text = [[text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] firstObject];
++    if (_busy || f == nil || [text length] == 0 || [f length] + [text length] > 128)
++        return;
++    [f appendString:text];
++    [self redrawField];
++}
++
++- (BOOL)performKeyEquivalent:(NSEvent *)e
++{
++    if (([e modifierFlags] & NSCommandKeyMask) && [[e charactersIgnoringModifiers] isEqualToString:@"v"]) {
++        [self paste:nil];
++        return YES;
++    }
++    return [super performKeyEquivalent:e];
++}
++
+ - (void)dealloc
+ {
+     // what was typed may be a password, so it's wiped before it goes
+     for (NSMutableString *v in _values)
+         [v setString:@""];
++    [_lines release];
+     [_title release];
+     [_message release];
+     [_check release];
+diff --git a/src/Userspace/Argon/argon-session/org.puredarwin.argon.plist b/src/Userspace/Argon/argon-session/org.puredarwin.argon.plist
+index c05130007..164451a66 100644
+--- a/src/Userspace/Argon/argon-session/org.puredarwin.argon.plist
++++ b/src/Userspace/Argon/argon-session/org.puredarwin.argon.plist
+@@ -35,5 +35,8 @@
+ 	</dict>
+ 	<key>ThrottleInterval</key>
+ 	<integer>5</integer>
++	<!-- the person waits for it: a standard daemon reads the disk behind everything else -->
++	<key>ProcessType</key>
++	<string>Interactive</string>
+ </dict>
+ </plist>
+diff --git a/src/Userspace/Argon/loginwindow/SecurityAgent.m b/src/Userspace/Argon/loginwindow/SecurityAgent.m
+index af002e71a..c9708908c 100644
+--- a/src/Userspace/Argon/loginwindow/SecurityAgent.m
++++ b/src/Userspace/Argon/loginwindow/SecurityAgent.m
+@@ -63,7 +63,8 @@ enum { HitNone, HitName, HitPassword, HitSubmit, HitOK, HitCancel };
+     int _focus, _pressed;
+     BOOL _dark, _caret;
+     NSColor *_accent;
+-    NSImage *_wall;
++    NSImage *_wall, *_still;
++    NSRect _hintRect;
+     CGFloat _shake;
+     NSDate *_shakeStart;
+     NSTimer *_shakeTimer, *_blink;
+@@ -183,8 +184,11 @@ static BOOL utf8Fits(NSString *s, NSUInteger max)
+     y += BUTTON_HEIGHT + 22;
+     _panel = NSMakeRect(0, 0, PANEL_WIDTH, y);
+     [self setFrame:NSInsetRect(_panel, -MARGIN, -MARGIN)];
++    _hintRect = NSMakeRect(0, _hintTop - 6, PANEL_WIDTH, _hint != nil ? 34 : 0);
+     [_wall release];
+     _wall = nil;
++    [_still release];
++    _still = nil;
+     (void)screen;
+ }
+ 
+@@ -310,15 +314,20 @@ static NSImage *backdrop(void)
+     NSRectFill(NSMakeRect(floor(x) + 1, NSMidY(field) - 8, 1.5, 16));
+ }
+ 
+-- (void)drawRect:(NSRect)dirty
++// everything that stays the same while the dialog is up, drawn once: the panel's wide shadow, the frosted
++// picture, the title and the explanation. The blurs cost far more than all the rest of a letter typed
++- (void)drawStill
+ {
+-    CGFloat dx = floor(_shake);
++    NSSize size = [self bounds].size;
+     NSBezierPath *panel = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(_panel, .5, .5) xRadius:18 yRadius:18];
+ 
++    if (_wall == nil)
++        [self loadPicture:nil];
++    _still = [[NSImage alloc] initWithSize:size];
++    [_still lockFocusFlipped:YES];
+     [[NSColor clearColor] set];
+-    NSRectFillUsingOperation([self bounds], NSCompositeCopy);
++    NSRectFillUsingOperation(NSMakeRect(0, 0, size.width, size.height), NSCompositeCopy);
+ 
+-    // everything below is in the panel's coordinates
+     NSAffineTransform *shift = [NSAffineTransform transform];
+     [shift translateXBy:MARGIN yBy:MARGIN];
+     [shift concat];
+@@ -335,15 +344,11 @@ static NSImage *backdrop(void)
+     [NSGraphicsContext restoreGraphicsState];
+ 
+     // the panel: the frosted desktop picture under loginwindow's tint
+-    if (_wall == nil)
+-        [self loadPicture:nil];
+     [_wall drawInRect:_panel fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1 respectFlipped:YES hints:nil];
+     [LWWhite(_dark ? .18 : .35) setStroke];
+     [panel setLineWidth:1];
+     [panel stroke];
+ 
+-    LWDrawFace(NSOffsetRect(_faceRect, dx, 0), nil, [self faceName], 1);
+-
+     NSDictionary *ta = titleAttrs();
+     NSSize ts = [_title sizeWithAttributes:ta];
+     [_title drawAtPoint:NSMakePoint(floor(NSMidX(_panel) - ts.width / 2), _titleTop) withAttributes:ta];
+@@ -356,7 +361,29 @@ static NSImage *backdrop(void)
+         [line[0] drawAtPoint:NSMakePoint(floor(NSMidX(_panel) - ls.width / 2), y) withAttributes:ia];
+         y += 15;
+     }
+-    if (_hint != nil) {
++    [_still unlockFocus];
++}
++
++- (void)drawRect:(NSRect)dirty
++{
++    CGFloat dx = floor(_shake);
++    NSRect b = [self bounds];
++
++    if (_still == nil)
++        [self drawStill];
++    // an image counts its rows from the bottom
++    [_still drawInRect:dirty fromRect:NSMakeRect(NSMinX(dirty), NSHeight(b) - NSMaxY(dirty), NSWidth(dirty), NSHeight(dirty))
++             operation:NSCompositeCopy fraction:1 respectFlipped:YES hints:nil];
++
++    // everything below is in the panel's coordinates
++    NSAffineTransform *shift = [NSAffineTransform transform];
++    [shift translateXBy:MARGIN yBy:MARGIN];
++    [shift concat];
++    dirty = NSOffsetRect(dirty, -MARGIN, -MARGIN);
++
++    if (NSIntersectsRect(dirty, NSInsetRect(_faceRect, -30, -30)))
++        LWDrawFace(NSOffsetRect(_faceRect, dx, 0), nil, [self faceName], 1);
++    if (_hint != nil && NSIntersectsRect(dirty, _hintRect)) {
+         NSDictionary *ha = hintAttrs();
+         NSSize hs = [_hint sizeWithAttributes:ha];
+ 
+@@ -364,24 +391,43 @@ static NSImage *backdrop(void)
+     }
+ 
+     NSRect nameRect = NSOffsetRect(_nameRect, dx, 0), passwordRect = NSOffsetRect(_passwordRect, dx, 0);
+-    LWDrawField(nameRect, _name, NSLocalizedString(@"Name", @""), NO, _focus == FieldName ? _accent : nil, _dark, 1, 14);
+-    LWDrawField(passwordRect, _password, NSLocalizedString(@"Password", @""), YES, _focus == FieldPassword ? _accent : nil,
+-                _dark, 1, 32);
+-    if (_focus == FieldName)
+-        [self drawCaretIn:nameRect text:_name secure:NO right:14];
+-    else
+-        [self drawCaretIn:passwordRect text:_password secure:YES right:32];
+-    if (dx == 0)
+-        [self drawSubmit];
++    if (NSIntersectsRect(dirty, NSInsetRect(nameRect, -4, -4))) {
++        LWDrawField(nameRect, _name, NSLocalizedString(@"Name", @""), NO, _focus == FieldName ? _accent : nil, _dark, 1, 14);
++        if (_focus == FieldName)
++            [self drawCaretIn:nameRect text:_name secure:NO right:14];
++    }
++    if (NSIntersectsRect(dirty, NSInsetRect(passwordRect, -4, -4))) {
++        LWDrawField(passwordRect, _password, NSLocalizedString(@"Password", @""), YES, _focus == FieldPassword ? _accent : nil,
++                    _dark, 1, 32);
++        if (_focus != FieldName)
++            [self drawCaretIn:passwordRect text:_password secure:YES right:32];
++        if (dx == 0)
++            [self drawSubmit];
++    }
++
++    if (NSIntersectsRect(dirty, NSInsetRect(_cancelRect, -2, -2)))
++        [self drawButton:_cancelRect title:NSLocalizedString(@"Cancel", @"") primary:NO pressed:_pressed == HitCancel];
++    if (NSIntersectsRect(dirty, NSInsetRect(_okRect, -2, -2)))
++        [self drawButton:_okRect title:NSLocalizedString(@"OK", @"") primary:YES pressed:_pressed == HitOK];
++}
+ 
+-    [self drawButton:_cancelRect title:NSLocalizedString(@"Cancel", @"") primary:NO pressed:_pressed == HitCancel];
+-    [self drawButton:_okRect title:NSLocalizedString(@"OK", @"") primary:YES pressed:_pressed == HitOK];
++- (void)redraw:(NSRect)r
++{
++    [self setNeedsDisplayInRect:NSOffsetRect(NSInsetRect(r, -5, -5), MARGIN, MARGIN)];
++}
++
++// the letters in the face follow the name
++- (void)redrawField
++{
++    [self redraw:_focus == FieldName ? _nameRect : _passwordRect];
++    if (_focus == FieldName)
++        [self redraw:NSInsetRect(_faceRect, -30, -30)];
+ }
+ 
+ - (void)blink:(NSTimer *)timer
+ {
+     _caret = !_caret;
+-    [self setNeedsDisplay:YES];
++    [self redraw:_focus == FieldName ? _nameRect : _passwordRect];
+ }
+ 
+ - (void)restartBlink
+@@ -389,12 +435,13 @@ static NSImage *backdrop(void)
+     _caret = YES;
+     [_blink invalidate];
+     _blink = modalTimer(.55, self, @selector(blink:), YES);
+-    [self setNeedsDisplay:YES];
++    [self redrawField];
+ }
+ 
+ - (void)focus:(int)field
+ {
+     _focus = field;
++    [self redraw:NSUnionRect(_nameRect, _passwordRect)];
+     [self restartBlink];
+ }
+ 
+@@ -416,7 +463,7 @@ static NSImage *backdrop(void)
+     [_shakeStart release];
+     _shakeStart = [[NSDate date] retain];
+     if (_shakeTimer == nil)
+-        _shakeTimer = modalTimer(1.0 / 60, self, @selector(shakeStep:), YES);
++        _shakeTimer = modalTimer(1.0 / 30, self, @selector(shakeStep:), YES);
+ }
+ 
+ - (void)finish:(NSInteger)code
+@@ -497,6 +544,20 @@ static NSImage *backdrop(void)
+         [self submit];
+ }
+ 
++// the first line of what was copied
++- (void)paste:(id)sender
++{
++    NSString *copied = [[NSPasteboard generalPasteboard] stringForType:NSStringPboardType];
++    NSMutableString *text = _focus == FieldName ? _name : _password;
++
++    copied = [[copied componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] firstObject];
++    if ([copied length] == 0 ||
++        !utf8Fits([text stringByAppendingString:copied], _focus == FieldName ? NAME_MAX_BYTES : PASSWORD_MAX_BYTES))
++        return;
++    [text appendString:copied];
++    [self restartBlink];
++}
++
+ - (void)keyDown:(NSEvent *)event
+ {
+     NSString *chars = [event characters];
+@@ -507,6 +568,8 @@ static NSImage *backdrop(void)
+     if ((mods & NSCommandKeyMask) != 0) {
+         if (c == '.')
+             [self finish:NSAlertSecondButtonReturn];
++        else if ([[event charactersIgnoringModifiers] isEqualToString:@"v"])
++            [self paste:nil];
+         return;
+     }
+     if (c == 27) {
+diff --git a/src/Userspace/CLI/Network/wifiutil/PDWiFiUI.m b/src/Userspace/CLI/Network/wifiutil/PDWiFiUI.m
+index 7696a3611..53832e727 100644
+--- a/src/Userspace/CLI/Network/wifiutil/PDWiFiUI.m
++++ b/src/Userspace/CLI/Network/wifiutil/PDWiFiUI.m
+@@ -30,9 +30,20 @@ static NSColor *rgba(int r, int g, int b, CGFloat a)
+     return [NSColor colorWithCalibratedRed:r / 255.0 green:g / 255.0 blue:b / 255.0 alpha:a];
+ }
+ 
++// the lookup by name costs far more than the drawing, and the sheet uses four fonts
+ static NSFont *uiFont(NSString *name, CGFloat size)
+ {
+-    return [NSFont fontWithName:name size:size] ?: [NSFont systemFontOfSize:size];
++    static NSMutableDictionary *fonts;
++    NSString *key = [NSString stringWithFormat:@"%@ %g", name, size];
++    NSFont *font = fonts[key];
++
++    if (font == nil) {
++        font = [NSFont fontWithName:name size:size] ?: [NSFont systemFontOfSize:size];
++        if (fonts == nil)
++            fonts = [[NSMutableDictionary alloc] init];
++        fonts[key] = font;
++    }
++    return font;
+ }
+ 
+ static NSDictionary *uiText(NSString *face, CGFloat size, NSColor *colour)
+@@ -482,6 +493,8 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     NSString *_error;
+     NSTimer *_spin;
+     NSRect _nameBox, _passBox, _secRects[2], _showBox, _keepBox, _cancelRect, _joinRect;
++    BOOL _dark;
++    NSArray *_titleLines, *_subLines;
+ }
+ @end
+ 
+@@ -518,12 +531,12 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+ 
+ - (NSColor *)fg
+ {
+-    return uiDark() ? rgba(0xee, 0xee, 0xee, 1) : rgba(0x1b, 0x1b, 0x1b, 1);
++    return _dark ? rgba(0xee, 0xee, 0xee, 1) : rgba(0x1b, 0x1b, 0x1b, 1);
+ }
+ 
+ - (NSColor *)muted
+ {
+-    return uiDark() ? rgba(0x9a, 0x93, 0x95, 1) : rgba(0x6e, 0x6e, 0x6e, 1);
++    return _dark ? rgba(0x9a, 0x93, 0x95, 1) : rgba(0x6e, 0x6e, 0x6e, 1);
+ }
+ 
+ - (void)field:(NSRect)r text:(NSString *)t focused:(BOOL)f
+@@ -531,10 +544,10 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6];
+     NSDictionary *a = uiText(@"Inter-Regular", 12.5, [self fg]);
+ 
+-    [(uiDark() ? rgba(0x1f, 0x1d, 0x1f, 1) : [NSColor whiteColor]) setFill];
++    [(_dark ? rgba(0x1f, 0x1d, 0x1f, 1) : [NSColor whiteColor]) setFill];
+     [p fill];
+     [p setLineWidth:f ? 2 : 1];
+-    [(f ? [_accent colorWithAlphaComponent:0.7] : rgba(0, 0, 0, uiDark() ? 0.5 : 0.18)) setStroke];
++    [(f ? [_accent colorWithAlphaComponent:0.7] : rgba(0, 0, 0, _dark ? 0.5 : 0.18)) setStroke];
+     [p stroke];
+     [t drawAtPoint:NSMakePoint(NSMinX(r) + 8, NSMinY(r) + 5) withAttributes:a];
+     if (f) {
+@@ -549,10 +562,10 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     NSRect box = NSMakeRect(NSMinX(r), NSMinY(r) + 2, 14, 14);
+     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:box xRadius:3.5 yRadius:3.5];
+ 
+-    [(on ? _accent : (uiDark() ? rgba(0x1f, 0x1d, 0x1f, 1) : [NSColor whiteColor])) setFill];
++    [(on ? _accent : (_dark ? rgba(0x1f, 0x1d, 0x1f, 1) : [NSColor whiteColor])) setFill];
+     [p fill];
+     if (!on) {
+-        [rgba(0, 0, 0, uiDark() ? 0.5 : 0.25) setStroke];
++        [rgba(0, 0, 0, _dark ? 0.5 : 0.25) setStroke];
+         [p stroke];
+     } else {
+         NSBezierPath *m = [NSBezierPath bezierPath];
+@@ -571,8 +584,10 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     NSDictionary *a = uiText(@"Inter-Regular", 13, go ? [NSColor whiteColor] : [self fg]);
+     NSSize sz = [t sizeWithAttributes:a];
+     NSRect r = NSMakeRect(right - MAX(80, sz.width + 28), y, MAX(80, sz.width + 28), 26);
++    if (![self needsToDrawRect:NSInsetRect(r, -1, -1)])
++        return r;
+     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6];
+-    NSColor *fill = go ? _accent : (uiDark() ? rgba(0x3a, 0x35, 0x37, 1) : [NSColor whiteColor]);
++    NSColor *fill = go ? _accent : (_dark ? rgba(0x3a, 0x35, 0x37, 1) : [NSColor whiteColor]);
+ 
+     [(en ? fill : [fill colorWithAlphaComponent:0.45]) setFill];
+     [p fill];
+@@ -585,62 +600,94 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     return r;
+ }
+ 
+-- (void)drawRect:(NSRect)dirty
++// lines of at most `width`, broken between words
++static NSArray *wrapped(NSString *text, CGFloat width, NSDictionary *attributes)
+ {
+-    NSRect b = [self bounds];
+-    CGFloat y, lx = 22, fx = 120, fw = NSWidth(b) - fx - 22;
+-    NSDictionary *label = uiText(@"Inter-Regular", 12, [self fg]);
++    NSMutableArray *lines = [NSMutableArray array];
++    NSString *line = @"";
++
++    for (NSString *word in [text componentsSeparatedByString:@" "]) {
++        NSString *next = [line length] ? [NSString stringWithFormat:@"%@ %@", line, word] : word;
++        if ([line length] && [next sizeWithAttributes:attributes].width > width) {
++            [lines addObject:line];
++            next = word;
++        }
++        line = next;
++    }
++    [lines addObject:line];
++    return lines;
++}
++
++// the two texts at the top never change, they are measured once
++- (void)wrapTexts
++{
++    if (_titleLines != nil)
++        return;
++    CGFloat tw = NSWidth([self bounds]) - 82 - 22;
+     NSString *title = [self other] ? NSLocalizedStringFromTable(@"Find and join a wireless network.", @"WiFi", @"")
+                                    : [NSString stringWithFormat:NSLocalizedStringFromTable(@"The wireless network “%1$@” requires a %2$@ password.", @"WiFi", @""), _network.ssid,
+                                                                 _network.security ?: @"WPA2"];
+     NSString *sub = [self other] ? NSLocalizedStringFromTable(@"Enter the name and security type of the network you want to join.", @"WiFi", @"")
+                                  : NSLocalizedStringFromTable(@"Enter the password to join this network.", @"WiFi", @"");
+ 
+-    [(uiDark() ? rgba(0x2c, 0x29, 0x2b, 1) : rgba(0xf6, 0xf2, 0xef, 1)) setFill];
+-    NSRectFill(b);
++    _titleLines = [wrapped(title, tw, uiText(@"Inter-SemiBold", 13, [self fg])) retain];
++    _subLines = [wrapped(sub, tw, uiText(@"Inter-Regular", 12, [self muted])) retain];
++}
++
++// only the lines that the part being drawn touches
++- (void)text:(NSString *)text at:(NSPoint)p with:(NSDictionary *)attributes in:(NSRect)dirty
++{
++    if (NSMinY(dirty) < p.y + 20 && NSMaxY(dirty) > p.y - 2 && NSMaxX(dirty) > p.x)
++        [text drawAtPoint:p withAttributes:attributes];
++}
++
++// what one more letter changes: the field, and the button once the password is long enough
++- (void)typedFrom:(BOOL)could
++{
++    NSRect box = _focus == 0 && [self other] ? _nameBox : _passBox;
++
++    if (NSIsEmptyRect(box) || _error != nil)
++        [self setNeedsDisplay:YES];
++    else
++        [self setNeedsDisplayInRect:NSInsetRect(box, -2, -2)];
++    if (could != [self canJoin])
++        [self setNeedsDisplayInRect:NSInsetRect(_joinRect, -2, -2)];
++}
++
++- (void)drawRect:(NSRect)dirty
++{
++    NSRect b = [self bounds];
++    // read once for a whole picture, not for every colour of every letter typed
++    if (NSContainsRect(dirty, b))
++        _dark = uiDark();
++    CGFloat y, lx = 22, fx = 120, fw = NSWidth(b) - fx - 22;
++    NSDictionary *label = uiText(@"Inter-Regular", 12, [self fg]);
++    [(_dark ? rgba(0x2c, 0x29, 0x2b, 1) : rgba(0xf6, 0xf2, 0xef, 1)) setFill];
++    NSRectFill(dirty);
+ 
+     NSRect badge = NSMakeRect(22, 34, 46, 46);
+-    [_accent setFill];
+-    [[NSBezierPath bezierPathWithRoundedRect:badge xRadius:12 yRadius:12] fill];
+-    PDDrawWiFiGlyph(NSInsetRect(badge, 10, 10), 3, [NSColor whiteColor], YES);
+-    // the title wraps at word breaks onto a second line when a long network name needs it
+-    NSDictionary *ta = uiText(@"Inter-SemiBold", 13, [self fg]);
+-    NSMutableString *line = [NSMutableString string];
+-    CGFloat ty = 34, tw = NSWidth(b) - 82 - 22;
+-    for (NSString *word in [title componentsSeparatedByString:@" "]) {
+-        NSString *next = [line length] ? [NSString stringWithFormat:@"%@ %@", line, word] : word;
+-        if ([line length] && [next sizeWithAttributes:ta].width > tw) {
+-            [line drawAtPoint:NSMakePoint(82, ty) withAttributes:ta];
+-            ty += 18;
+-            [line setString:word];
+-        } else {
+-            [line setString:next];
+-        }
++    if (NSIntersectsRect(dirty, badge)) {
++        [_accent setFill];
++        [[NSBezierPath bezierPathWithRoundedRect:badge xRadius:12 yRadius:12] fill];
++        PDDrawWiFiGlyph(NSInsetRect(badge, 10, 10), 3, [NSColor whiteColor], YES);
+     }
+-    [line drawAtPoint:NSMakePoint(82, ty) withAttributes:ta];
+-    // the line under it wraps the same way
+-    NSDictionary *sa = uiText(@"Inter-Regular", 12, [self muted]);
+-    [line setString:@""];
+-    ty += 20;
+-    for (NSString *word in [sub componentsSeparatedByString:@" "]) {
+-        NSString *next = [line length] ? [NSString stringWithFormat:@"%@ %@", line, word] : word;
+-        if ([line length] && [next sizeWithAttributes:sa].width > tw) {
+-            [line drawAtPoint:NSMakePoint(82, ty) withAttributes:sa];
+-            ty += 16;
+-            [line setString:word];
+-        } else {
+-            [line setString:next];
+-        }
+-    }
+-    [line drawAtPoint:NSMakePoint(82, ty) withAttributes:sa];
++    NSDictionary *ta = uiText(@"Inter-SemiBold", 13, [self fg]), *sa = uiText(@"Inter-Regular", 12, [self muted]);
++    CGFloat ty = 34 - 18;
++    [self wrapTexts];
++    for (NSString *line in _titleLines)
++        [self text:line at:NSMakePoint(82, ty += 18) with:ta in:dirty];
++    ty += 4;
++    for (NSString *line in _subLines)
++        [self text:line at:NSMakePoint(82, ty += 16) with:sa in:dirty];
+     y = MAX(96, ty + 30);
+ 
+     if ([self other]) {
+-        [NSLocalizedStringFromTable(@"Network Name", @"WiFi", @"") drawAtPoint:NSMakePoint(lx, y + 5) withAttributes:label];
++        [self text:NSLocalizedStringFromTable(@"Network Name", @"WiFi", @"") at:NSMakePoint(lx, y + 5) with:label in:dirty];
+         _nameBox = NSMakeRect(fx, y, fw, 26);
+-        [self field:_nameBox text:_name focused:_focus == 0];
++        if (NSIntersectsRect(dirty, NSInsetRect(_nameBox, -2, -2)))
++            [self field:_nameBox text:_name focused:_focus == 0];
+         y += 36;
+-        [NSLocalizedStringFromTable(@"Security", @"WiFi", @"") drawAtPoint:NSMakePoint(lx, y + 4) withAttributes:label];
++        [self text:NSLocalizedStringFromTable(@"Security", @"WiFi", @"") at:NSMakePoint(lx, y + 4) with:label in:dirty];
+         NSString *opts[2] = { NSLocalizedStringFromTable(@"None", @"WiFi", @""), NSLocalizedStringFromTable(@"WPA2 Personal", @"WiFi", @"") };
+         CGFloat x = fx;
+         for (int i = 0; i < 2; i++) {
+@@ -648,7 +695,7 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+             CGFloat w = [opts[i] sizeWithAttributes:a].width + 24;
+             _secRects[i] = NSMakeRect(x, y, w, 24);
+             if ((i == 1) == _secure) {
+-                [(uiDark() ? rgba(0x57, 0x51, 0x53, 1) : [NSColor whiteColor]) setFill];
++                [(_dark ? rgba(0x57, 0x51, 0x53, 1) : [NSColor whiteColor]) setFill];
+                 [[NSBezierPath bezierPathWithRoundedRect:_secRects[i] xRadius:6 yRadius:6] fill];
+             }
+             [opts[i] drawAtPoint:NSMakePoint(x + 12, y + 4) withAttributes:a];
+@@ -659,16 +706,19 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     _passBox = NSZeroRect;
+     if ([self needsPassword]) {
+         NSString *shown = _show ? _password : [@"" stringByPaddingToLength:[_password length] withString:@"•" startingAtIndex:0];
+-        [NSLocalizedStringFromTable(@"Password", @"WiFi", @"") drawAtPoint:NSMakePoint(lx, y + 5) withAttributes:label];
++        [self text:NSLocalizedStringFromTable(@"Password", @"WiFi", @"") at:NSMakePoint(lx, y + 5) with:label in:dirty];
+         _passBox = NSMakeRect(fx, y, fw, 26);
+-        [self field:_passBox text:shown focused:_focus == 1 || ![self other]];
++        if (NSIntersectsRect(dirty, NSInsetRect(_passBox, -2, -2)))
++            [self field:_passBox text:shown focused:_focus == 1 || ![self other]];
+         y += 34;
+         _showBox = NSMakeRect(fx, y, 160, 20);
+-        [self check:_showBox label:NSLocalizedStringFromTable(@"Show password", @"WiFi", @"") on:_show];
++        if (NSIntersectsRect(dirty, _showBox))
++            [self check:_showBox label:NSLocalizedStringFromTable(@"Show password", @"WiFi", @"") on:_show];
+         y += 24;
+     }
+     _keepBox = NSMakeRect(fx, y, 200, 20);
+-    [self check:_keepBox label:NSLocalizedStringFromTable(@"Remember this network", @"WiFi", @"") on:_keep];
++    if (NSIntersectsRect(dirty, _keepBox))
++        [self check:_keepBox label:NSLocalizedStringFromTable(@"Remember this network", @"WiFi", @"") on:_keep];
+     y += 26;
+     if (_error)
+         [_error drawAtPoint:NSMakePoint(fx, y) withAttributes:uiText(@"Inter-Regular", 12, rgba(0xd9, 0x4f, 0x45, 1))];
+@@ -682,9 +732,10 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     }
+ }
+ 
++// the turning ring only
+ - (void)tick:(NSTimer *)t
+ {
+-    [self setNeedsDisplay:YES];
++    [self setNeedsDisplayInRect:NSMakeRect(21, NSHeight([self bounds]) - 39, 16, 16)];
+ }
+ 
+ - (void)close
+@@ -753,8 +804,9 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     NSString *k = [e characters];
+     unichar c = [k length] ? [k characterAtIndex:0] : 0;
+     NSMutableString *f = (_focus == 0 && [self other]) ? _name : _password;
++    BOOL could = [self canJoin];
+ 
+-    if (_joining)
++    if (_joining || ([e modifierFlags] & (NSCommandKeyMask | NSControlKeyMask)))
+         return;
+     if (c == '\r' || c == '\n' || c == 3)
+         [self join];
+@@ -765,11 +817,43 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     else if (c == 0x7f || c == 8) {
+         if ([f length])
+             [f deleteCharactersInRange:NSMakeRange([f length] - 1, 1)];
+-    } else if (c >= 0x20 && c < 0xF700 && [f length] < (f == _name ? 32 : 63))
+-        [f appendString:k];
++        [self typedFrom:could];
++        return;
++    } else if (c >= 0x20 && c < 0xF700) {
++        if ([f length] < (f == _name ? 32 : 63))
++            [f appendString:k];
++        [self typedFrom:could];
++        return;
++    }
+     [self setNeedsDisplay:YES];
+ }
+ 
++// Command-V, the first line of what was copied; without an Edit menu in this program the key comes here
++- (void)paste:(id)sender
++{
++    NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSStringPboardType];
++    NSMutableString *f = (_focus == 0 && [self other]) ? _name : _password;
++    NSUInteger most = f == _name ? 32 : 63;
++    BOOL could = [self canJoin];
++
++    text = [[text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] firstObject];
++    if (_joining || [text length] == 0)
++        return;
++    [f appendString:text];
++    if ([f length] > most)
++        [f deleteCharactersInRange:NSMakeRange(most, [f length] - most)];
++    [self typedFrom:could];
++}
++
++- (BOOL)performKeyEquivalent:(NSEvent *)e
++{
++    if (([e modifierFlags] & NSCommandKeyMask) && [[e charactersIgnoringModifiers] isEqualToString:@"v"]) {
++        [self paste:nil];
++        return YES;
++    }
++    return [super performKeyEquivalent:e];
++}
++
+ - (void)dealloc
+ {
+     [_network release];
+@@ -777,6 +861,8 @@ void PDDrawWiFiSpinner(NSRect r, NSColor *colour)
+     [_name release];
+     [_password release];
+     [_error release];
++    [_titleLines release];
++    [_subLines release];
+     [super dealloc];
+ }
+ 
+diff --git a/src/Userspace/Daemons/pdbluetoothd/org.puredarwin.pdbluetoothd.plist b/src/Userspace/Daemons/pdbluetoothd/org.puredarwin.pdbluetoothd.plist
+index d9c446ac9..fd2c05522 100644
+--- a/src/Userspace/Daemons/pdbluetoothd/org.puredarwin.pdbluetoothd.plist
++++ b/src/Userspace/Daemons/pdbluetoothd/org.puredarwin.pdbluetoothd.plist
+@@ -25,5 +25,8 @@
+     <true/>
+     <key>ThrottleInterval</key>
+     <integer>5</integer>
++	<!-- the person waits for it: a standard daemon reads the disk behind everything else -->
++	<key>ProcessType</key>
++	<string>Interactive</string>
+ </dict>
+ </plist>

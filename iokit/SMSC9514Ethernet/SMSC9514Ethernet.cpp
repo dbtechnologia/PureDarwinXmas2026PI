@@ -1,5 +1,6 @@
 #include "SMSC9514Ethernet.h"
 #include "BCM2837Mailbox.h"
+#include "BCM2837BootHeader.h"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -11,23 +12,15 @@
 
 OSDefineMetaClassAndStructors(SMSC9514Ethernet, IOEthernetController);
 
-// QEMU-only poll-interval scaling (2026-09-15), same reasoning and same
-// debug_cpu_performance_degradation_factor knob as
-// BCM2837USBHostController.cpp's own pollIntervalUS() -- see that file's
-// header comment for the full real QEMU-monitor-probe writeup.
-// kRxPollIntervalMS (20ms/50Hz, private to this class -- computed inline at
-// its one call site in enable() below, not a free function) is a smaller
-// contributor than the USB controller's 1ms/1000Hz timer but real and worth
-// the same fix; kLinkPollIntervalMS (1000ms/1Hz) is already cheap enough
-// that scaling it further isn't worth the slower link-state detection.
-
 bool
-SMSC9514Ethernet::init(OSDictionary *properties, SMSCUSBTransport *transport)
+SMSC9514Ethernet::init(OSDictionary *properties, SMSCUSBTransport *transport,
+    uint32_t usbPacketSize)
 {
 	if (!super::init(properties)) {
 		return false;
 	}
 	fTransport = transport;
+	fUsbPacketSize = usbPacketSize;
 	fOutputQueue = NULL;
 	fInterface = NULL;
 	fNetif = NULL;
@@ -185,7 +178,7 @@ SMSC9514Ethernet::resetChip(bool resetPhy)
 	// it is what the HW_CFG comment below was already citing. Keeping the
 	// writes on the far side of the PHY reset means no question remains
 	// about whether that reset pulse clears them.
-	if (!fTransport->writeRegister(kRegBurstCap, kBurstCapHs)) {
+	if (!fTransport->writeRegister(kRegBurstCap, kBurstCapBytes / fUsbPacketSize)) {
 		return false;
 	}
 	if (!fTransport->writeRegister(kRegBulkInDly, kBulkInDelay)) {
@@ -205,7 +198,9 @@ SMSC9514Ethernet::resetChip(bool resetPhy)
 		return false;
 	}
 	hwCfg |= (kHwCfgMef | kHwCfgBce);
-	hwCfg &= ~(uint32_t)kHwCfgRxDoff;
+	// BIR off: an idle bulk IN gets a zero-length packet, not a NAK the DWC2
+	// has to be halted out of (see LAN7800Ethernet::chipInit()).
+	hwCfg &= ~(uint32_t)(kHwCfgRxDoff | kHwCfgBir);
 	if (!fTransport->writeRegister(kRegHwCfg, hwCfg)) {
 		return false;
 	}
@@ -418,6 +413,8 @@ SMSC9514Ethernet::updateLinkStatus(void)
 		if (fLinkUp) {
 			fLinkUp = false;
 			setLinkStatus(kIONetworkLinkValid, NULL);
+			IOLog("SMSC9514Ethernet: link down\n");
+			vc_boot_header_set(kBootHeaderNetwork, "LAN9514  no cable");
 		}
 		fAppliedDuplex = -1;   // re-applied on the next link-up
 		return;
@@ -462,6 +459,14 @@ SMSC9514Ethernet::updateLinkStatus(void)
 		}
 	}
 
+	if (!fLinkUp) {
+		char text[64];
+
+		snprintf(text, sizeof(text), "LAN9514  %llu Mb/s %s duplex",
+		    (uint64_t)speed / 1000000, fAppliedDuplex == 1 ? "full" : "half");
+		IOLog("SMSC9514Ethernet: link up, %s\n", text);
+		vc_boot_header_set(kBootHeaderNetwork, text);
+	}
 	fLinkUp = true;
 	setLinkStatus(kIONetworkLinkValid | kIONetworkLinkActive,
 	    fMediumTable[mediumIndex], speed);
@@ -555,7 +560,7 @@ SMSC9514Ethernet::start(IOService *provider)
 	}
 
 	if (fTransport == NULL) {
-		IOLog("SMSC9514Ethernet: no USB transport - see header, DWC2 host controller support doesn't exist yet\n");
+		IOLog("SMSC9514Ethernet: no USB transport\n");
 		return false;
 	}
 
@@ -603,10 +608,7 @@ SMSC9514Ethernet::start(IOService *provider)
 		for (int i = 0; i < 6; i++) {
 			fMACAddress.bytes[i] = eeprom[i];
 		}
-		IOLog("SMSC9514Ethernet: MAC address from EEPROM: "
-		      "%02x:%02x:%02x:%02x:%02x:%02x\n",
-		    fMACAddress.bytes[0], fMACAddress.bytes[1], fMACAddress.bytes[2],
-		    fMACAddress.bytes[3], fMACAddress.bytes[4], fMACAddress.bytes[5]);
+		IOLog("SMSC9514Ethernet: MAC address from EEPROM\n");
 	} else if (BCM2837Mailbox::getBoardMACAddress(fMACAddress.bytes)) {
 		/*
 		 * No EEPROM, which is the normal Raspberry Pi configuration -
@@ -619,10 +621,7 @@ SMSC9514Ethernet::start(IOService *provider)
 		 * old unconditional placeholder was a real bug and not just
 		 * cosmetic.
 		 */
-		IOLog("SMSC9514Ethernet: MAC address from VideoCore mailbox: "
-		      "%02x:%02x:%02x:%02x:%02x:%02x\n",
-		    fMACAddress.bytes[0], fMACAddress.bytes[1], fMACAddress.bytes[2],
-		    fMACAddress.bytes[3], fMACAddress.bytes[4], fMACAddress.bytes[5]);
+		IOLog("SMSC9514Ethernet: MAC address from VideoCore mailbox\n");
 	} else {
 		/*
 		 * Last resort only: no EEPROM AND no usable answer from the
@@ -670,6 +669,7 @@ SMSC9514Ethernet::start(IOService *provider)
 		IOLog("SMSC9514Ethernet: link timer setup failed\n");
 		return false;
 	}
+	vc_boot_header_set(kBootHeaderNetwork, "LAN9514  no cable");
 
 	// RX poll timer - see the header comment on why this has to be a
 	// timer on this same gated workloop rather than a dedicated thread.
@@ -754,7 +754,7 @@ SMSC9514Ethernet::free(void)
 	// Defensive, not the primary teardown path: stop() above already
 	// clears fLinkTimer on any boot where start() succeeded. This only
 	// matters if start() failed partway through (e.g. createMediumTables()
-	// or the timer setup itself failing) - BCM2837DWC2.cpp's cleanup for
+	// or the timer setup itself failing) - SMSC9514USBDriver's cleanup for
 	// that case calls release() directly, never stop(), the same way it
 	// already does for SMSC9514Ethernet itself.
 	if (fLinkTimer != NULL) {
@@ -892,7 +892,7 @@ SMSC9514Ethernet::enable(IONetworkInterface *interface)
 	}
 	fRxBurstCount = 0;
 	if (fRxTimer != NULL) {
-		fRxTimer->setTimeoutMS(kRxPollIntervalMS * (UInt32)debug_cpu_performance_degradation_factor);
+		fRxTimer->setTimeoutMS(kRxPollIntervalMS);
 	}
 	return kIOReturnSuccess;
 }
@@ -1121,7 +1121,7 @@ SMSC9514Ethernet::pollReceive(void)
 		return false;
 	}
 
-	// bulkIn() is a short-timeout poll (see SMSC9514USBTransport::bulkIn())
+	// bulkIn() is a short-timeout poll (see SMSC9514FamilyTransport::bulkIn())
 	// - 0 back just means nothing was queued this tick, the normal case
 	// for an idle link, not a failure.
 	uint32_t actual = fTransport->bulkIn(fRxBuffer, kRxBufferSize);
@@ -1188,6 +1188,6 @@ SMSC9514Ethernet::rxTimerFired(OSObject *owner, IOTimerEventSource *sender)
 		sender->setTimeoutMS(0);
 	} else {
 		self->fRxBurstCount = 0;
-		sender->setTimeoutMS(kRxPollIntervalMS * (UInt32)debug_cpu_performance_degradation_factor);
+		sender->setTimeoutMS(kRxPollIntervalMS);
 	}
 }
