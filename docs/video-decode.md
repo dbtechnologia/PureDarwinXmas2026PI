@@ -44,7 +44,19 @@ O `h264_videotoolbox` do FFmpeg não serve aqui: ele exige um quadro para cada p
 | Serviço e protocolo | sim | com uma biblioteca no lugar do chip | o serviço encerra sem o chip | falta |
 | H.264 pelo chip | sim | tamanho das mensagens MMAL conferido na compilação | não existe no emulador | **falta** |
 
-O caminho MMAL já decodificou 720p a 113 quadros por segundo em um Pi 3, com o sistema XNU 7195 antigo (histórico do Git, `d0c322a`). Não é prova para esta versão. A prova vem da linha "Vídeo H.264" do relatório do cartão, que compara cada quadro do chip com o da CPU.
+A prova da placa vem da linha "Vídeo H.264" do relatório do cartão, que confere cada quadro do chip com o da CPU.
+
+## O que um Pi 3 real já ensinou
+
+Medido com o sistema XNU 7195 antigo, pelo mesmo decodificador do firmware (histórico do Git, `29d995c`, `d0c322a` e `09e658c`). Orienta esta versão, mas não prova que ela funciona.
+
+| Medido na placa | Nesta versão |
+|---|---|
+| 720p a 113 quadros por segundo no chip, contra 93 na CPU | A medir |
+| O chip não repete a CPU bit a bit: 0,064% dos pontos diferem em 1 | `pdvideotest` aceita diferença de 1. Mais que isso é `FALHOU` |
+| Com linha de cache de 64 bytes, o fim de cada quadro vinha velho. O firmware usa 32 | `BCM2837VCHIQ` usa 32 |
+| O chip avisa o fim do arquivo antes de entregar até 28 quadros | `pdmmaldec` encerra a sequência no próprio H.264 e só depois manda o aviso. Se ainda faltarem quadros, o relatório diz quantos |
+| 1080p em tela cheia, com cópia e OpenGL: 142 de 300 quadros. Com o vídeo em uma camada do chip, sem cópia: 295 a 300 | O Video Player copia, sem OpenGL. 1080p em tela cheia só se confirma na placa. A camada do chip não está nesta versão |
 
 Fora desta etapa: 3D e OpenGL pelo V3D ([<kbd>plano</kbd>](gpu-opengl-plan.md)), que ficam para a imagem seguinte, e o `AVPlayer` do AVFoundation, que no PureDarwin ainda não reproduz nada.
 

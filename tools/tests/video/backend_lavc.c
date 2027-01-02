@@ -6,7 +6,7 @@
 #include <libavcodec/avcodec.h>
 #include "backend.h"
 
-struct BESession { AVCodecContext *c; AVFrame *f; BEFrame *head, *tail; int failed; unsigned long aus; };
+struct BESession { AVCodecContext *c; AVFrame *f; BEFrame *head, *tail; int failed; unsigned long aus; int out; };
 static void (*say)(const char *fmt, ...);
 int be_init(void (*log)(const char *fmt, ...)) { say = log; return 0; }
 const char *be_name(void) { return "libavcodec (test)"; }
@@ -25,6 +25,9 @@ static void collect(BESession *s)
 				f->uv[r * st + 2 * x] = s->f->data[1][r * s->f->linesize[1] + x];
 				f->uv[r * st + 2 * x + 1] = s->f->data[2][r * s->f->linesize[2] + x];
 			}
+		const char *off = getenv("BE_OFF"), *keep = getenv("BE_KEEP");   // samples moved, pictures lost at the end
+		if (off) y[w / 2] += y[w / 2] < 128 ? atoi(off) : -atoi(off);
+		if (keep && s->out++ >= atoi(keep)) { free(y); free(f); av_frame_unref(s->f); continue; }
 		f->pts = s->f->pts; f->width = w; f->height = h; f->stride = st; f->y = y;
 		if (s->tail) s->tail->next = f; else s->head = f;
 		s->tail = f;

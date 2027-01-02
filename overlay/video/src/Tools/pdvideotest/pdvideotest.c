@@ -1,11 +1,13 @@
 // pdvideotest.c - decodes an H.264 file on the CPU and through the decoder daemon, compares every picture and times both
 // Copyright (c) 2026 The PureDarwin Project, SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause
 //
-// H.264 defines the decoded picture to the last bit, so the two must be equal. One line comes out, for the board's
-// report and for tests:
-//   video: chip ok pictures=90 different=0 chip_fps=113.0 cpu_fps=93.0
+// On a Pi 3 the VideoCore's samples are up to 1 away from FFmpeg's (0.064 % of them): it converts from a format of
+// its own. So 1 is the tolerance, as in the earlier hwdec_compare; a broken transfer is off by tens. One line comes
+// out, for the board's report and for tests:
+//   video: chip ok pictures=90 different=0 missing=0 largest=1 chip_fps=113.0 cpu_fps=93.0
 //   video: chip absent pictures=90 cpu_fps=93.0
-// It exits 0 when the chip's pictures are right, 2 without a daemon, 1 otherwise.
+// The chip goes through the file twice, once for the time and once picture by picture against the processor.
+// It exits 0 when the chip's pictures are right and all there, 2 without a daemon, 1 otherwise.
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,17 +22,22 @@
 #include <libavcodec/avcodec.h>
 #include <libavcodec/bsf.h>
 #include <libavformat/avformat.h>
-#include <libavutil/adler32.h>
 
 #include "pdvideod_proto.h"
 
-enum { kMax = 4096 };
+enum { kMax = 4096, kTolerance = 1 };
 
 typedef struct {
-	uint32_t sum[kMax];
-	int64_t pts[kMax];
+	AVCodecContext *c;
+	AVFrame *f;
+	int next;                       // packet to send
+} Cpu;
+
+typedef struct {
 	int n;
 	double spent;
+	Cpu *against;                   // compare with these pictures
+	int different, largest;
 } Run;
 
 static double
@@ -39,28 +46,6 @@ now(void)
 	struct timespec t;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec + t.tv_nsec / 1e9;
-}
-
-// the picture as luma lines, then the two chroma planes interleaved, whatever the decoder's own layout
-static void
-note(Run *r, int64_t pts, int w, int h, const uint8_t *y, int ys, const uint8_t *u, const uint8_t *v, int cs, int step)
-{
-	uint8_t line[4096];
-	uint32_t a = 1;
-
-	if (r->n >= kMax || w > (int)sizeof(line))
-		return;
-	for (int i = 0; i < h; i++)
-		a = av_adler32_update(a, y + (ptrdiff_t)i * ys, w);
-	for (int i = 0; i < (h + 1) / 2; i++) {
-		for (int x = 0; x < (w + 1) / 2; x++) {
-			line[2 * x] = u[(ptrdiff_t)i * cs + x * step];
-			line[2 * x + 1] = v[(ptrdiff_t)i * cs + x * step];
-		}
-		a = av_adler32_update(a, line, (w + 1) / 2 * 2);
-	}
-	r->pts[r->n] = pts;
-	r->sum[r->n++] = a;
 }
 
 // packets of the video stream, to a file read once so the card's speed is not in the times
@@ -90,32 +75,82 @@ load(const char *path)
 }
 
 static int
-cpu(AVCodecParameters *par, Run *r)
+cpuOpen(Cpu *u, AVCodecParameters *par)
 {
-	AVCodecContext *c = avcodec_alloc_context3(avcodec_find_decoder(AV_CODEC_ID_H264));
-	AVFrame *f = av_frame_alloc();
-	double t, noting = 0;
+	memset(u, 0, sizeof(*u));
+	u->c = avcodec_alloc_context3(avcodec_find_decoder(AV_CODEC_ID_H264));
+	u->f = av_frame_alloc();
+	if (u->c == NULL || u->f == NULL || avcodec_parameters_to_context(u->c, par) < 0)
+		return -1;
+	u->c->thread_count = 0;
+	return avcodec_open2(u->c, NULL, NULL);
+}
 
-	if (c == NULL || f == NULL || avcodec_parameters_to_context(c, par) < 0)
-		return -1;
-	c->thread_count = 0;
-	if (avcodec_open2(c, NULL, NULL) < 0)
-		return -1;
-	t = now();
-	for (int i = 0; i <= nPackets; i++) {
-		if (avcodec_send_packet(c, i < nPackets ? packets[i] : NULL) < 0)
+// the next picture into u->f: 1, 0 at the end, -1 for an error
+static int
+cpuNext(Cpu *u)
+{
+	int rc;
+
+	while ((rc = avcodec_receive_frame(u->c, u->f)) == AVERROR(EAGAIN)) {
+		if (u->next > nPackets || avcodec_send_packet(u->c, u->next < nPackets ? packets[u->next] : NULL) < 0)
 			return -1;
-		while (avcodec_receive_frame(c, f) == 0) {
-			double before = now();
-			if (f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P)
-				return -1;
-			note(r, f->pts, f->width, f->height, f->data[0], f->linesize[0], f->data[1], f->data[2], f->linesize[1], 1);
-			noting += now() - before;
-		}
+		u->next++;
 	}
-	r->spent = now() - t - noting;
-	av_frame_free(&f);
-	avcodec_free_context(&c);
+	if (rc == AVERROR_EOF)
+		return 0;
+	return rc < 0 || (u->f->format != AV_PIX_FMT_YUV420P && u->f->format != AV_PIX_FMT_YUVJ420P) ? -1 : 1;
+}
+
+static void
+cpuClose(Cpu *u)
+{
+	av_frame_free(&u->f);
+	avcodec_free_context(&u->c);
+}
+
+static int
+largest(int most, const uint8_t *a, int as, const uint8_t *b, int bs, int w, int h)
+{
+	for (int y = 0; y < h; y++, a += as, b += bs)
+		for (int x = 0; x < w; x++) {
+			int d = abs(a[x] - b[x]);
+			if (d > most)
+				most = d;
+		}
+	return most;
+}
+
+// one picture of the chip: both decoders give theirs in display order, so the processor is taken up to the same time
+static int
+note(Run *r, const pdvd_frame_hdr_t *p, const uint8_t *y)
+{
+	const uint8_t *uv = y + (size_t)p->y_stride * p->height;
+	int rc, most;
+
+	r->n++;
+	if (r->against == NULL)
+		return 0;
+	AVFrame *f = r->against->f;
+	while ((rc = cpuNext(r->against)) == 1 && f->pts < p->pts)
+		;
+	if (rc < 0)
+		return -1;
+	if (rc == 0 || f->pts != p->pts || f->width != (int)p->width || f->height != (int)p->height) {
+		r->different++;
+		return 0;
+	}
+	most = largest(0, y, p->y_stride, f->data[0], f->linesize[0], f->width, f->height);
+	for (int i = 0; i < (f->height + 1) / 2; i++)
+		for (int x = 0; x < (f->width + 1) / 2; x++) {
+			int u = abs(uv[i * p->uv_stride + 2 * x] - f->data[1][i * f->linesize[1] + x]);
+			int v = abs(uv[i * p->uv_stride + 2 * x + 1] - f->data[2][i * f->linesize[2] + x]);
+			most = u > most ? u : most;
+			most = v > most ? v : most;
+		}
+	r->different += most > kTolerance;
+	if (most > r->largest)
+		r->largest = most;
 	return 0;
 }
 
@@ -162,8 +197,8 @@ pictures(Run *r, const uint8_t *data, uint32_t len)
 		if (f.data_len > len || f.width == 0 || f.height == 0 || f.width > 4096 || f.height > 4096 || f.y_stride < f.width ||
 		    f.uv_stride < f.width || (uint64_t)f.y_stride * f.height + (uint64_t)f.uv_stride * ((f.height + 1) / 2) > f.data_len)
 			return -1;
-		const uint8_t *uv = data + (size_t)f.y_stride * f.height;
-		note(r, f.pts, f.width, f.height, data, f.y_stride, uv, uv + 1, f.uv_stride, 2);
+		if (note(r, &f, data) < 0)
+			return -1;
 		data += f.data_len;
 		len -= f.data_len;
 	}
@@ -180,7 +215,7 @@ chip(AVCodecParameters *par, Run *r)
 	AVBSFContext *bsf;
 	pdvd_resp_hdr_t resp;
 	uint8_t *data;
-	double t, noting = 0;
+	double t;
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 
 	snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path != NULL ? path : PDVD_SOCKET_DEFAULT);
@@ -208,17 +243,15 @@ chip(AVCodecParameters *par, Run *r)
 			pdvd_decode_req_t dr = { out->pts, 0, (uint32_t)out->size };
 			if (ask(fd, session, PDVD_OP_DECODE, &dr, sizeof(dr), out->data, (uint32_t)out->size, &resp, &data) < 0)
 				return -1;
-			double before = now();
 			if (pictures(r, data, resp.payload_len) < 0)
 				return -1;
-			noting += now() - before;
 			free(data);
 		}
 		av_packet_free(&p);
 	}
 	if (ask(fd, session, PDVD_OP_FLUSH, NULL, 0, NULL, 0, &resp, &data) < 0 || pictures(r, data, resp.payload_len) < 0)
 		return -1;
-	r->spent = now() - t - noting;
+	r->spent = now() - t;
 	free(data);
 	ask(fd, session, PDVD_OP_DESTROY_SESSION, NULL, 0, NULL, 0, &resp, &data);
 	close(fd);
@@ -229,28 +262,45 @@ chip(AVCodecParameters *par, Run *r)
 int
 main(int argc, char **argv)
 {
-	static Run c, h;
+	Run timed = { 0 }, compared = { 0 };
 	AVCodecParameters *par;
-	int rc, different = 0;
+	Cpu u;
+	double t, cpuFps;
+	int rc, n = 0, missing;
 
 	av_log_set_level(AV_LOG_ERROR);
 	if (argc != 2) {
 		fprintf(stderr, "usage: pdvideotest file.mp4\n");
 		return 64;
 	}
-	if ((par = load(argv[1])) == NULL || nPackets == 0 || cpu(par, &c) < 0 || c.n == 0) {
+	if ((par = load(argv[1])) == NULL || nPackets == 0 || cpuOpen(&u, par) < 0) {
 		printf("video: file not decoded\n");
 		return 1;
 	}
-	rc = chip(par, &h);
-	if (rc == 1) {
-		printf("video: chip absent pictures=%d cpu_fps=%.1f\n", c.n, c.n / c.spent);
+	t = now();
+	while ((rc = cpuNext(&u)) == 1)
+		n++;
+	cpuFps = n / (now() - t);
+	cpuClose(&u);
+	if (rc < 0 || n == 0) {
+		printf("video: file not decoded\n");
+		return 1;
+	}
+	if ((rc = chip(par, &timed)) == 1) {
+		printf("video: chip absent pictures=%d cpu_fps=%.1f\n", n, cpuFps);
 		return 2;
 	}
-	for (int i = 0; i < c.n && i < h.n; i++)
-		different += c.sum[i] != h.sum[i] || c.pts[i] != h.pts[i];
-	different += abs(c.n - h.n);
-	printf("video: chip %s pictures=%d different=%d chip_fps=%.1f cpu_fps=%.1f\n", rc < 0 ? "failed" : different ? "wrong" : "ok", h.n, different,
-	    h.spent > 0 ? h.n / h.spent : 0, c.n / c.spent);
-	return rc < 0 || different != 0;
+	if (rc == 0) {
+		if (cpuOpen(&u, par) < 0)
+			return 1;
+		compared.against = &u;
+		rc = chip(par, &compared);
+		cpuClose(&u);
+	}
+	// the end of the file is where the VideoCore has lost pictures before
+	missing = n - (timed.n < compared.n ? timed.n : compared.n);
+	printf("video: chip %s pictures=%d different=%d missing=%d largest=%d chip_fps=%.1f cpu_fps=%.1f\n",
+	    rc != 0 ? "failed" : compared.different ? "wrong" : missing != 0 ? "short" : "ok", compared.n, compared.different, missing,
+	    compared.largest, timed.spent > 0 ? timed.n / timed.spent : 0, cpuFps);
+	return rc != 0 || compared.different != 0 || missing != 0;
 }

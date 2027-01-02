@@ -98,9 +98,10 @@ sees() {
 	summary > "$tmp/out"
 	grep -Eq "^Vídeo H.264 +$4" "$tmp/out" || fail "video $1"
 }
-sees "by the chip" "video: chip ok pictures=90 different=0 chip_fps=113.4 cpu_fps=60.2" "" 'OK +pelo chip: 90 .*, 113 por segundo \(processador: 60\)'
+sees "by the chip" "video: chip ok pictures=90 different=0 missing=0 largest=1 chip_fps=113.4 cpu_fps=60.2" "" 'OK +pelo chip: 90 .*, 113 por segundo \(processador: 60\)'
 sees "by the processor" "video: chip absent pictures=90 cpu_fps=60.2" "no VideoCore" 'REDUZIDA +pelo processador, 60 .*no VideoCore'
-sees "wrong" "video: chip wrong pictures=90 different=4 chip_fps=113.4 cpu_fps=60.2" "" 'FALHOU +4 quadros'
+sees "wrong" "video: chip wrong pictures=90 different=4 missing=0 largest=77 chip_fps=113.4 cpu_fps=60.2" "" 'FALHOU +4 quadros diferentes \(até 77'
+sees "short of the end" "video: chip short pictures=62 different=0 missing=28 largest=1 chip_fps=113.4 cpu_fps=60.2" "" 'REDUZIDA +pelo chip, mas faltaram 28'
 sees "stopped" none "" 'FALHOU +o teste'
 echo "ok   video line"
 

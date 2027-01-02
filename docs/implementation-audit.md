@@ -363,6 +363,8 @@ Nos três modelos. O detalhe do caminho está em [<kbd>vídeo</kbd>](video-decod
 | `VIDEO` | Nenhum programa abria vídeo, e o VCHIQ só servia ao som | Cliente do driver para programas, serviço `pdmmaldec`, FFmpeg e Video Player | `overlay/video` |
 | `VIDEO` | O chip pode falhar ou não existir | O Video Player passa para a CPU sem parar o vídeo | `PDMovie.m`; `tools/tests/video/run.sh` |
 | `TESTE` | O script de montagem deixava a cópia do PureDarwin alterada depois de um erro, e a montagem seguinte parava | A limpeza devolve os patches na ordem inversa com o índice do Git em dia | `tools/build_puredarwin2026_rpi3_boot.sh` |
+| `VIDEO` | `pdvideotest` exigia quadros idênticos aos da CPU. O chip de um Pi 3 real difere em 1 em alguns pontos, e a placa boa seria dada como defeituosa | Diferença de até 1 é aceita, e quadros perdidos no fim são contados à parte | Histórico do Git, `29d995c`, `hwdec_compare.c` |
+| `TESTE` | O teste de partida esperava na serial do kernel uma linha que o carregador escreve na outra serial, e não terminava | A linha é lida na saída do carregador | `tools/qemu_boot_test.py` |
 
 Ainda sem prova física: troca no retraço, plano do ponteiro e H.264 pelo chip não existem no emulador.
 

@@ -82,7 +82,7 @@ index fda55107..004af9aa 100644
      argonDesktopSc8280xpArm64Packages
      pdgltriMsmArm64Build
 diff --git a/nix/image/pi-report.sh b/nix/image/pi-report.sh
-index 5b979cbd..04a58cf3 100644
+index 5b979cbd..5ee530bd 100644
 --- a/nix/image/pi-report.sh
 +++ b/nix/image/pi-report.sh
 @@ -43,9 +43,14 @@ item() { printf '%-22s %-14s %s\n' "$1" "$2" "$3"; }
@@ -109,7 +109,7 @@ index 5b979cbd..04a58cf3 100644
  	echo
  
  	off=
-@@ -73,9 +78,29 @@ summary() {
+@@ -73,9 +78,30 @@ summary() {
  	if has 'BCM2837SDHost: card ready'; then item "Cartão SD" OK "$(log 'BCM2837SDHost: SD clock')"
  	else item "Cartão SD" FALHOU "sem registro do driver"; fi
  
@@ -131,16 +131,17 @@ index 5b979cbd..04a58cf3 100644
  
 +	# "$video" is pdvideotest's line, "$codec" why the decoder's service is not there
 +	case $video in
-+	*"chip ok"*) item "Vídeo H.264" OK "pelo chip: $(field pictures) quadros iguais aos do processador, $(field chip_fps) por segundo (processador: $(field cpu_fps))" ;;
++	*"chip ok"*) item "Vídeo H.264" OK "pelo chip: $(field pictures) quadros conferidos com os do processador, $(field chip_fps) por segundo (processador: $(field cpu_fps))" ;;
 +	*"chip absent"*) item "Vídeo H.264" REDUZIDA "pelo processador, $(field cpu_fps) quadros por segundo. O chip: ${codec:-sem registro do serviço}" ;;
-+	*"chip "*) item "Vídeo H.264" FALHOU "$(field different) quadros diferentes ou perdidos no chip" ;;
++	*"chip short"*) item "Vídeo H.264" REDUZIDA "pelo chip, mas faltaram $(field missing) quadros no fim, $(field chip_fps) por segundo" ;;
++	*"chip "*) item "Vídeo H.264" FALHOU "$(field different) quadros diferentes (até $(field largest) de 255) e $(field missing) perdidos no chip" ;;
 +	*) item "Vídeo H.264" FALHOU "o teste não terminou" ;;
 +	esac
 +
  	if has 'BCM2837DWC2: enumeration complete'; then item "USB" OK "$(log 'BCM2837DWC2: enumeration complete')"
  	else item "USB" FALHOU "$(log 'BCM2837DWC2:')"; fi
  	hids=$(count PDUSBHIDDevice)
-@@ -156,9 +181,18 @@ scan() {
+@@ -156,9 +182,18 @@ scan() {
  	fi
  }
  
@@ -159,7 +160,7 @@ index 5b979cbd..04a58cf3 100644
  	timeout 60 ioreg -l -w0 > "$work/IOREG.TXT" 2>&1
  	# the programs only: their arguments can name files and people
  	ps axo pid,stat,time,comm > "$work/PROCESSO.TXT" 2>&1
-@@ -175,7 +209,7 @@ collect() {
+@@ -175,7 +210,7 @@ collect() {
  			echo
  		done
  		for f in /var/log/neuswc.log /var/log/argon.log /var/log/pd-boot.log /var/log/coreaudiod.log \
